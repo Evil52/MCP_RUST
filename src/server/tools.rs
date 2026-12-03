@@ -3,9 +3,10 @@
 pub(super) mod ads_analysis;
 pub(super) mod advertising_history;
 mod directory;
-mod finance;
+pub(super) mod finance;
 mod operational_reads;
 pub(super) mod orders;
+mod ozon_actions;
 mod ozon_advertising;
 mod ozon_catalog;
 mod ozon_replenishment;
@@ -37,6 +38,7 @@ impl OzonMcp {
             + Self::wb_catalog_router()
             + Self::wb_advertising_router()
             + Self::ozon_catalog_router()
+            + Self::ozon_actions_router()
             + Self::ozon_replenishment_router()
             + Self::orders_router()
             + Self::finance_router()

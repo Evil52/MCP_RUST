@@ -163,7 +163,7 @@ Allowlist проверяется не в слое инструментов, а �
 
 | Маркетплейс | Источник истины | Точка проверки | Ошибка при отказе |
 | --- | --- | --- | --- |
-| Ozon Seller | `ozon::READ_ONLY_ENDPOINT_ALLOWLIST` (34 production-пути) | `OzonClient::post` | `endpoint_not_allowed` |
+| Ozon Seller | `ozon::READ_ONLY_ENDPOINT_ALLOWLIST` (47 POST-путей) и `ozon::READ_ONLY_GET_ENDPOINT_ALLOWLIST` (1 GET-путь) | `OzonClient::post` / `OzonClient::get` | `endpoint_not_allowed` |
 | Ozon Performance | `ozon_performance::READ_ONLY_ENDPOINT_ALLOWLIST` (5 точных пар `method + path` и 2 строгих campaign-ID шаблона) | `PerformanceClient::request` | `endpoint_not_allowed` |
 | Wildberries | `wb::READ_ONLY_ENDPOINT_ALLOWLIST` (точные `метод + путь + host + quota`) | `WbClient::request` | `endpoint_not_allowed` |
 
@@ -180,8 +180,15 @@ allowlist явным коммитом: забытая проверка в сло
 - финансы: `POST /v1/finance/accrual/by-day`,
   `POST /v1/finance/accrual/postings`, `POST /v1/finance/accrual/types`,
   `POST /v1/finance/realization/by-day`,
+  `POST /v1/report/finance/realization/list`,
   `POST /v1/finance/cash-flow-statement/list` и
   `POST /v1/finance/mutual-settlement`;
+- акции: `GET /v1/actions`, `POST /v2/actions/candidates` и
+  `POST /v2/actions/products` (только чтение, без изменения участия товаров);
+- поставки и акты FBO: `POST /v3/supply-order/list`, `POST /v3/supply-order/get`,
+  `POST /v1/supply-order/bundle`, `POST /v1/supply-order/act/summary/get`,
+  `POST /v1/supply-order/act/product/get` и
+  `POST /v1/supply-order/shipment-plan-compliance/get`;
 - отправления: stable-списки `POST /v3/posting/fbo/list` и
   `POST /v4/posting/fbs/list`, а также `POST /v4/posting/fbs/unfulfilled/list`,
   `POST /v2/posting/fbo/get`, `POST /v3/posting/fbs/get`,

@@ -2,7 +2,9 @@
 all-features = true
 
 [advisories]
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "Chrono is unmaintained with no patched release. Remove this exception once the workspace and tokio-postgres date types are migrated." },
+]
 
 [licenses]
 confidence-threshold = 0.8

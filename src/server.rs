@@ -30,6 +30,7 @@ pub use inputs_wb::{
     WbSearchProductQueriesInput, WbSearchTopOrderBy, WbSellerWarehouseStocksInput,
     WbStatisticsReportInput, WbTariffCommissionsInput, WbTariffDateInput, WbWarehouseStocksInput,
 };
+mod inputs_actions;
 mod inputs_catalog;
 mod inputs_replenishment;
 use inputs_catalog::default_product_limit;
@@ -213,16 +214,7 @@ const MAX_REPORTING_STATUS_ROWS: u16 = 50;
 const MAX_REPORTING_HISTORY_POINTS: u16 = 100;
 const MAX_REPORTING_REPORTS: u16 = 100;
 const MAX_REPORTING_HISTORY_DAYS: i64 = 366;
-const FINANCE_ENDPOINTS: &[&str] = &[
-    "/v1/finance/accrual/by-day",
-    "/v1/finance/accrual/postings",
-    "/v1/finance/accrual/types",
-    "/v1/finance/cash-flow-statement/list",
-    "/v1/finance/mutual-settlement",
-    "/v1/finance/realization/by-day",
-    "/v3/finance/transaction/list",
-    "/v3/finance/transaction/totals",
-];
+use tools::finance::FINANCE_ENDPOINTS;
 const UNTRUSTED_DATA_CLASSIFICATION: &str = "untrusted_external_marketplace_data";
 const REDACTED_VALUE: &str = "[REDACTED]";
 

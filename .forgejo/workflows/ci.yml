@@ -18,6 +18,9 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_NET_RETRY: "10"
+  # Keep line backtraces without filling the runner disk with full debug symbols.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
 

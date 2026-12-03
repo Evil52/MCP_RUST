@@ -6,12 +6,24 @@ use super::super::{
     FinanceCashFlowInput, FinanceInput, FinanceMutualSettlementInput, FinanceRealizationByDayInput,
     FinanceTotalsInput, Json, MAX_ENUM_VALUE_CHARS, MAX_FINANCE_TRANSACTIONS_PERIOD_DAYS,
     MAX_IDENTIFIER_CHARS, MAX_OPAQUE_TOKEN_CHARS, MAX_OPERATION_TYPES, MAX_PAGE,
-    MAX_POSTING_NUMBERS, OzonResult, Parameters, RequestIdentity, json, parse_date, tool,
-    validate_and_expand_dates, validate_cash_flow_period, validate_limit, validate_max_chars,
+    MAX_POSTING_NUMBERS, OzonResult, Parameters, RequestIdentity, StoreOnlyInput, json, parse_date,
+    tool, validate_and_expand_dates, validate_cash_flow_period, validate_limit, validate_max_chars,
     validate_max_u32, validate_string_list, validate_year_month,
 };
 use chrono::Datelike;
 use rmcp::tool_router;
+
+pub(in crate::server) const FINANCE_ENDPOINTS: &[&str] = &[
+    "/v1/finance/accrual/by-day",
+    "/v1/finance/accrual/postings",
+    "/v1/finance/accrual/types",
+    "/v1/finance/cash-flow-statement/list",
+    "/v1/finance/mutual-settlement",
+    "/v1/finance/realization/by-day",
+    "/v1/report/finance/realization/list",
+    "/v3/finance/transaction/list",
+    "/v3/finance/transaction/totals",
+];
 
 #[tool_router(router = finance_router, vis = "pub(in crate::server)")]
 impl OzonMcp {
@@ -178,7 +190,10 @@ impl OzonMcp {
         .await
     }
 
-    /// Получает построчный отчёт о реализации товаров за день. Метод требует Premium Plus или Premium Pro в кабинете Ozon.
+    /// Получает построчный отчёт о реализации товаров за день (`/v1/finance/realization/by-day`).
+    /// Требует Premium Plus или Premium Pro в кабинете Ozon. С 1 ноября 2026 Ozon перевёл новые
+    /// отчёты о реализации на схему с номерами; для списка доступных номеров используйте
+    /// `ozon_finance_realization_report_list`.
     #[tool(
         name = "ozon_finance_realization_by_day",
         annotations(title = "Реализация Ozon за день", read_only_hint = true)
@@ -194,6 +209,27 @@ impl OzonMcp {
             input.store,
             "/v1/finance/realization/by-day",
             json!({ "day": date.day(), "month": date.month(), "year": date.year() }),
+        )
+        .await
+    }
+
+    /// Возвращает список доступных номеров отчётов о реализации товаров Ozon
+    /// (`POST /v1/report/finance/realization/list`, новая схема с ноября 2026).
+    /// Доступно только ролям `finance` и `admin`.
+    #[tool(
+        name = "ozon_finance_realization_report_list",
+        annotations(title = "Список отчётов о реализации Ozon", read_only_hint = true)
+    )]
+    pub(in crate::server) async fn finance_realization_report_list(
+        &self,
+        identity: RequestIdentity,
+        Parameters(input): Parameters<StoreOnlyInput>,
+    ) -> Result<Json<OzonResult>, String> {
+        self.request(
+            &identity,
+            input.store,
+            "/v1/report/finance/realization/list",
+            json!({}),
         )
         .await
     }
