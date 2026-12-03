@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ -z "${GHCR_PUBLISH_TOKEN:-}" ]]; then
-  echo "GHCR_PUBLISH_TOKEN with write:packages is required" >&2
+  echo "GHCR_PUBLISH_TOKEN with write:packages is required (repository secret GHCR_PUBLISH_TOKEN or NEW)" >&2
   exit 1
 fi
 

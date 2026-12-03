@@ -14,8 +14,9 @@ The fixed policy is:
 
 - the package must remain `public`; CI checks visibility before and after every
   publish and fails closed if it cannot prove that state;
-- CI uses a dedicated classic PAT stored as the repository Actions secret
-  `GHCR_PUBLISH_TOKEN`, scoped only to `write:packages`;
+- CI uses a dedicated classic PAT scoped only to `write:packages`. It reads the
+  repository Actions secret `GHCR_PUBLISH_TOKEN` and falls back to `NEW` while
+  the rotated credential is stored under that name;
 - production pulls immutable image digests anonymously and stores no GHCR
   credential;
 - public visibility is irreversible in GitHub Packages: image layers,
