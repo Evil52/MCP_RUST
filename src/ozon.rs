@@ -618,7 +618,7 @@ impl OzonClient {
             .await
     }
 
-    pub(super) async fn request_within_deadline(
+    async fn request_within_deadline(
         &self,
         store: &StoreId,
         path: &'static str,
