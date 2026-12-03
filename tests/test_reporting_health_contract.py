@@ -83,6 +83,13 @@ class ReportingHealthContractTests(unittest.TestCase):
                 (backup / name).touch()
             for name in ("position.env", "ready"):
                 (root / name).touch()
+            disk = root / "df"
+            disk.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' "
+                "'/dev/test 104857600 52428800 52428800 50% /'\n"
+            )
+            disk.chmod(0o700)
             policy_path, registry_path = root / "policy.json", root / "registry.json"
             registry_path.write_text(json.dumps(self.registry))
             docker = root / "docker"
@@ -106,6 +113,7 @@ esac
                    if not key.startswith("MCP_")}
             env.update({
                 "DOCKER_BIN": str(docker), "MCP_HEALTH_POSITION_ENV": str(root / "position.env"),
+                "PATH": os.pathsep.join((str(root), env.get("PATH", os.defpath))),
                 "MCP_BACKUP_DIR": str(root / "backups"),
                 "MCP_HEALTH_MCP_READY_URL": (root / "ready").as_uri(),
                 "MCP_HEALTH_SKIP_LAUNCH_AGENT_CHECK": "true",

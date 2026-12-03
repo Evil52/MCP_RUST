@@ -1,0 +1,5 @@
+[advisories]
+# Chrono is unmaintained and has no patched release. The workspace still
+# shares its date types with tokio-postgres. Remove this exception when those
+# date types migrate to a maintained library.
+ignore = ["RUSTSEC-2026-0543"]
