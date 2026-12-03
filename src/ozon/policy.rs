@@ -25,9 +25,15 @@ pub const READ_ONLY_ENDPOINT_ALLOWLIST: &[&str] = &[
     "/v1/question/list",
     "/v1/rating/history",
     "/v1/rating/summary",
+    "/v1/report/finance/realization/list",
     "/v1/returns/list",
     "/v1/roles",
+    "/v1/supply-order/act/product/get",
+    "/v1/supply-order/act/summary/get",
     "/v1/supply-order/bundle",
+    "/v1/supply-order/shipment-plan-compliance/get",
+    "/v2/actions/candidates",
+    "/v2/actions/products",
     "/v2/posting/fbo/get",
     "/v2/posting/fbs/cancel-reason/list",
     "/v2/product/info/stocks-by-warehouse/fbs",
@@ -50,6 +56,13 @@ pub const READ_ONLY_ENDPOINT_ALLOWLIST: &[&str] = &[
     "/v5/product/info/prices",
 ];
 
+/// Every Ozon Seller API GET path this process is allowed to reach.
+///
+/// Enforced by [`super::OzonClient::get`] before reading credentials or leaving
+/// the process. Keeping GET paths separate from POST paths guarantees that no
+/// route can be called with the wrong HTTP verb.
+pub const READ_ONLY_GET_ENDPOINT_ALLOWLIST: &[&str] = &["/v1/actions"];
+
 /// Reserved for future canary-only read endpoints.
 ///
 /// The finance accrual
@@ -61,6 +74,11 @@ pub const PREVIEW_READ_ONLY_ENDPOINT_ALLOWLIST: &[&str] = &[];
 #[must_use]
 pub fn is_read_only_endpoint_allowed(endpoint: &str) -> bool {
     READ_ONLY_ENDPOINT_ALLOWLIST.contains(&endpoint)
+}
+
+#[must_use]
+pub fn is_read_only_get_endpoint_allowed(endpoint: &str) -> bool {
+    READ_ONLY_GET_ENDPOINT_ALLOWLIST.contains(&endpoint)
 }
 
 pub(super) fn is_search_path(path: &str) -> bool {
@@ -142,5 +160,80 @@ mod tests {
                 assert!(!is_read_only_endpoint_allowed(&format!("{path}{suffix}")));
             }
         }
+    }
+
+    #[test]
+    fn get_and_post_allowlists_are_strictly_separated() {
+        assert!(is_read_only_get_endpoint_allowed("/v1/actions"));
+        assert!(!is_read_only_endpoint_allowed("/v1/actions"));
+        for suffix in ["/", "?x=1", "/products/activate", "/products/update"] {
+            assert!(!is_read_only_get_endpoint_allowed(&format!(
+                "/v1/actions{suffix}"
+            )));
+            assert!(!is_read_only_endpoint_allowed(&format!(
+                "/v1/actions{suffix}"
+            )));
+        }
+        for post_path in [
+            "/v2/actions/candidates",
+            "/v2/actions/products",
+            "/v1/supply-order/act/summary/get",
+            "/v1/supply-order/act/product/get",
+            "/v1/supply-order/shipment-plan-compliance/get",
+            "/v1/report/finance/realization/list",
+        ] {
+            assert!(is_read_only_endpoint_allowed(post_path));
+            assert!(!is_read_only_get_endpoint_allowed(post_path));
+        }
+        for mutating in [
+            "/v1/actions/products/activate",
+            "/v1/actions/products/update",
+            "/v2/actions/products/deactivate",
+            "/v1/supply-order/act/accept",
+        ] {
+            assert!(!is_read_only_endpoint_allowed(mutating));
+            assert!(!is_read_only_get_endpoint_allowed(mutating));
+        }
+    }
+
+    #[tokio::test]
+    async fn ozon_client_get_enforces_get_allowlist_and_sends_get_request() {
+        let (url, requests) = crate::test_support::mock_http(vec![(
+            200,
+            r#"{"result":[{"id":1,"title":"Autumn sale"}]}"#.into(),
+        )]);
+        let store = StoreId::from("synthetic");
+        let client = OzonClient::new(
+            url,
+            Duration::from_secs(2),
+            BTreeMap::from([(
+                store.clone(),
+                StoreCredentials {
+                    client_id: "synthetic-client".into(),
+                    api_key: "synthetic-key".into(),
+                },
+            )]),
+        )
+        .unwrap();
+
+        let response = client.get(&store, "/v1/actions").await.unwrap();
+        assert_eq!(response["result"][0]["id"], 1);
+        let raw_request = requests.recv().unwrap();
+        assert!(
+            raw_request.starts_with("GET /v1/actions "),
+            "expected GET request, got: {raw_request}"
+        );
+
+        let err = client
+            .get(&store, "/v2/actions/products")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, OzonError::EndpointNotAllowed(_)));
+        let err = client
+            .post(&store, "/v1/actions", json!({}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, OzonError::EndpointNotAllowed(_)));
+        assert!(requests.try_recv().is_err());
     }
 }

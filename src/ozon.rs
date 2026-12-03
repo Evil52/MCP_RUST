@@ -1,7 +1,8 @@
 mod policy;
 pub use policy::{
     ANALYTICS_DATA_PATH, PREVIEW_READ_ONLY_ENDPOINT_ALLOWLIST, READ_ONLY_ENDPOINT_ALLOWLIST,
-    is_read_only_endpoint_allowed,
+    READ_ONLY_GET_ENDPOINT_ALLOWLIST, is_read_only_endpoint_allowed,
+    is_read_only_get_endpoint_allowed,
 };
 mod analytics_cache;
 mod attempt;
@@ -413,7 +414,7 @@ struct AttemptInput<'a> {
     credentials: &'a StoreCredentials,
     store: &'a StoreId,
     path: &'static str,
-    payload: &'a Value,
+    payload: Option<&'a Value>,
     attempt: usize,
     pacing_mode: AnalyticsPacingMode,
     retry_owner: RetryOwner,
@@ -536,13 +537,6 @@ impl OzonClient {
         self.stores.contains_key(store)
     }
 
-    /// Backwards-compatible no-op retained for one release after finance
-    /// accrual methods moved into the stable read-only allowlist.
-    #[must_use]
-    pub const fn with_finance_accruals_preview(self, _enabled: bool) -> Self {
-        self
-    }
-
     #[must_use]
     pub fn is_endpoint_allowed(&self, endpoint: &str) -> bool {
         is_read_only_endpoint_allowed(endpoint)
@@ -620,15 +614,15 @@ impl OzonClient {
             _ => Duration::ZERO,
         };
         let deadline = TokioInstant::now() + self.request_deadline.saturating_add(pacing_allowance);
-        self.post_within_deadline(store, path, payload, deadline, pacing_mode)
+        self.request_within_deadline(store, path, Some(&payload), deadline, pacing_mode)
             .await
     }
 
-    async fn post_within_deadline(
+    pub(super) async fn request_within_deadline(
         &self,
         store: &StoreId,
         path: &'static str,
-        payload: Value,
+        payload: Option<&Value>,
         deadline: TokioInstant,
         pacing_mode: AnalyticsPacingMode,
     ) -> Result<Value, OzonError> {
@@ -654,7 +648,7 @@ impl OzonClient {
                     credentials,
                     store,
                     path,
-                    payload: &payload,
+                    payload,
                     attempt,
                     pacing_mode,
                     retry_owner: RetryOwner::Client,

@@ -29,7 +29,7 @@ impl OzonClient {
                 credentials,
                 store,
                 path,
-                payload: &payload,
+                payload: Some(&payload),
                 attempt: 1,
                 pacing_mode: AnalyticsPacingMode::FailFast,
                 retry_owner: RetryOwner::Checkpoint,

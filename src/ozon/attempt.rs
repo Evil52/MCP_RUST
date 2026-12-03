@@ -4,13 +4,35 @@
 use super::{
     ANALYTICS_DATA_PATH, AnalyticsPacingMode, AttemptFailure, AttemptInput, Duration, Instant,
     OzonClient, OzonError, OzonErrorKind, RETRY_POLICY, RateLimiter, RequestTrace, RetryOwner,
-    StatusCode, StoreCredentials, Utc, Value, analytics_queued_retry_plan, classify_http_error,
-    classify_transport_error, decode_response, is_retriable_transport, parse_retry_after, policy,
-    quota, read_bounded_diagnostic_body, retry_delay, retry_plan, safe_request_id,
-    shared_retry_cooldown, trace_response, trace_transport_failure,
+    StatusCode, StoreCredentials, StoreId, TokioInstant, Utc, Value, analytics_queued_retry_plan,
+    classify_http_error, classify_transport_error, decode_response,
+    is_read_only_get_endpoint_allowed, is_retriable_transport, parse_retry_after, policy, quota,
+    read_bounded_diagnostic_body, retry_delay, retry_plan, safe_request_id, shared_retry_cooldown,
+    trace_response, trace_transport_failure,
 };
 
 impl OzonClient {
+    /// Backwards-compatible no-op retained for one release after finance
+    /// accrual methods moved into the stable read-only allowlist.
+    #[must_use]
+    pub const fn with_finance_accruals_preview(self, _enabled: bool) -> Self {
+        self
+    }
+
+    #[must_use]
+    pub fn is_get_endpoint_allowed(&self, endpoint: &str) -> bool {
+        is_read_only_get_endpoint_allowed(endpoint)
+    }
+
+    pub async fn get(&self, store: &StoreId, path: &'static str) -> Result<Value, OzonError> {
+        if !self.is_get_endpoint_allowed(path) {
+            return Err(OzonError::EndpointNotAllowed(path.to_owned()));
+        }
+        let deadline = TokioInstant::now() + self.request_deadline;
+        self.request_within_deadline(store, path, None, deadline, AnalyticsPacingMode::FailFast)
+            .await
+    }
+
     pub(super) async fn send_attempt(
         &self,
         input: AttemptInput<'_>,
@@ -42,12 +64,14 @@ impl OzonClient {
         self.admit_shared_request(&credentials.client_id, path)
             .await
             .map_err(AttemptFailure::terminal)?;
-        let response = self
-            .http
-            .post(format!("{}{path}", self.base_url))
+        let url = format!("{}{path}", self.base_url);
+        let request = match payload {
+            Some(payload) => self.http.post(url).json(payload),
+            None => self.http.get(url),
+        };
+        let response = request
             .header("Client-Id", &credentials.client_id)
             .header("Api-Key", &credentials.api_key)
-            .json(payload)
             .send()
             .await;
 

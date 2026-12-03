@@ -3,6 +3,8 @@
 use super::*;
 #[path = "ads_analysis.rs"]
 mod ads_analysis;
+#[path = "ozon_updates.rs"]
+mod ozon_updates;
 #[path = "recent_reads.rs"]
 mod recent_reads;
 #[path = "warehouse_paging.rs"]
@@ -165,6 +167,12 @@ fn planned_read_tools_are_stable_and_legacy_finance_flag_is_a_noop() {
         "ozon_clusters",
         "ozon_cluster_stock_analytics",
         "ozon_supply_bundle",
+        "ozon_supply_order_act_summary",
+        "ozon_supply_order_act_products",
+        "ozon_shipment_plan_compliance",
+        "ozon_actions",
+        "ozon_action_candidates",
+        "ozon_action_products",
         "ozon_supply_order_list",
         "ozon_supply_order_get",
         "ozon_fbs_postings",
@@ -183,6 +191,7 @@ fn planned_read_tools_are_stable_and_legacy_finance_flag_is_a_noop() {
         "ozon_finance_accrual_types",
         "ozon_finance_accrual_by_day",
         "ozon_finance_realization_by_day",
+        "ozon_finance_realization_report_list",
         "ozon_finance_cash_flow",
         "ozon_finance_mutual_settlement",
         "ozon_performance_campaigns",

@@ -44,6 +44,55 @@ pub struct SupplyBundleInput {
     pub last_id: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SupplyOrderActSummaryInput {
+    #[serde(default)]
+    #[schemars(
+        description = "Канонический store_id или account_id из marketplace_accounts",
+        length(min = 1, max = 128)
+    )]
+    pub store: Option<StoreId>,
+    #[schemars(
+        description = "Положительный ID заявки на поставку FBO из ozon_supply_order_list",
+        range(min = 1, max = 9_223_372_036_854_775_807_u64)
+    )]
+    pub order_id: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SupplyOrderActProductsInput {
+    #[serde(default)]
+    #[schemars(
+        description = "Канонический store_id или account_id из marketplace_accounts",
+        length(min = 1, max = 128)
+    )]
+    pub store: Option<StoreId>,
+    #[schemars(
+        description = "Положительный ID поставки FBO",
+        range(min = 1, max = 9_223_372_036_854_775_807_u64)
+    )]
+    pub supply_id: u64,
+    #[schemars(
+        description = "Положительный ID акта из ozon_supply_order_act_summary",
+        range(min = 1, max = 9_223_372_036_854_775_807_u64)
+    )]
+    pub act_id: u64,
+    #[serde(default = "default_limit")]
+    #[schemars(
+        description = "Количество позиций на странице (1–1000)",
+        range(min = 1, max = 1_000)
+    )]
+    pub limit: u32,
+    #[serde(default)]
+    #[schemars(
+        description = "Идентификатор последнего элемента с предыдущей страницы (0 для первой страницы)",
+        range(min = 0, max = 9_223_372_036_854_775_807_u64)
+    )]
+    pub last_id: u64,
+}
+
 const fn default_limit() -> u32 {
     100
 }

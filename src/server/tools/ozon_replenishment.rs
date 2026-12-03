@@ -1,10 +1,11 @@
 //! Read-only replenishment evidence. These tools never create supplies.
 use super::super::inputs_replenishment::{
-    ClusterListInput, ClusterStockAnalyticsInput, SupplyBundleInput,
+    ClusterListInput, ClusterStockAnalyticsInput, SupplyBundleInput, SupplyOrderActProductsInput,
+    SupplyOrderActSummaryInput,
 };
 use super::super::{
-    Json, OzonMcp, OzonResult, Parameters, RequestIdentity, json, tool, validate_count,
-    validate_limit, validate_max_chars,
+    Json, OzonMcp, OzonResult, Parameters, RequestIdentity, StoreOnlyInput, json, tool,
+    validate_count, validate_limit, validate_max_chars, validate_ozon_id,
 };
 use rmcp::tool_router;
 use std::collections::BTreeSet;
@@ -67,8 +68,10 @@ impl OzonMcp {
         .await
     }
 
-    /// Читает аналитику запасов по SKU, складам и кластерам Ozon.
-    /// фильтр 1–100 SKU обязателен. Сохраняйте поля ответа и его период наблюдения.
+    /// Читает аналитику запасов по SKU, складам и кластерам Ozon (`/v1/analytics/stocks`).
+    /// Включает поля реального времени (`outbound_pending_delivery`, `inbound_replenishment`,
+    /// `outbound_returns_*`, `stock_not_being_sold`). Фильтр 1–100 SKU обязателен.
+    /// Сохраняйте поля ответа и его период наблюдения.
     /// `warehouse_ids` — знаковые int64 Ozon; отрицательные ID сохраняются без изменения.
     /// Общий остаток FBO из `product_stocks` не заменяет складские/кластерные данные.
     #[tool(
@@ -121,6 +124,78 @@ impl OzonMcp {
         }
         self.request(&identity,input.store,"/v1/supply-order/bundle",
             json!({"bundle_ids":input.bundle_ids,"limit":input.limit,"last_id":input.last_id.unwrap_or_default(),"is_asc":true,"query":input.query,"sort_field":"UNSPECIFIED"})).await
+    }
+
+    /// Возвращает сводку актов приёмки, брака и излишков по заявке на поставку FBO
+    /// (`POST /v1/supply-order/act/summary/get`, beta). Только чтение, без согласования актов.
+    #[tool(
+        name = "ozon_supply_order_act_summary",
+        annotations(title = "Сводка актов приёмки FBO Ozon", read_only_hint = true)
+    )]
+    pub(in crate::server) async fn supply_order_act_summary(
+        &self,
+        identity: RequestIdentity,
+        Parameters(input): Parameters<SupplyOrderActSummaryInput>,
+    ) -> Result<Json<OzonResult>, String> {
+        validate_ozon_id("order_id", input.order_id)?;
+        self.request(
+            &identity,
+            input.store,
+            "/v1/supply-order/act/summary/get",
+            json!({ "order_id": input.order_id }),
+        )
+        .await
+    }
+
+    /// Возвращает товарную детализацию акта приёмки FBO
+    /// (`POST /v1/supply-order/act/product/get`, beta). Только чтение.
+    #[tool(
+        name = "ozon_supply_order_act_products",
+        annotations(title = "Товары акта приёмки FBO Ozon", read_only_hint = true)
+    )]
+    pub(in crate::server) async fn supply_order_act_products(
+        &self,
+        identity: RequestIdentity,
+        Parameters(input): Parameters<SupplyOrderActProductsInput>,
+    ) -> Result<Json<OzonResult>, String> {
+        validate_ozon_id("supply_id", input.supply_id)?;
+        validate_ozon_id("act_id", input.act_id)?;
+        validate_limit(input.limit, 1_000)?;
+        if input.last_id > i64::MAX as u64 {
+            return Err("last_id превышает допустимый предел int64".to_owned());
+        }
+        self.request(
+            &identity,
+            input.store,
+            "/v1/supply-order/act/product/get",
+            json!({
+                "supply_id": input.supply_id,
+                "act_id": input.act_id,
+                "last_id": input.last_id,
+                "limit": input.limit,
+            }),
+        )
+        .await
+    }
+
+    /// Возвращает показатели выполнения плана отгрузок FBO
+    /// (`POST /v1/supply-order/shipment-plan-compliance/get`, beta).
+    #[tool(
+        name = "ozon_shipment_plan_compliance",
+        annotations(title = "Выполнение плана отгрузок FBO Ozon", read_only_hint = true)
+    )]
+    pub(in crate::server) async fn shipment_plan_compliance(
+        &self,
+        identity: RequestIdentity,
+        Parameters(input): Parameters<StoreOnlyInput>,
+    ) -> Result<Json<OzonResult>, String> {
+        self.request(
+            &identity,
+            input.store,
+            "/v1/supply-order/shipment-plan-compliance/get",
+            json!({}),
+        )
+        .await
     }
 }
 
