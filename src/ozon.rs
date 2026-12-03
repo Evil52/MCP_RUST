@@ -1374,8 +1374,7 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted, READ_ONLY_ENDPOINT_ALLOWLIST);
-        assert_eq!(READ_ONLY_ENDPOINT_ALLOWLIST.len(), 41);
-
+        assert_eq!(READ_ONLY_ENDPOINT_ALLOWLIST.len(), 47);
         for endpoint in READ_ONLY_ENDPOINT_ALLOWLIST {
             assert!(endpoint.starts_with('/'), "{endpoint}");
             assert!(is_read_only_endpoint_allowed(endpoint));
@@ -1383,12 +1382,13 @@ mod tests {
                 "cancel", "create", "delete", "import", "set", "ship", "update", "add", "remove",
                 "send", "activate", "archive",
             ] {
-                if verb == "cancel"
-                    && matches!(
-                        *endpoint,
+                if matches!(
+                    (verb, *endpoint),
+                    (
+                        "cancel",
                         "/v1/posting/fbo/cancel-reason/list" | "/v2/posting/fbs/cancel-reason/list"
-                    )
-                {
+                    ) | ("ship", "/v1/supply-order/shipment-plan-compliance/get")
+                ) {
                     continue;
                 }
                 let mutating_path_segment = format!("/{verb}");

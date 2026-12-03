@@ -196,7 +196,7 @@ async fn new_ozon_tools_validate_bounds_and_enforce_finance_rbac() {
             .is_err()
     );
 
-    let denied = manager_server("manager_a")
+    let denied = manager_server("manager")
         .finance_realization_report_list(
             RequestIdentity::dev(),
             Parameters(StoreOnlyInput {

@@ -260,7 +260,7 @@ fn every_tool_advertises_exact_security_policy_and_compatibility_mirror() {
     // The release checklist in `SECURITY.md` states this count verbatim.
     // Changing it here without updating that gate leaves the gate
     // describing a router that no longer exists.
-    assert_eq!(dev_tools.len(), 130);
+    assert_eq!(dev_tools.len(), 137);
     assert_policy(dev_tools, &json!([{"type": "noauth"}]));
 
     let seed = server();
@@ -271,7 +271,7 @@ fn every_tool_advertises_exact_security_policy_and_compatibility_mirror() {
     assert_eq!(metadata.scopes_supported, vec!["mcp:tools"]);
 
     let jwt_tools = authenticated.tool_router.list_all();
-    assert_eq!(jwt_tools.len(), 130);
+    assert_eq!(jwt_tools.len(), 137);
     assert_policy(
         jwt_tools,
         &json!([{"type": "oauth2", "scopes": ["mcp:tools"]}]),
@@ -283,7 +283,7 @@ fn every_tool_advertises_exact_security_policy_and_compatibility_mirror() {
         .with_preview_features(false, true)
         .tool_router
         .list_all();
-    assert_eq!(legacy_flag_tools.len(), 130);
+    assert_eq!(legacy_flag_tools.len(), 137);
     assert_policy(
         legacy_flag_tools,
         &json!([{"type": "oauth2", "scopes": ["mcp:tools"]}]),
@@ -311,9 +311,15 @@ fn ozon_network_endpoints_are_confined_to_explicit_read_only_allowlist() {
         "/v1/question/list",
         "/v1/rating/history",
         "/v1/rating/summary",
+        "/v1/report/finance/realization/list",
         "/v1/returns/list",
         "/v1/roles",
+        "/v1/supply-order/act/product/get",
+        "/v1/supply-order/act/summary/get",
         "/v1/supply-order/bundle",
+        "/v1/supply-order/shipment-plan-compliance/get",
+        "/v2/actions/candidates",
+        "/v2/actions/products",
         "/v2/posting/fbo/get",
         "/v2/posting/fbs/cancel-reason/list",
         "/v2/product/info/stocks-by-warehouse/fbs",
@@ -338,6 +344,10 @@ fn ozon_network_endpoints_are_confined_to_explicit_read_only_allowlist() {
     assert_eq!(READ_ONLY_ENDPOINT_ALLOWLIST, EXPECTED);
     for endpoint in READ_ONLY_ENDPOINT_ALLOWLIST {
         for forbidden in ["/create", "/delete", "/import", "/set", "/ship", "/update"] {
+            if forbidden == "/ship" && *endpoint == "/v1/supply-order/shipment-plan-compliance/get"
+            {
+                continue;
+            }
             assert!(
                 !endpoint.contains(forbidden),
                 "{endpoint} contains {forbidden}"
