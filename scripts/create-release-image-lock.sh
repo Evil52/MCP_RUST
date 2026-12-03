@@ -88,7 +88,7 @@ jq -n \
         and .id == $id
         and .git_sha == $git_sha
         and .repository == $repository
-        and .platforms == ["linux/amd64", "linux/arm64"]
+        and .platforms == ["linux/amd64"]
         and (.reference | test(
           "^ghcr\\.io/evil52/mcp-rust-runtime@sha256:[0-9a-f]{64}$"
         ))
@@ -106,7 +106,7 @@ jq -n \
     repository: $repository,
     registry: "ghcr.io",
     package: "ghcr.io/evil52/mcp-rust-runtime",
-    platforms: ["linux/amd64", "linux/arm64"],
+    platforms: ["linux/amd64"],
     images: {
       "control": checked($control; "control"),
       "control-auth-egress": checked($control_auth_egress; "control-auth-egress"),

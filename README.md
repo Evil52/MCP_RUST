@@ -11,9 +11,9 @@
 
 ## Надёжный локальный запуск
 
-Для macOS сначала скачайте `release.json` и `release-images.json`, которые
-workflow `Rust CI` публикует только после прохождения всех обязательных jobs,
-multi-platform scanning и provenance attestation, затем установите watchdog:
+Для macOS с Docker под `linux/amd64` сначала скачайте `release.json` и
+`release-images.json`. Workflow `Release CD` публикует их после обязательных
+проверок образов и подтверждения происхождения. Затем установите watchdog:
 
 ```bash
 sha="$(git rev-parse HEAD)"
@@ -342,8 +342,9 @@ root-equivalent и не считается границей безопаснос
 Production-образ собирается под `musl` в Alpine 3.23 и использует минимальный
 Alpine runtime с `ca-certificates`. Бинарник MCP статически слинкован, а `curl`
 внутрь образа не устанавливается: контейнерный healthcheck использует BusyBox
-`wget`. Builder и runtime закреплены multi-arch digest, сборка проверяется на
-`amd64` в CI и локально на `arm64`.
+`wget`. Builder и runtime закреплены по digest. Release CD публикует образы
+`linux/amd64`. Локальная сборка через `scripts/build-local-artifact.sh` также
+поддерживает нативный `arm64`.
 
 Все Rust-бинарники используют аллокатор mimalloc вместо штатного `malloc` из musl:
 тот сериализует выделение памяти между потоками, и при 16 одновременных вызовах
