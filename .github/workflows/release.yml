@@ -45,7 +45,7 @@ jobs:
           target/release-validation/tested-pr.json
 
       - name: Publish tested PR evidence
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcp-ozon-tested-pr-${{ github.sha }}
           path: target/release-validation/tested-pr.json
@@ -180,7 +180,7 @@ jobs:
             || { echo "existing GHCR package is not public" >&2; exit 1; }
 
       - name: Log in to GHCR publisher
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: Evil52
@@ -263,7 +263,7 @@ jobs:
           ' >"target/platform-image-fragment/${{ matrix.image.id }}-${{ matrix.platform.arch }}.json"
 
       - name: Publish native platform fragment
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: >-
             mcp-ozon-platform-${{ matrix.image.id }}-${{ matrix.platform.arch }}-${{ github.sha }}
@@ -308,13 +308,13 @@ jobs:
           persist-credentials: false
 
       - name: Download the amd64 platform fragment
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mcp-ozon-platform-${{ matrix.id }}-amd64-${{ github.sha }}
           path: target/platform-image-fragments
 
       - name: Download the arm64 platform fragment
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mcp-ozon-platform-${{ matrix.id }}-arm64-${{ github.sha }}
           path: target/platform-image-fragments
@@ -338,7 +338,7 @@ jobs:
             || { echo "existing GHCR package is not public" >&2; exit 1; }
 
       - name: Log in to GHCR publisher
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: Evil52
@@ -495,7 +495,7 @@ jobs:
           ' >"target/release-image-fragment/${{ matrix.id }}.json"
 
       - name: Publish verified image fragment
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcp-ozon-image-${{ matrix.id }}-${{ github.sha }}
           path: target/release-image-fragment/${{ matrix.id }}.json
@@ -515,14 +515,14 @@ jobs:
           persist-credentials: false
 
       - name: Download every verified image fragment
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: mcp-ozon-image-*-${{ github.sha }}
           path: target/release-image-fragments
           merge-multiple: true
 
       - name: Download tested PR evidence
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mcp-ozon-tested-pr-${{ github.sha }}
           path: target/release-evidence
@@ -545,7 +545,7 @@ jobs:
           target/release-evidence/release.json
 
       - name: Publish release identity after every required gate
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcp-ozon-release-${{ github.sha }}
           path: |
