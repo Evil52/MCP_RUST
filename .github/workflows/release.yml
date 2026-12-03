@@ -44,6 +44,11 @@ jobs:
           "$GITHUB_REF_NAME"
           target/release-validation/tested-pr.json
 
+      - name: Check GHCR publisher access before building
+        env:
+          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+        run: bash scripts/check-release-package.sh
+
       - name: Publish tested PR evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -54,24 +59,12 @@ jobs:
           compression-level: 0
 
   prime-rust-release-cache:
-    name: Prime Rust binaries (${{ matrix.arch }})
+    name: Prime Rust binaries (amd64)
     needs: [verify-tested-tree]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-            platform: linux/amd64
-            cache_scope: release-rust-binaries-amd64
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            platform: linux/arm64
-            cache_scope: release-rust-binaries-arm64
     steps:
       - name: Checkout the exact release revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,25 +74,25 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Compile every Rust runtime binary for ${{ matrix.platform }}
+      - name: Compile every Rust runtime binary for linux/amd64
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile
           target: builder
-          platforms: ${{ matrix.platform }}
+          platforms: linux/amd64
           outputs: type=cacheonly
           cache-from: |-
-            type=gha,scope=${{ matrix.cache_scope }}
+            type=gha,scope=release-rust-binaries-amd64
             type=gha,scope=release-rust-binaries
-          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }},timeout=20m
+          cache-to: type=gha,mode=max,scope=release-rust-binaries-amd64,timeout=20m
           provenance: false
           sbom: false
 
   publish-platform-images:
-    name: Build ${{ matrix.image.id }} (${{ matrix.platform.arch }})
+    name: Build ${{ matrix.image.id }} (amd64)
     needs: [verify-tested-tree, prime-rust-release-cache]
-    runs-on: ${{ matrix.platform.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -148,13 +141,6 @@ jobs:
           - id: mail-egress
             context: .
             dockerfile: Dockerfile.mail-egress
-        platform:
-          - arch: amd64
-            name: linux/amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            name: linux/arm64
-            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout the exact release revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,28 +149,15 @@ jobs:
 
       - name: Require a public GHCR package
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
-        run: |
-          if [[ -z "$GHCR_PUBLISH_TOKEN" ]]; then
-            echo "GHCR_PUBLISH_TOKEN with only write:packages is required." >&2
-            exit 1
-          fi
-          response="$RUNNER_TEMP/ghcr-package.json"
-          status="$(curl --silent --show-error \
-            --header "Authorization: Bearer $GHCR_PUBLISH_TOKEN" \
-            --header 'Accept: application/vnd.github+json' \
-            --output "$response" --write-out '%{http_code}' \
-            https://api.github.com/users/Evil52/packages/container/mcp-rust-runtime)"
-          test "$status" = "200"
-          jq -e '.visibility == "public"' "$response" >/dev/null \
-            || { echo "existing GHCR package is not public" >&2; exit 1; }
+          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+        run: bash scripts/check-release-package.sh
 
       - name: Log in to GHCR publisher
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: Evil52
-          password: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+          password: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -195,45 +168,38 @@ jobs:
         with:
           context: ${{ matrix.image.context }}
           file: ${{ matrix.image.dockerfile }}
-          platforms: ${{ matrix.platform.name }}
+          platforms: linux/amd64
           push: true
           tags: >-
-            ${{ env.GHCR_PACKAGE }}:candidate-${{ github.sha }}-${{ matrix.image.id }}-${{ matrix.platform.arch }}
+            ${{ env.GHCR_PACKAGE }}:candidate-${{ github.sha }}-${{ matrix.image.id }}
           build-args: MCP_RELEASE_GIT_SHA=${{ github.sha }}
           cache-from: |-
-            type=gha,scope=release-${{ matrix.image.id }}-${{ matrix.platform.arch }}
+            type=gha,scope=release-${{ matrix.image.id }}-amd64
             type=gha,scope=release-${{ matrix.image.id }}
-            type=gha,scope=release-rust-binaries-${{ matrix.platform.arch }}
+            type=gha,scope=release-rust-binaries-amd64
           cache-to: >-
-            type=gha,mode=max,scope=release-${{ matrix.image.id }}-${{ matrix.platform.arch }}
+            type=gha,mode=max,scope=release-${{ matrix.image.id }}-amd64
           provenance: false
           sbom: false
 
       - name: Confirm package remained public
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
-        run: |
-          curl --fail --silent --show-error \
-            --header "Authorization: Bearer $GHCR_PUBLISH_TOKEN" \
-            --header 'Accept: application/vnd.github+json' \
-            https://api.github.com/users/Evil52/packages/container/mcp-rust-runtime \
-            | jq -e '.visibility == "public"' >/dev/null
+          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+        run: bash scripts/check-release-package.sh
 
       - name: Inspect the published native image
         env:
           IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
           RELEASE_SHA: ${{ github.sha }}
-          EXPECTED_ARCH: ${{ matrix.platform.arch }}
-          PLATFORM: ${{ matrix.platform.name }}
         run: |
           if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "Buildx returned an invalid platform image digest." >&2
             exit 1
           fi
           reference="$GHCR_PACKAGE@$IMAGE_DIGEST"
-          docker pull --platform "$PLATFORM" "$reference"
-          test "$(docker image inspect --format '{{.Architecture}}' "$reference")" \
-            = "$EXPECTED_ARCH"
+          docker pull --platform linux/amd64 "$reference"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$reference")" \
+            = "linux/amd64"
           test "$(docker image inspect \
             --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
             "$reference")" = "$RELEASE_SHA"
@@ -246,8 +212,8 @@ jobs:
           mkdir -p target/platform-image-fragment
           jq -n \
             --arg id "${{ matrix.image.id }}" \
-            --arg arch "${{ matrix.platform.arch }}" \
-            --arg platform "${{ matrix.platform.name }}" \
+            --arg arch amd64 \
+            --arg platform linux/amd64 \
             --arg git_sha "$GITHUB_SHA" \
             --arg repository "$GITHUB_REPOSITORY" \
             --arg reference "$GHCR_PACKAGE@$IMAGE_DIGEST" '
@@ -260,21 +226,21 @@ jobs:
               repository: $repository,
               reference: $reference
             }
-          ' >"target/platform-image-fragment/${{ matrix.image.id }}-${{ matrix.platform.arch }}.json"
+          ' >"target/platform-image-fragment/${{ matrix.image.id }}-amd64.json"
 
       - name: Publish native platform fragment
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: >-
-            mcp-ozon-platform-${{ matrix.image.id }}-${{ matrix.platform.arch }}-${{ github.sha }}
+            mcp-ozon-platform-${{ matrix.image.id }}-amd64-${{ github.sha }}
           path: >-
-            target/platform-image-fragment/${{ matrix.image.id }}-${{ matrix.platform.arch }}.json
+            target/platform-image-fragment/${{ matrix.image.id }}-amd64.json
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
 
-  assemble-images:
-    name: Assemble ${{ matrix.id }}
+  verify-images:
+    name: Verify ${{ matrix.id }} (amd64)
     needs: [publish-platform-images]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -313,130 +279,74 @@ jobs:
           name: mcp-ozon-platform-${{ matrix.id }}-amd64-${{ github.sha }}
           path: target/platform-image-fragments
 
-      - name: Download the arm64 platform fragment
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: mcp-ozon-platform-${{ matrix.id }}-arm64-${{ github.sha }}
-          path: target/platform-image-fragments
-
       - name: Require a public GHCR package
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
-        run: |
-          if [[ -z "$GHCR_PUBLISH_TOKEN" ]]; then
-            echo "GHCR_PUBLISH_TOKEN with only write:packages is required." >&2
-            exit 1
-          fi
-          response="$RUNNER_TEMP/ghcr-package.json"
-          status="$(curl --silent --show-error \
-            --header "Authorization: Bearer $GHCR_PUBLISH_TOKEN" \
-            --header 'Accept: application/vnd.github+json' \
-            --output "$response" --write-out '%{http_code}' \
-            https://api.github.com/users/Evil52/packages/container/mcp-rust-runtime)"
-          test "$status" = "200"
-          jq -e '.visibility == "public"' "$response" >/dev/null \
-            || { echo "existing GHCR package is not public" >&2; exit 1; }
+          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+        run: bash scripts/check-release-package.sh
 
       - name: Log in to GHCR publisher
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: Evil52
-          password: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+          password: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Assemble and verify the multi-platform manifest
-        id: manifest
+      - name: Verify the immutable amd64 candidate
+        id: candidate
         run: |
           fragment_dir=target/platform-image-fragments
-          amd64_fragment="$fragment_dir/${{ matrix.id }}-amd64.json"
-          arm64_fragment="$fragment_dir/${{ matrix.id }}-arm64.json"
-          test "$(find "$fragment_dir" -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')" = "2"
-          for identity in \
-            "amd64|linux/amd64|$amd64_fragment" \
-            "arm64|linux/arm64|$arm64_fragment"; do
-            IFS='|' read -r arch platform fragment <<<"$identity"
-            jq -e \
-              --arg id "${{ matrix.id }}" \
-              --arg arch "$arch" \
-              --arg platform "$platform" \
-              --arg git_sha "$GITHUB_SHA" \
-              --arg repository "$GITHUB_REPOSITORY" '
-                .schema_version == 1
-                and .id == $id
-                and .arch == $arch
-                and .platform == $platform
-                and .git_sha == $git_sha
-                and .repository == $repository
-                and (.reference | test(
-                  "^ghcr\\.io/evil52/mcp-rust-runtime@sha256:[0-9a-f]{64}$"
-                ))
-                and (keys | sort == [
-                  "arch", "git_sha", "id", "platform", "reference",
-                  "repository", "schema_version"
-                ])
-              ' "$fragment" >/dev/null
-          done
-          amd64_reference="$(jq -r '.reference' "$amd64_fragment")"
-          arm64_reference="$(jq -r '.reference' "$arm64_fragment")"
-          amd64_digest="${amd64_reference##*@}"
-          arm64_digest="${arm64_reference##*@}"
-          candidate_tag="$GHCR_PACKAGE:candidate-$GITHUB_SHA-${{ matrix.id }}"
-          mkdir -p target/release-image-fragment
-          docker buildx imagetools create \
-            --tag "$candidate_tag" \
-            --metadata-file target/release-image-fragment/manifest-metadata.json \
-            "$amd64_reference" \
-            "$arm64_reference"
-          image_digest="$(jq -er \
-            '.["containerimage.descriptor"].digest' \
-            target/release-image-fragment/manifest-metadata.json)"
-          if [[ ! "$image_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "Buildx returned an invalid multi-platform digest." >&2
-            exit 1
-          fi
-          reference="$GHCR_PACKAGE@$image_digest"
-          docker buildx imagetools inspect "$reference" \
-            --format '{{json .Manifest}}' \
-            >target/release-image-fragment/manifest.json
+          fragment="$fragment_dir/${{ matrix.id }}-amd64.json"
+          test "$(find "$fragment_dir" -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')" = "1"
           jq -e \
-            --arg image_digest "$image_digest" \
-            --arg amd64_digest "$amd64_digest" \
-            --arg arm64_digest "$arm64_digest" '
-              .digest == $image_digest
-              and (.manifests | length == 2)
-              and any(
-                .manifests[];
-                .platform.os == "linux"
-                and .platform.architecture == "amd64"
-                and .digest == $amd64_digest
-              )
-              and any(
-                .manifests[];
-                .platform.os == "linux"
-                and .platform.architecture == "arm64"
-                and .digest == $arm64_digest
-              )
-            ' target/release-image-fragment/manifest.json >/dev/null
+            --arg id "${{ matrix.id }}" \
+            --arg git_sha "$GITHUB_SHA" \
+            --arg repository "$GITHUB_REPOSITORY" '
+              .schema_version == 1
+              and .id == $id
+              and .arch == "amd64"
+              and .platform == "linux/amd64"
+              and .git_sha == $git_sha
+              and .repository == $repository
+              and (.reference | test(
+                "^ghcr\\.io/evil52/mcp-rust-runtime@sha256:[0-9a-f]{64}$"
+              ))
+              and (keys | sort == [
+                "arch", "git_sha", "id", "platform", "reference",
+                "repository", "schema_version"
+              ])
+            ' "$fragment" >/dev/null
+          reference="$(jq -r '.reference' "$fragment")"
+          image_digest="${reference##*@}"
+          mkdir -p target/release-image-fragment
+          docker buildx imagetools inspect --raw "$reference" \
+            | jq -e '
+                .schemaVersion == 2
+                and (
+                  if has("manifests") then
+                    (.manifests | length == 1)
+                    and .manifests[0].platform.os == "linux"
+                    and .manifests[0].platform.architecture == "amd64"
+                  else
+                    (.config.digest | test("^sha256:[0-9a-f]{64}$"))
+                    and (.layers | type == "array")
+                  end
+                )
+              ' >/dev/null
           echo "image_digest=$image_digest" >>"$GITHUB_OUTPUT"
 
       - name: Confirm package remained public
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
-        run: |
-          curl --fail --silent --show-error \
-            --header "Authorization: Bearer $GHCR_PUBLISH_TOKEN" \
-            --header 'Accept: application/vnd.github+json' \
-            https://api.github.com/users/Evil52/packages/container/mcp-rust-runtime \
-            | jq -e '.visibility == "public"' >/dev/null
+          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+        run: bash scripts/check-release-package.sh
 
-      - name: Attest the immutable multi-platform digest
+      - name: Attest the immutable amd64 digest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.GHCR_PACKAGE }}
-          subject-digest: ${{ steps.manifest.outputs.image_digest }}
+          subject-digest: ${{ steps.candidate.outputs.image_digest }}
           push-to-registry: true
 
       - name: Install verified Trivy
@@ -450,34 +360,30 @@ jobs:
           tar --extract --gzip --file "$trivy_dir/trivy.tar.gz" --directory "$trivy_dir"
           sudo install --mode 0755 "$trivy_dir/trivy" /usr/local/bin/trivy
 
-      - name: Scan and inspect both manifest platforms
+      - name: Scan and inspect the amd64 image
         env:
-          IMAGE_DIGEST: ${{ steps.manifest.outputs.image_digest }}
+          IMAGE_DIGEST: ${{ steps.candidate.outputs.image_digest }}
           RELEASE_SHA: ${{ github.sha }}
         run: |
           reference="$GHCR_PACKAGE@$IMAGE_DIGEST"
-          for identity in linux/amd64:amd64 linux/arm64:arm64; do
-            platform="${identity%:*}"
-            architecture="${identity##*:}"
-            trivy image \
-              --platform "$platform" \
-              --scanners vuln,secret \
-              --severity HIGH,CRITICAL \
-              --ignore-unfixed \
-              --exit-code 1 \
-              "$reference"
-            docker pull --platform "$platform" "$reference"
-            test "$(docker image inspect --format '{{.Architecture}}' "$reference")" \
-              = "$architecture"
-            test "$(docker image inspect \
-              --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
-              "$reference")" = "$RELEASE_SHA"
-            docker image rm "$reference" >/dev/null
-          done
+          trivy image \
+            --platform linux/amd64 \
+            --scanners vuln,secret \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            "$reference"
+          docker pull --platform linux/amd64 "$reference"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$reference")" \
+            = "linux/amd64"
+          test "$(docker image inspect \
+            --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
+            "$reference")" = "$RELEASE_SHA"
+          docker image rm "$reference" >/dev/null
 
       - name: Write immutable image fragment
         env:
-          IMAGE_DIGEST: ${{ steps.manifest.outputs.image_digest }}
+          IMAGE_DIGEST: ${{ steps.candidate.outputs.image_digest }}
         run: |
           jq -n \
             --arg id "${{ matrix.id }}" \
@@ -489,7 +395,7 @@ jobs:
               id: $id,
               git_sha: $git_sha,
               repository: $repository,
-              platforms: ["linux/amd64", "linux/arm64"],
+              platforms: ["linux/amd64"],
               reference: $reference
             }
           ' >"target/release-image-fragment/${{ matrix.id }}.json"
@@ -505,7 +411,7 @@ jobs:
 
   release-evidence:
     name: Release evidence
-    needs: [verify-tested-tree, assemble-images]
+    needs: [verify-tested-tree, verify-images]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -64,48 +64,34 @@ prime_job="$(sed -n \
   '/^  prime-rust-release-cache:/,/^  publish-platform-images:/p' \
   "$release_workflow")"
 platform_job="$(sed -n \
-  '/^  publish-platform-images:/,/^  assemble-images:/p' \
+  '/^  publish-platform-images:/,/^  verify-images:/p' \
   "$release_workflow")"
-assembly_job="$(sed -n \
-  '/^  assemble-images:/,/^  release-evidence:/p' \
+verification_job="$(sed -n \
+  '/^  verify-images:/,/^  release-evidence:/p' \
   "$release_workflow")"
 
 for required_line in \
-  '            runner: ubuntu-24.04' \
-  '            runner: ubuntu-24.04-arm' \
-  '            platform: linux/amd64' \
-  '            platform: linux/arm64' \
-  '            cache_scope: release-rust-binaries-amd64' \
-  '            cache_scope: release-rust-binaries-arm64' \
-  "          platforms: \${{ matrix.platform }}"; do
+  '    runs-on: ubuntu-24.04' \
+  '          platforms: linux/amd64' \
+  '            type=gha,scope=release-rust-binaries-amd64' \
+  '          cache-to: type=gha,mode=max,scope=release-rust-binaries-amd64,timeout=20m'; do
   if ! grep -Fqx "$required_line" <<<"$prime_job"; then
     echo "the shared Rust cache job is missing: $required_line" >&2
     exit 1
   fi
 done
 
-if grep -Fq 'docker/setup-qemu-action@' <<<"$prime_job"; then
-  echo "the shared Rust cache job must compile on native runners without QEMU" >&2
-  exit 1
-fi
-
-if grep -Fq 'docker/setup-qemu-action@' "$release_workflow"; then
-  echo "the release workflow must not build through QEMU" >&2
+if grep -Eq 'arm64|ubuntu-24\.04-arm|docker/setup-qemu-action@' "$release_workflow"; then
+  echo "the release workflow must build only native linux/amd64 images" >&2
   exit 1
 fi
 
 # shellcheck disable=SC2016 # Literal GitHub expressions are the contract under test.
 for required_line in \
-  '    runs-on: ${{ matrix.platform.runner }}' \
-  '          - arch: amd64' \
-  '            name: linux/amd64' \
-  '            runner: ubuntu-24.04' \
-  '          - arch: arm64' \
-  '            name: linux/arm64' \
-  '            runner: ubuntu-24.04-arm' \
-  '          platforms: ${{ matrix.platform.name }}' \
-  '            type=gha,scope=release-${{ matrix.image.id }}-${{ matrix.platform.arch }}' \
-  '            type=gha,scope=release-rust-binaries-${{ matrix.platform.arch }}'; do
+  '    runs-on: ubuntu-24.04' \
+  '          platforms: linux/amd64' \
+  '            type=gha,scope=release-${{ matrix.image.id }}-amd64' \
+  '            type=gha,scope=release-rust-binaries-amd64'; do
   if ! grep -Fqx "$required_line" <<<"$platform_job"; then
     echo "native platform publication is missing: $required_line" >&2
     exit 1
@@ -134,26 +120,23 @@ done
 
 # shellcheck disable=SC2016 # Literal shell snippets are the contract under test.
 for required_text in \
-  'docker buildx imagetools create' \
-  '--metadata-file target/release-image-fragment/manifest-metadata.json' \
   'name: mcp-ozon-platform-${{ matrix.id }}-amd64-${{ github.sha }}' \
-  'name: mcp-ozon-platform-${{ matrix.id }}-arm64-${{ github.sha }}' \
-  'amd64_reference="$(jq -r '\''.reference'\'' "$amd64_fragment")"' \
-  'arm64_reference="$(jq -r '\''.reference'\'' "$arm64_fragment")"' \
-  'and (.manifests | length == 2)'; do
-  if ! grep -Fq -- "$required_text" <<<"$assembly_job"; then
-    echo "multi-platform manifest assembly is missing: $required_text" >&2
+  'docker buildx imagetools inspect --raw "$reference"' \
+  '(.manifests | length == 1)' \
+  '.manifests[0].platform.architecture == "amd64"' \
+  'subject-digest: ${{ steps.candidate.outputs.image_digest }}' \
+  'platforms: ["linux/amd64"]'; do
+  if ! grep -Fq -- "$required_text" <<<"$verification_job"; then
+    echo "amd64 image verification is missing: $required_text" >&2
     exit 1
   fi
 done
 
-# `control` is a prefix of four other image IDs. A wildcard after the ID would
-# download all ten control-prefixed platform fragments and make the exact-two
-# assembly guard fail after every otherwise successful release build.
+# `control` is a prefix of four other image IDs. Select its exact artifact.
 # shellcheck disable=SC2016 # Literal GitHub expression is the rejected contract.
 if grep -Fq \
   'pattern: mcp-ozon-platform-${{ matrix.id }}-*-${{ github.sha }}' \
-  <<<"$assembly_job"; then
+  <<<"$verification_job"; then
   echo "platform fragments must be downloaded by exact architecture names" >&2
   exit 1
 fi
@@ -173,7 +156,7 @@ for required_text in \
   '  push:' \
   '  verify-tested-tree:' \
   '  publish-platform-images:' \
-  '  assemble-images:' \
+  '  verify-images:' \
   '  release-evidence:'; do
   if ! grep -Fqx "$required_text" "$release_workflow"; then
     echo "release workflow is missing: $required_text" >&2

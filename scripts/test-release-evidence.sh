@@ -48,7 +48,7 @@ for image_id in "${ids[@]}"; do
         id: $id,
         git_sha: $git_sha,
         repository: $repository,
-        platforms: ["linux/amd64", "linux/arm64"],
+        platforms: ["linux/amd64"],
         reference: $reference
       }
     ' >"$work_dir/repo/target/fragments/$image_id.json"

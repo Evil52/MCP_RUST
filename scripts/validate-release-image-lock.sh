@@ -29,7 +29,10 @@ jq -e \
   and .repository == $repository
   and .registry == "ghcr.io"
   and .package == "ghcr.io/evil52/mcp-rust-runtime"
-  and .platforms == ["linux/amd64", "linux/arm64"]
+  and (
+    .platforms == ["linux/amd64"]
+    or .platforms == ["linux/amd64", "linux/arm64"]
+  )
   and (keys | sort == [
     "git_sha", "images", "package", "platforms", "registry",
     "repository", "schema_version"

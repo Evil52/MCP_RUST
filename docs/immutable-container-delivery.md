@@ -14,20 +14,19 @@ The fixed policy is:
 
 - the package must remain `public`; CI checks visibility before and after every
   publish and fails closed if it cannot prove that state;
-- CI uses a dedicated classic PAT stored as the repository Actions secret
-  `GHCR_PUBLISH_TOKEN`, scoped only to `write:packages`;
+- CI uses a dedicated classic PAT scoped only to `write:packages`. It reads the
+  repository Actions secret `GHCR_PUBLISH_TOKEN` and falls back to `NEW` while
+  the rotated credential is stored under that name;
 - production pulls immutable image digests anonymously and stores no GHCR
   credential;
 - public visibility is irreversible in GitHub Packages: image layers,
   configuration and metadata are visible to anyone. Secrets must only enter at
   runtime through protected environment files or bind mounts and must never be
   baked into an image;
-- every release image is built for `linux/amd64` and `linux/arm64`, scanned on
-  both platforms and receives a GitHub build-provenance attestation;
-- Rust binaries and platform images are built separately on native AMD64 and
-  ARM64 GitHub-hosted runners; no release build uses QEMU;
-- immutable AMD64 and ARM64 image digests are combined into a multi-platform
-  manifest only after both native builds succeed;
+- every release image is built and scanned for `linux/amd64` on native AMD64
+  GitHub-hosted runners and receives a GitHub build-provenance attestation;
+- release evidence records the original verified image digests for `linux/amd64`;
+  the installer also accepts historical AMD64 and ARM64 locks for rollback;
 - discovery tags are mutable and cannot be deployment input; installers accept
   only references of the form `ghcr.io/evil52/mcp-rust-runtime@sha256:...`;
 - release evidence and image locks are retained as GitHub Actions artifacts for
@@ -44,8 +43,8 @@ The implementation preserves these invariants:
 
 1. PR CI runs once and tests the source tree that is allowed to enter the
    protected branch. Release CD rejects a direct or mismatched branch update.
-2. Release CD builds every shipped image for `linux/amd64` and `linux/arm64`
-   from that tested Git SHA and scans both platforms of the assembled digest.
+2. Release CD checks GHCR publisher access before compiling. It builds every
+   shipped image for `linux/amd64` from the tested Git SHA and scans that digest.
 3. Publication produces `release-images.json`, mapping every logical image to a
    pullable immutable digest. The schema rejects missing, extra or mutable image
    references.
@@ -68,21 +67,15 @@ The lock contains the exact thirteen deployable image identities: `server`,
 
 ## Rust build cache topology
 
-The six Rust runtime Dockerfiles intentionally have an identical `builder`
-stage. After the required gates pass, `prime-rust-release-cache` compiles every
-Rust binary once for each target platform and exports that completed layer to
-platform-specific GitHub Actions cache scopes with a cache-only output. The
-platform image jobs run on the matching native architecture, import only that
-platform's completed Rust layer, and publish immutable candidate digests. The
-assembly jobs combine the two digests with `docker buildx imagetools create`,
-verify that the manifest contains exactly AMD64 and ARM64, scan both platforms,
-and attest the final immutable digest.
+The six Rust runtime Dockerfiles have an identical `builder` stage. After the
+required gates pass, `prime-rust-release-cache` compiles every Rust binary once
+and exports the completed AMD64 layer to the shared GitHub Actions cache. The
+image jobs import the layer and push immutable candidate digests. The verification
+jobs check the manifest and image architecture, scan each digest, and record its
+attestation and verified fragment.
 
-Each shared platform scope is written only by its prime job. Every native
-publisher writes only its image-and-architecture-specific cache scope, so
-concurrent jobs cannot overwrite the common cache. Even with a cold cache, ARM64
-compilation runs natively instead of spending hours under emulation. No
-credentials or runtime configuration enter the builder;
+Only the prime job writes the shared Rust scope. Every publisher writes its own
+image-specific cache scope. The builder receives no credentials or runtime configuration;
 its inputs are the tested `Cargo.toml`, `Cargo.lock`, `vendor/`, and `src/`
 tree. `scripts/test-shared-rust-image-builder.sh` fails CI if a Dockerfile's
 builder stage or expected runtime artifact drifts from this contract.
