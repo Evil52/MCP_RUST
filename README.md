@@ -163,7 +163,7 @@ Allowlist проверяется не в слое инструментов, а �
 
 | Маркетплейс | Источник истины | Точка проверки | Ошибка при отказе |
 | --- | --- | --- | --- |
-| Ozon Seller | `ozon::READ_ONLY_ENDPOINT_ALLOWLIST` (47 POST-путей) и `ozon::READ_ONLY_GET_ENDPOINT_ALLOWLIST` (1 GET-путь) | `OzonClient::post` / `OzonClient::get` | `endpoint_not_allowed` |
+| Ozon Seller | `ozon::READ_ONLY_ENDPOINT_ALLOWLIST` (53 POST-путей) и `ozon::READ_ONLY_GET_ENDPOINT_ALLOWLIST` (1 GET-путь) | `OzonClient::post` / `OzonClient::get` | `endpoint_not_allowed` |
 | Ozon Performance | `ozon_performance::READ_ONLY_ENDPOINT_ALLOWLIST` (5 точных пар `method + path` и 2 строгих campaign-ID шаблона) | `PerformanceClient::request` | `endpoint_not_allowed` |
 | Wildberries | `wb::READ_ONLY_ENDPOINT_ALLOWLIST` (точные `метод + путь + host + quota`) | `WbClient::request` | `endpoint_not_allowed` |
 
