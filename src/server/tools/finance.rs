@@ -17,6 +17,7 @@ pub(in crate::server) const FINANCE_ENDPOINTS: &[&str] = &[
     "/v1/finance/accrual/by-day",
     "/v1/finance/accrual/postings",
     "/v1/finance/accrual/types",
+    "/v1/finance/balance",
     "/v1/finance/cash-flow-statement/list",
     "/v1/finance/mutual-settlement",
     "/v1/finance/realization/by-day",

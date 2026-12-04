@@ -173,6 +173,12 @@ fn planned_read_tools_are_stable_and_legacy_finance_flag_is_a_noop() {
         "ozon_actions",
         "ozon_action_candidates",
         "ozon_action_products",
+        "ozon_discount_requests",
+        "ozon_product_rating_by_sku",
+        "ozon_product_description",
+        "ozon_finance_balance",
+        "ozon_review_count",
+        "ozon_question_count",
         "ozon_supply_order_list",
         "ozon_supply_order_get",
         "ozon_fbs_postings",
@@ -260,7 +266,7 @@ fn every_tool_advertises_exact_security_policy_and_compatibility_mirror() {
     // The release checklist in `SECURITY.md` states this count verbatim.
     // Changing it here without updating that gate leaves the gate
     // describing a router that no longer exists.
-    assert_eq!(dev_tools.len(), 137);
+    assert_eq!(dev_tools.len(), 143);
     assert_policy(dev_tools, &json!([{"type": "noauth"}]));
 
     let seed = server();
@@ -271,7 +277,7 @@ fn every_tool_advertises_exact_security_policy_and_compatibility_mirror() {
     assert_eq!(metadata.scopes_supported, vec!["mcp:tools"]);
 
     let jwt_tools = authenticated.tool_router.list_all();
-    assert_eq!(jwt_tools.len(), 137);
+    assert_eq!(jwt_tools.len(), 143);
     assert_policy(
         jwt_tools,
         &json!([{"type": "oauth2", "scopes": ["mcp:tools"]}]),
@@ -283,7 +289,7 @@ fn every_tool_advertises_exact_security_policy_and_compatibility_mirror() {
         .with_preview_features(false, true)
         .tool_router
         .list_all();
-    assert_eq!(legacy_flag_tools.len(), 137);
+    assert_eq!(legacy_flag_tools.len(), 143);
     assert_policy(
         legacy_flag_tools,
         &json!([{"type": "oauth2", "scopes": ["mcp:tools"]}]),
@@ -302,23 +308,29 @@ fn ozon_network_endpoints_are_confined_to_explicit_read_only_allowlist() {
         "/v1/finance/accrual/by-day",
         "/v1/finance/accrual/postings",
         "/v1/finance/accrual/types",
+        "/v1/finance/balance",
         "/v1/finance/cash-flow-statement/list",
         "/v1/finance/mutual-settlement",
         "/v1/finance/realization/by-day",
         "/v1/posting/fbo/cancel-reason/list",
+        "/v1/product/info/description",
         "/v1/product/info/stocks-by-warehouse/fbo",
         "/v1/product/info/warehouse/stocks",
+        "/v1/product/rating-by-sku",
+        "/v1/question/count",
         "/v1/question/list",
         "/v1/rating/history",
         "/v1/rating/summary",
         "/v1/report/finance/realization/list",
         "/v1/returns/list",
+        "/v1/review/count",
         "/v1/roles",
         "/v1/supply-order/act/product/get",
         "/v1/supply-order/act/summary/get",
         "/v1/supply-order/bundle",
         "/v1/supply-order/shipment-plan-compliance/get",
         "/v2/actions/candidates",
+        "/v2/actions/discounts-task/list",
         "/v2/actions/products",
         "/v2/posting/fbo/get",
         "/v2/posting/fbs/cancel-reason/list",
