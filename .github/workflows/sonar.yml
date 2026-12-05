@@ -1,0 +1,44 @@
+name: SonarQube Community Build
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "53 2 * * 3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sonar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: Sonar Quality Gate
+    if: github.repository == 'Evil52/MCP_RUST' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - run: rustup toolchain install 1.98.0 --profile minimal --component clippy,rustfmt,llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target/verification/cargo
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov@0.8.7
+      - name: Set Elasticsearch mmap limit
+        run: sudo sysctl -w vm.max_map_count=524288
+      - name: Install operational test dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends --yes age shellcheck
+      - name: Generate analysis reports
+        run: ./scripts/sonar-reports.sh
+      - name: Run local analysis and wait for the Quality Gate
+        run: ./scripts/sonar-scan.sh
+      - name: Remove the disposable analysis stack
+        if: always() && hashFiles('.sonar-stack.env') != ''
+        run: docker compose --env-file .sonar-stack.env -f compose.sonar.yaml down --volumes

@@ -1,0 +1,53 @@
+services:
+  server:
+    image: ${MCP_CUSTOMER_IMAGE:?run the release updater}
+    pull_policy: never
+    working_dir: /run/mcp-config
+    environment:
+      MCP_TRANSPORT: http
+      MCP_BIND: 0.0.0.0:8787
+      MCP_AUTH_MODE: dev
+      MCP_ACTOR_ID: operator
+      MCP_DEV_ALLOW_NON_LOOPBACK: "true"
+      MCP_ACCESS_CONFIG: /run/mcp-config/access.json
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - type: bind
+        source: ./private/runtime.env
+        target: /run/mcp-config/.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./private/access.json
+        target: /run/mcp-config/access.json
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [outbound]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    mem_limit: 768m
+    cpus: 2.0
+    pids_limit: 256
+    stop_grace_period: 70s
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8787/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  outbound:
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"

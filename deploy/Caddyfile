@@ -1,0 +1,24 @@
+{
+	admin off
+	http_port 8080
+	https_port 8443
+	auto_https disable_redirects
+	grace_period 70s
+}
+
+http://{$MCP_PUBLIC_HOST} {
+	redir https://{$MCP_PUBLIC_HOST}{uri} 308
+}
+
+{$MCP_PUBLIC_HOST} {
+	header Strict-Transport-Security "max-age=31536000"
+	@mcp path /mcp /.well-known/oauth-protected-resource
+	handle @mcp {
+		reverse_proxy server:8787 {
+			flush_interval -1
+		}
+	}
+	handle {
+		respond 404
+	}
+}

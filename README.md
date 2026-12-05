@@ -1,5 +1,19 @@
 # MCP Ozon
 
+[![CodeQL](https://github.com/Evil52/MCP_RUST/actions/workflows/codeql.yml/badge.svg?event=pull_request)](https://github.com/Evil52/MCP_RUST/actions/workflows/codeql.yml)
+[![Dependency Review](https://github.com/Evil52/MCP_RUST/actions/workflows/dependency-review.yml/badge.svg?event=pull_request)](https://github.com/Evil52/MCP_RUST/actions/workflows/dependency-review.yml)
+
+Rust MCP-сервер для чтения данных Ozon и Wildberries с доступом по кабинетам.
+HTTP/stdio адаптер принимает MCP, реестр ограничивает доступ, а отдельные
+клиенты обращаются к API маркетплейсов. Для отчётов и управляющих операций
+предусмотрены отдельные процессы и профили запуска.
+
+[Сборка и вклад](CONTRIBUTING.md) · [Безопасность](SECURITY.md) ·
+[Развёртывание HTTPS и Redis](docs/deployment.md) · [Эксплуатация](docs/operations-runbook.md) ·
+[Готовность к production](docs/production-readiness.md) · [Изменения](CHANGELOG.md)
+
+[Клиентская Docker-установка и автообновление](deploy/customer/README.md)
+
 ## Ubuntu и передача проекта
 
 [Инструкция передачи](docs/ubuntu/handover.md) описывает получение исходников,
@@ -461,6 +475,31 @@ npx @modelcontextprotocol/inspector@latest
 
 Подключите Inspector к `http://127.0.0.1:8787/mcp` и проверьте `tools/list`.
 
+Для проверки MCP Streamable HTTP из командной строки отправьте `initialize`
+в локальный контейнер.
+
+```bash
+curl -i --fail-with-body http://127.0.0.1:8787/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+      "protocolVersion": "2025-06-18",
+      "capabilities": {},
+      "clientInfo": {"name": "local-check", "version": "1"}
+    }
+  }'
+```
+
+Возьмите `Mcp-Session-Id` из ответа. Передайте этот заголовок и
+`MCP-Protocol-Version: 2025-06-18` в последующих POST. Сначала отправьте
+`{"jsonrpc":"2.0","method":"notifications/initialized"}`, затем
+`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`. Закройте
+сессию запросом DELETE на тот же URL. Вывод содержит схемы инструментов.
+
 Для stdio-режима, например при локальной отладке или подключении к Claude Desktop:
 
 ```bash
@@ -696,23 +735,25 @@ cargo install cargo-llvm-cov --version 0.8.7 --locked
 Это [локальный артефакт](docs/local-artifacts.md), а не подтверждённый CI-релиз;
 production-проверки он не обходит.
 
-GitHub Actions запускает три workflow:
-
-- `Rust CI`: форматирование, тесты, строгий Clippy, rustdoc, Rust 1.98.0,
-  ноль непокрытых source lines library core, RustSec/cargo-deny, поиск секретов и ошибок конфигурации,
-  сборка и Trivy-сканирование Docker-образа, проверка hardened-запуска;
-- `CodeQL`: расширенный статический анализ Rust и самих GitHub Actions;
-- `Dependency Review`: блокировка новых уязвимых или запрещённых зависимостей в PR.
+Проверки GitHub Actions распределены по десяти workflows. `Rust CI` отвечает
+за форматирование, строгий Clippy, rustdoc и проверки репозитория. `Rust Tests`
+выполняет тесты с PostgreSQL и контролирует покрытие. `Supply Chain Security`
+выполняет Gitleaks, RustSec и cargo-deny. `Docker Verification` собирает
+и сканирует образы, проверяет запуск и завершение, Compose и Redis.
+`CodeQL`, `Dependency Review`, `Semgrep` и `Rust Fuzz` проверяют PR.
+`SonarQube Community Build` анализирует основную ветку и проверяет Quality Gate.
+`Release CD` подписывает проверенные digest и готовит продвижение по средам.
 
 Actions закреплены полными commit SHA, runner закреплён на Ubuntu 24.04, базовые
 Docker-образы — digest. Dependabot еженедельно предлагает обновления Cargo,
 Actions и Docker. Еженедельный запуск `Rust CI` повторно проверяет уже принятую
 ветку по актуальным базам уязвимостей.
 
-После публикации репозитория в GitHub включите для `main`/`master` ruleset:
+Для `master` действует GitHub ruleset. Параметры, подлежащие проверке
+при изменении настроек:
 
-1. Require a pull request, минимум один approval, dismiss stale approvals и
-   require conversation resolution.
+1. Require a pull request и require conversation resolution. Число
+   обязательных approvals задаёт владелец с учётом доступных ревьюеров.
 2. Require branch to be up to date и следующие status checks: `Quality`,
    `Rust 1.98.0`, `Core library source lines`, `Dependency security`, `Hardened container`,
    `Analyze (rust)`, `Analyze (actions)`,

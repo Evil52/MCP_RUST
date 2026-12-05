@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Exact SQL idempotency fixtures, scoped to their integration test files"
+condition = "AND"
+regexTarget = "match"
+paths = ['''(?:^|/)tests/wb_(?:erebor|nexus)_incident_recovery\.rs$''']
+regexes = [
+  '''^idempotency_key\s*=\s*'?(?:87c850113c333f5d64a3e08ecddd26d05f9228093ca2b6faf64d4326c90028d5|a826be916169c46c7d6ec3ef505214f17eaff1965b540d39db692fb45cd567fa)'?$''',
+]

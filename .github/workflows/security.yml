@@ -1,0 +1,138 @@
+name: Supply Chain Security
+
+on:
+  pull_request:
+  schedule:
+    - cron: "41 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  # Keep line backtraces without filling the runner disk with full debug symbols.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  dependency-security:
+    name: Dependency security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Reject accidentally committed local secrets
+        run: |
+          prohibited_files='(^|/)(\.env|\.position\.env|\.sonar\.env|\.sonar-stack\.env|sonar\.env|config/access(\.canary)?\.json|deploy/customer/private/.*)$'
+          if git ls-files | grep -E "$prohibited_files"; then
+            echo "Local secret or private configuration files must never be committed." >&2
+            exit 1
+          fi
+
+      - name: Scan tracked files and reachable history for secrets
+        run: |
+          tool_dir="$(mktemp -d)"
+          curl --fail --silent --show-error --location \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output "$tool_dir/gitleaks.tar.gz"
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz' \
+            | (cd "$tool_dir" && sha256sum --check)
+          tar -xzf "$tool_dir/gitleaks.tar.gz" -C "$tool_dir" gitleaks
+          scanner_config="$PWD/config/gitleaks.toml"
+          ignore_file="$PWD/config/gitleaks-reviewed.ignore"
+          snapshot="$(mktemp -d)"
+          git archive HEAD | tar -xf - -C "$snapshot"
+          (cd "$snapshot" && "$tool_dir/gitleaks" dir --config "$scanner_config" --redact=100 \
+            --gitleaks-ignore-path "$ignore_file" --ignore-gitleaks-allow .)
+          "$tool_dir/gitleaks" git --config "$scanner_config" --redact=100 \
+            --gitleaks-ignore-path "$ignore_file" --ignore-gitleaks-allow --log-opts='--all --full-history' .
+
+      - name: Install project Rust
+        run: rustup toolchain install 1.98.0 --profile minimal
+
+      - name: Install verified security tools
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-audit@0.22.2,cargo-deny@0.19.9
+
+      - name: Audit Cargo.lock against RustSec
+        run: cargo audit --deny warnings
+
+      - name: Check advisories, licenses, bans, and sources
+        run: cargo deny check
+
+      # `[patch.crates-io]` points rmcp at vendor/rmcp, so its Cargo.lock entry
+      # carries no source and no checksum. Dependabot cannot propose an update
+      # for a path patch, which leaves the vendored transport as the one
+      # dependency nothing watches. The version agreement below is enforced on
+      # every run; the upstream comparison needs the network and would block
+      # unrelated pull requests, so it is fatal only on the weekly schedule.
+      - name: Check the vendored rmcp fork against upstream
+        env:
+          ENFORCE_UPSTREAM: >-
+            ${{ github.event_name == 'schedule'
+            || github.event_name == 'workflow_dispatch' }}
+        run: |
+          pinned="$(sed -n 's/^rmcp = { version = "=\([0-9][0-9.]*\)".*/\1/p' Cargo.toml)"
+          vendored="$(sed -n 's/^version = "\([0-9][0-9.]*\)".*/\1/p' vendor/rmcp/Cargo.toml | head -n 1)"
+          documented="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' vendor/rmcp/UPSTREAM.md | head -n 1)"
+          documented_checksum="$(
+            # shellcheck disable=SC2016 # Literal Markdown backticks delimit the checksum.
+            sed -n 's/^- crate checksum: `\([0-9a-f]\{64\}\)`.*/\1/p' \
+              vendor/rmcp/UPSTREAM.md
+          )"
+          if [ -z "$pinned" ] || [ -z "$vendored" ] \
+            || [ -z "$documented" ] || [ -z "$documented_checksum" ]; then
+            echo "could not resolve the vendored rmcp version" >&2
+            exit 1
+          fi
+          if [ "$pinned" != "$vendored" ] || [ "$pinned" != "$documented" ]; then
+            echo "vendored rmcp version disagrees:" >&2
+            echo "  Cargo.toml pin:            $pinned" >&2
+            echo "  vendor/rmcp/Cargo.toml:    $vendored" >&2
+            echo "  vendor/rmcp/UPSTREAM.md:   $documented" >&2
+            exit 1
+          fi
+          published_checksum="$(
+            curl --fail --silent --show-error --location \
+              --header 'User-Agent: mcp-ozon-ci' \
+              "https://crates.io/api/v1/crates/rmcp/$pinned" \
+              | jq -r '.version.checksum // empty'
+          )"
+          if [ "$published_checksum" != "$documented_checksum" ]; then
+            echo "vendored rmcp checksum disagrees with crates.io:" >&2
+            echo "  crates.io:                 $published_checksum" >&2
+            echo "  vendor/rmcp/UPSTREAM.md:   $documented_checksum" >&2
+            exit 1
+          fi
+          latest="$(
+            curl --fail --silent --show-error --location \
+              --header 'User-Agent: mcp-ozon-ci' \
+              https://crates.io/api/v1/crates/rmcp \
+              | jq -r '.crate.max_stable_version'
+          )"
+          if [ "$latest" = "$pinned" ]; then
+            echo "vendored rmcp $pinned matches the latest published release"
+            exit 0
+          fi
+          echo "upstream rmcp is $latest; vendor/rmcp is pinned at $pinned." >&2
+          echo "Re-vendor it, reapply the local modifications listed in" >&2
+          echo "vendor/rmcp/UPSTREAM.md, and update the recorded version," >&2
+          echo "checksum and upstream commit." >&2
+          if [ "$ENFORCE_UPSTREAM" = "true" ]; then
+            exit 1
+          fi
+          echo "::warning::vendored rmcp $pinned is behind upstream $latest"

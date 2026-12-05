@@ -1,0 +1,15 @@
+# SQL idempotency identifiers in two incident recovery test fixtures.
+dd1c4c89dac014bf5f30d844808636448ddd86d8:tests/wb_erebor_incident_recovery.rs:generic-api-key:79
+dd1c4c89dac014bf5f30d844808636448ddd86d8:tests/wb_erebor_incident_recovery.rs:generic-api-key:80
+dd1c4c89dac014bf5f30d844808636448ddd86d8:tests/wb_erebor_incident_recovery.rs:generic-api-key:83
+dd1c4c89dac014bf5f30d844808636448ddd86d8:tests/wb_erebor_incident_recovery.rs:generic-api-key:252
+7683bafee3b5d698d2fbf30fb87889e293abb428:tests/wb_nexus_incident_recovery.rs:generic-api-key:40
+7683bafee3b5d698d2fbf30fb87889e293abb428:tests/wb_nexus_incident_recovery.rs:generic-api-key:41
+7683bafee3b5d698d2fbf30fb87889e293abb428:tests/wb_nexus_incident_recovery.rs:generic-api-key:44
+7683bafee3b5d698d2fbf30fb87889e293abb428:tests/wb_nexus_incident_recovery.rs:generic-api-key:76
+7683bafee3b5d698d2fbf30fb87889e293abb428:tests/wb_nexus_incident_recovery.rs:generic-api-key:90
+# The name assigned to a temporary Keycloak smoke-test key component.
+fca50661e9e80e6c40a83c6f59e8aed9da9aad45:scripts/keycloak-smoke.sh:generic-api-key:70
+# SonarQube factory defaults used to bootstrap an isolated instance.
+9ed130b4cdf333a906ad9aad1bd031a6fb74786e:scripts/sonar-bootstrap.sh:curl-auth-user:70
+9ed130b4cdf333a906ad9aad1bd031a6fb74786e:scripts/sonar-bootstrap.sh:curl-auth-user:78

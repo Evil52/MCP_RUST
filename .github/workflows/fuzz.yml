@@ -1,0 +1,39 @@
+name: Rust Fuzz
+
+on:
+  pull_request:
+  schedule:
+    - cron: "11 3 * * 4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  serialization:
+    name: Marketplace serialization fuzz smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust nightly
+        run: rustup toolchain install nightly-2026-12-01 --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz -> target
+          key: nightly-2026-12-01
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-fuzz@0.13.2
+      - name: Check round trips for marketplace wire values
+        run: |
+          cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+          cargo +nightly-2026-12-01 fuzz run --target x86_64-unknown-linux-gnu \
+            marketplace_json -- -max_total_time=30 -max_len=4096
+          git diff --exit-code -- fuzz/Cargo.lock

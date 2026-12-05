@@ -1,0 +1,52 @@
+services:
+  redis:
+    image: redis:8.8-alpine@sha256:32fb980644407920ae4a8879ae4a92146b118f8efe9f512647f6700bfca01ca4
+    user: "999:999"
+    command:
+      - redis-server
+      - --bind
+      - 0.0.0.0
+      - --protected-mode
+      - "yes"
+      - --aclfile
+      - /run/secrets/redis.acl
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - allkeys-lru
+    volumes:
+      - type: bind
+        source: ${MCP_REDIS_ACL_HOST:?set the Redis ACL file}
+        target: /run/secrets/redis.acl
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /data:size=8m,uid=999,gid=999,mode=0700,noexec,nosuid,nodev
+    networks: [redis_private]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --raw ping 2>&1 | grep -Fxq 'NOAUTH Authentication required.'"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    stop_grace_period: 15s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "2"
+
+networks:
+  redis_private:
+    internal: true

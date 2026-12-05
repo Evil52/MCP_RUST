@@ -48,4 +48,7 @@ EXPOSE 8787
 ENV MIMALLOC_PURGE_DELAY=0
 USER mcp
 
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=5 \
+    CMD ["wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8787/readyz"]
 ENTRYPOINT ["/usr/local/bin/mcp-ozon"]

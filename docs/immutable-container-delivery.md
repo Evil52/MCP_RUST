@@ -100,6 +100,13 @@ package read permission for the public registry object.
 
 ## Deployment and rollback
 
+The standalone JWT server can use the HTTPS Compose edge and the manual
+staging and production environments described in the [deployment guide](deployment.md).
+Those jobs promote the server digest from a completed Release CD run. The same
+guide describes version tags, signed checksum attestations, and rollback from
+the host's retained evidence. The existing installers cover the wider runtime
+and data-plane profiles.
+
 Download both files from the single release artifact and keep them together:
 
 ```bash
