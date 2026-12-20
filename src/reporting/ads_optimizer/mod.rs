@@ -8,6 +8,7 @@ mod allocation;
 pub mod campaign_history;
 pub mod daily_analysis;
 mod evaluate;
+#[cfg(unix)]
 pub mod journal;
 mod model;
 pub mod prepare;

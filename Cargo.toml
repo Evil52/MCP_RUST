@@ -169,6 +169,9 @@ tower = { version = "0.5", features = ["util"] }
 # compiler's overflow checks in release builds as well, so a missed case
 # panics instead of silently wrapping.
 overflow-checks = true
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
 
 [patch.crates-io]
 rmcp = { path = "vendor/rmcp" }
