@@ -13,6 +13,7 @@ pub mod auth;
 mod bounded_body;
 pub mod business_calendar;
 pub mod config;
+#[cfg(unix)]
 pub mod control;
 pub mod http;
 mod identifiers;
