@@ -815,13 +815,9 @@ impl JsonRpcEnvelopeShape {
                 Some(JsonRpcIdShape::NonNull | JsonRpcIdShape::Null) => true,
             };
         }
-        if self.params
+        self.params
             || !matches!(self.id, Some(JsonRpcIdShape::NonNull))
             || self.result == self.error
-        {
-            return true;
-        }
-        false
     }
 }
 

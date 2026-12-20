@@ -109,33 +109,45 @@ const FREE_TEXT_FIELDS: &[&str] = &[
     "text", "comment", "pros", "cons", "answer", "question", "message", "body",
 ];
 
+fn is_inventory_counter(field: &str, value: &Value) -> bool {
+    field.eq_ignore_ascii_case("return_from_customer_stock_count")
+        && value
+            .as_u64()
+            .is_some_and(|n| n <= i32::MAX.cast_unsigned().into())
+}
+
+fn is_free_text_field(field: &str) -> bool {
+    FREE_TEXT_FIELDS
+        .iter()
+        .any(|candidate| field.eq_ignore_ascii_case(candidate))
+}
+
+fn redact_object_entry(field: &str, value: &mut Value) {
+    // Verified Ozon inventory counter, not a customer identifier.
+    // Strings/objects and other customer fields remain redacted.
+    if is_inventory_counter(field, value) {
+        return;
+    }
+    if is_sensitive_marketplace_field(field) {
+        *value = Value::String(REDACTED_VALUE.to_owned());
+        return;
+    }
+    if let Value::String(text) = value
+        && is_free_text_field(field)
+    {
+        if let Some(masked) = mask_contacts(text) {
+            *text = masked;
+        }
+        return;
+    }
+    redact_marketplace_pii(value);
+}
+
 pub(super) fn redact_marketplace_pii(value: &mut Value) {
     match value {
         Value::Object(object) => {
             for (field, value) in object {
-                // Verified Ozon inventory counter, not a customer identifier.
-                // Strings/objects and other customer fields remain redacted.
-                let inventory_counter = field
-                    .eq_ignore_ascii_case("return_from_customer_stock_count")
-                    && value
-                        .as_u64()
-                        .is_some_and(|n| n <= i32::MAX.cast_unsigned().into());
-                if inventory_counter {
-                    continue;
-                }
-                if is_sensitive_marketplace_field(field) {
-                    *value = Value::String(REDACTED_VALUE.to_owned());
-                } else if let Value::String(text) = value
-                    && FREE_TEXT_FIELDS
-                        .iter()
-                        .any(|candidate| field.eq_ignore_ascii_case(candidate))
-                {
-                    if let Some(masked) = mask_contacts(text) {
-                        *text = masked;
-                    }
-                } else {
-                    redact_marketplace_pii(value);
-                }
+                redact_object_entry(field, value);
             }
         }
         Value::Array(values) => values.iter_mut().for_each(redact_marketplace_pii),
@@ -206,37 +218,46 @@ fn email_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
+const fn is_phone_start(bytes: &[u8], index: usize) -> bool {
+    let byte = bytes[index];
+    let at_boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
+    at_boundary && (byte == b'+' || byte.is_ascii_digit())
+}
+
+fn scan_phone_candidate(bytes: &[u8], start: usize) -> (usize, bool) {
+    let international = bytes[start] == b'+';
+    let mut cursor = start + usize::from(international);
+    let (mut digits, mut first_digit, mut end) = (0_usize, None, cursor);
+    while cursor < bytes.len() {
+        let current = bytes[cursor];
+        if current.is_ascii_digit() {
+            digits += 1;
+            first_digit.get_or_insert(current);
+            end = cursor + 1;
+        } else if !b" -()".contains(&current) || cursor - end >= 2 {
+            break;
+        }
+        cursor += 1;
+    }
+    let bounded = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+    let valid = if international {
+        (10..=15).contains(&digits)
+    } else {
+        digits == 11 && matches!(first_digit, Some(b'7' | b'8'))
+    };
+    (end, bounded && valid)
+}
+
 fn phone_spans(bytes: &[u8]) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
-        let byte = bytes[index];
-        let at_boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
-        if !(at_boundary && (byte == b'+' || byte.is_ascii_digit())) {
+        if !is_phone_start(bytes, index) {
             index += 1;
             continue;
         }
-        let international = byte == b'+';
-        let mut cursor = index + usize::from(international);
-        let (mut digits, mut first_digit, mut end) = (0_usize, None, cursor);
-        while cursor < bytes.len() {
-            let current = bytes[cursor];
-            if current.is_ascii_digit() {
-                digits += 1;
-                first_digit.get_or_insert(current);
-                end = cursor + 1;
-            } else if !b" -()".contains(&current) || cursor - end >= 2 {
-                break;
-            }
-            cursor += 1;
-        }
-        let bounded = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
-        let phone = if international {
-            (10..=15).contains(&digits)
-        } else {
-            digits == 11 && matches!(first_digit, Some(b'7' | b'8'))
-        };
-        if bounded && phone {
+        let (end, is_phone) = scan_phone_candidate(bytes, index);
+        if is_phone {
             spans.push((index, end));
         }
         index = end.max(index + 1);

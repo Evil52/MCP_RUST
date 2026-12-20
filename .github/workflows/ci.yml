@@ -38,14 +38,14 @@ jobs:
 
       - name: Install project Rust with quality components
         run: |
-          rustup toolchain install 1.98.0 --profile minimal --component clippy,rustfmt
+          rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Reject accidentally committed local secrets
         run: |
-          prohibited_files='(^|/)(\.env|\.position\.env|\.sonar\.env|\.sonar-stack\.env|sonar\.env|config/access(\.canary)?\.json)$'
+          prohibited_files='(^|/)(\.env(\.readonly|\.write)?|\.position\.env|\.sonar\.env|\.sonar-stack\.env|sonar\.env|config/access(\.canary)?\.json)$'
           if git ls-files | grep -E "$prohibited_files"; then
             echo "Local secret or private configuration files must never be committed." >&2
             exit 1
@@ -125,7 +125,7 @@ jobs:
         run: cargo doc --locked --workspace --no-deps --all-features
 
   rust-version:
-    name: Rust 1.98.0
+    name: Rust 1.100.1
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -138,13 +138,13 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
       - name: Install project Rust version
-        run: rustup toolchain install 1.98.0 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Test project Rust version
-        run: cargo +1.98.0 test --locked --workspace --all-targets --all-features -- --test-threads=1
+        run: cargo +1.100.1 test --locked --workspace --all-targets --all-features -- --test-threads=1
 
   coverage:
     name: Core library source lines
@@ -161,7 +161,7 @@ jobs:
 
       - name: Install project Rust
         run: |
-          rustup toolchain install 1.98.0 --profile minimal --component llvm-tools-preview
+          rustup toolchain install 1.100.1 --profile minimal --component llvm-tools-preview
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -199,7 +199,7 @@ jobs:
           persist-credentials: false
 
       - name: Install project Rust
-        run: rustup toolchain install 1.98.0 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
 
       - name: Install verified security tools
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8

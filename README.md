@@ -698,7 +698,7 @@ production-проверки он не обходит.
 
 GitHub Actions запускает три workflow:
 
-- `Rust CI`: форматирование, тесты, строгий Clippy, rustdoc, Rust 1.98.0,
+- `Rust CI`: форматирование, тесты, строгий Clippy, rustdoc, Rust 1.100.1,
   ноль непокрытых source lines library core, RustSec/cargo-deny, поиск секретов и ошибок конфигурации,
   сборка и Trivy-сканирование Docker-образа, проверка hardened-запуска;
 - `CodeQL`: расширенный статический анализ Rust и самих GitHub Actions;
@@ -714,7 +714,7 @@ Actions и Docker. Еженедельный запуск `Rust CI` повтор�
 1. Require a pull request, минимум один approval, dismiss stale approvals и
    require conversation resolution.
 2. Require branch to be up to date и следующие status checks: `Quality`,
-   `Rust 1.98.0`, `Core library source lines`, `Dependency security`, `Hardened container`,
+   `Rust 1.100.1`, `Core library source lines`, `Dependency security`, `Hardened container`,
    `Analyze (rust)`, `Analyze (actions)`,
    `Dependency review`.
 3. Запретите force-push и удаление защищённой ветки.

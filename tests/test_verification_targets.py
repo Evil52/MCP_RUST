@@ -37,7 +37,7 @@ class VerificationTargetsTest(unittest.TestCase):
             tool_dir.mkdir()
             for name, content in (
                 ("cargo", CARGO_PROBE),
-                ("rustc", "#!/usr/bin/env bash\nprintf 'rustc 1.98.0 (fixture)\\n'\n"),
+                ("rustc", "#!/usr/bin/env bash\nprintf 'rustc 1.100.1 (fixture)\\n'\n"),
             ):
                 path = tool_dir / name
                 path.write_text(content, encoding="utf-8")

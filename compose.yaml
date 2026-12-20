@@ -10,21 +10,14 @@ services:
       args:
         MCP_RELEASE_GIT_SHA: ${MCP_RELEASE_GIT_SHA:-unverified}
     env_file:
-      - ${MCP_ENV_FILE:-.env}
+      - ${MCP_ENV_FILE:-.env.readonly}
     environment:
       MCP_TRANSPORT: http
       MCP_BIND: 0.0.0.0:8787
       MCP_DEV_ALLOW_NON_LOOPBACK: "true"
       MCP_ACCESS_CONFIG: /etc/mcp-ozon/access.json
-      # .env also stores per-shop Promotion writers for operators. Explicitly
-      # clear them in the read-only Analytics server container.
-      OFK_REGION_WB_PROMOTION_WRITE_TOKEN: ""
-      IP_USOVIK_WB_PROMOTION_WRITE_TOKEN: ""
-      OFK_KOMPLEKT_WB_PROMOTION_WRITE_TOKEN: ""
-      IP_TETEREVENKOV_WB_PROMOTION_WRITE_TOKEN: ""
-      IP_SINELSHCHIKOV_WB_PROMOTION_WRITE_TOKEN: ""
-      IP_DOMNYSHEV_WB_PROMOTION_WRITE_TOKEN: ""
-      IP_VORONIN_WB_PROMOTION_WRITE_TOKEN: ""
+      # Write tokens live exclusively in a separate `.env.write` file and must
+      # never enter the read-only Analytics server environment.
       OZON_POSTINGS_VNEXT: "false"
       OZON_FINANCE_ACCRUALS_PREVIEW: "false"
     ports:
