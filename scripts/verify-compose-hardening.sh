@@ -447,10 +447,10 @@ verify_server() {
        and .[0].source == $source
        and .[0].read_only == true'
 
-  check "$label: all seven WB Promotion writer env values are blank" "$server" \
+  check "$label: no WRITE_TOKEN variables are declared in the read-only server environment" "$server" \
     '[.environment | to_entries[]
-      | select(.key | endswith("_WB_PROMOTION_WRITE_TOKEN"))]
-     | length == 7 and all(.[]; .value == "")'
+      | select(.key | contains("WRITE_TOKEN"))]
+     | length == 0'
 
   check "$label: non-loopback container bind has an explicit dev opt-in" "$server" \
     '.environment.MCP_BIND == "0.0.0.0:8787"
@@ -1724,13 +1724,13 @@ control_ozon_static_guard_rendered="$(render_control_ozon_static_guard_compose)"
 # same in a clean checkout and on a developer machine with ignored secrets.
 # Keep the shipped defaults independently pinned to their expected paths.
 check_contains \
-  "main: default service env path remains .env" \
+  "main: default service env path is isolated .env.readonly" \
   "$project_dir/compose.yaml" \
-  "\${MCP_ENV_FILE:-.env}"
+  "\${MCP_ENV_FILE:-.env.readonly}"
 check_contains \
-  "canary: default service env path remains .env" \
+  "canary: default service env path is isolated .env.readonly" \
   "$project_dir/compose.canary.yaml" \
-  "\${MCP_ENV_FILE:-.env}"
+  "\${MCP_ENV_FILE:-.env.readonly}"
 check_contains \
   "main: default access registry path is fixed" \
   "$project_dir/compose.yaml" \

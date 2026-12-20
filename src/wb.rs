@@ -3812,10 +3812,10 @@ mod tests {
             "id{brace}",
             "   ",
         ] {
-            headers.insert("x-request-id", HeaderValue::from_str(hostile).unwrap());
+            let value = HeaderValue::from_bytes(hostile.as_bytes()).unwrap();
+            headers.insert("x-request-id", value);
             assert_eq!(extract_request_id(&headers), None, "{hostile}");
         }
-
         // Surrounding whitespace is stripped from an otherwise safe token.
         headers.insert("x-request-id", HeaderValue::from_static("  safe-id  "));
         assert_eq!(extract_request_id(&headers).as_deref(), Some("safe-id"));

@@ -10,7 +10,7 @@ export CARGO_LLVM_COV_TARGET_DIR="$project_root/target/verification/coverage"
 export CARGO_LLVM_COV_BUILD_DIR="$CARGO_LLVM_COV_TARGET_DIR"
 cd "$project_root"
 
-readonly required_rust_version="1.98.0"
+readonly required_rust_version="1.100.1"
 actual_rust_version="$(rustc --version | awk '{ print $2 }')"
 if [[ "$actual_rust_version" != "$required_rust_version" ]]; then
   echo "Rust $required_rust_version is required; active rustc is $actual_rust_version" >&2

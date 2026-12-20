@@ -65,7 +65,7 @@ class LocalArtifactTest(unittest.TestCase):
         (self.root / ".gitignore").write_text("target/\n.env\n", encoding="utf-8")
         (self.root / "Cargo.toml").write_text(
             '[package]\nname = "mcp-ozon"\nversion = "0.2.1"\n'
-            'edition = "2024"\nrust-version = "1.98.0"\n', encoding="utf-8")
+            'edition = "2024"\nrust-version = "1.100.1"\n', encoding="utf-8")
         (self.root / "Cargo.lock").write_text(
             'version = 4\n[[package]]\nname = "mcp-ozon"\nversion = "0.2.1"\n', encoding="utf-8")
         (self.root / "src/main.rs").write_text("fn main() {}\n", encoding="utf-8")

@@ -1686,9 +1686,10 @@ if "${admin_psql[@]}" --command "
   exit 1
 fi
 
-"${reader_psql[@]}" --tuples-only \
-  --command 'SELECT count(*) FROM search_position.latest_measurements' \
-  | grep -Eq '^[[:space:]]*1[[:space:]]*$'
+grep -Eq '^[[:space:]]*1[[:space:]]*$' < <(
+  "${reader_psql[@]}" --tuples-only \
+    --command 'SELECT count(*) FROM search_position.latest_measurements'
+)
 
 latest_diagnostics="$({ "${reader_psql[@]}" --tuples-only --no-align --field-separator=: \
   --command "

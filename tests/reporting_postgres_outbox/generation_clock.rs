@@ -96,7 +96,19 @@ async fn scheduler_persists_each_daily_identity_once_without_delivery() {
 
     // Snapshots may be observed after the job was created. Pinning must occur
     // after those inputs have been loaded, and survive recovery unchanged.
-    let observed_after_creation = Utc::now();
+    // Read the database clock rather than the host clock so Docker VM skew
+    // cannot produce false failures on macOS.
+    let (db_clock_client, db_clock_conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let db_clock_task = tokio::spawn(db_clock_conn);
+    let observed_after_creation: chrono::DateTime<Utc> = db_clock_client
+        .query_one("SELECT clock_timestamp()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    drop(db_clock_client);
+    let _ = db_clock_task.await;
     repository.start_generation(batch_id).await.unwrap();
     let pinned = repository
         .generation_candidate(batch_id, utc(3, 31))

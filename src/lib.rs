@@ -26,6 +26,7 @@ pub mod reporting;
 mod retry;
 pub mod runtime;
 pub mod server;
+pub mod tool_groups;
 pub mod tool_telemetry;
 pub mod wb;
 

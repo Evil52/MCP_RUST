@@ -232,6 +232,7 @@ esac
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("MCP_")}
         self.env.update(DOCKER_BIN=str(docker), MCP_HEALTH_POSITION_ENV=str(self.root / "position.env"),
                         MCP_BACKUP_DIR=str(self.root / "backups"), MCP_HEALTH_SKIP_LAUNCH_AGENT_CHECK="true",
+                        MCP_HEALTH_DISK_MAX_USED_PERCENT="99", MCP_HEALTH_DISK_MIN_FREE_GIB="1",
                         MCP_HEALTH_MCP_READY_URL=(self.root / "ready").as_uri(),
                         MCP_HEALTH_EVENT_STATE_DIR=str(self.root / "state"),
                         MCP_HEALTH_NOTIFY_COMMAND=self.command, MCP_HEALTH_HEARTBEAT_COMMAND=self.command)

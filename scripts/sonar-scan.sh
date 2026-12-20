@@ -59,7 +59,7 @@ if [[ "$SONAR_HOST_URL" == "http://127.0.0.1:9000" ]] \
 fi
 
 for report in test-executions.xml lcov.info clippy.json python-coverage.xml \
-  shellcheck-issues.json zizmor.sarif; do
+  shellcheck-issues.json zizmor.sarif semgrep.sarif; do
   if [[ ! -s "$project_root/target/sonar/$report" ]]; then
     echo "Sonar report $report is missing. Run ./scripts/sonar-reports.sh first." >&2
     exit 1

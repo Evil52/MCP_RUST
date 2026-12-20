@@ -4,7 +4,7 @@ mod context;
 mod model;
 pub use model::*;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike as _, Duration, NaiveDate};
 use serde_json::Value;
@@ -19,6 +19,231 @@ pub fn recommend_export(bytes: &[u8]) -> Result<RecommendationReport, OptimizerE
         return Err(OptimizerError::LimitExceeded);
     }
     recommend(serde_json::from_slice(bytes).map_err(|_| OptimizerError::InvalidInput)?)
+}
+
+fn build_windows(
+    input: &RecommendationEvidence,
+    campaign_days: &[&Value],
+    sku: Option<u64>,
+) -> Result<Vec<Window>, OptimizerError> {
+    let total_days = (input.date_to - input.date_from).num_days() + 1;
+    [7, 14, 30]
+        .into_iter()
+        .filter(|&n| i64::from(n) <= total_days)
+        .map(|n| window(input, campaign_days, sku, n))
+        .collect()
+}
+
+fn select_decision_window(windows: &[Window]) -> Result<&Window, OptimizerError> {
+    windows
+        .iter()
+        .find(|w| w.days == 14)
+        .or_else(|| windows.last())
+        .ok_or(OptimizerError::InvalidInput)
+}
+
+fn collect_campaign_skus(
+    campaign: &context::Campaign<'_>,
+    campaign_days: &[&Value],
+) -> Result<BTreeSet<u64>, OptimizerError> {
+    let mut skus: BTreeSet<_> = campaign.bids.keys().copied().collect();
+    for day in campaign_days {
+        for product in day["products"]
+            .as_array()
+            .ok_or(OptimizerError::InvalidInput)?
+        {
+            skus.insert(number(product, "sku")?);
+        }
+    }
+    Ok(skus)
+}
+
+fn collect_sku_reasons(
+    input: &RecommendationEvidence,
+    campaign: &context::Campaign<'_>,
+    sku: u64,
+    selected: &Metrics,
+    decision_metrics: &Metrics,
+    fbw_units: Option<u64>,
+) -> Vec<Reason> {
+    let mut reasons = Vec::new();
+    let checks = [
+        (selected.missing_days > 0, Reason::MissingHistory),
+        (selected.unallocated_days > 0, Reason::UnallocatedSkuHistory),
+        (
+            !fresh(input.statistics_observed_at, input.as_of, 60),
+            Reason::StaleHistory,
+        ),
+        (
+            !fresh(input.composition_observed_at, input.as_of, 30),
+            Reason::StaleComposition,
+        ),
+        (!campaign.active, Reason::NotActive),
+        (
+            !campaign.bids.contains_key(&sku),
+            Reason::OutsideCurrentComposition,
+        ),
+        (
+            !campaign.supported
+                || campaign
+                    .bids
+                    .get(&sku)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|bid| bid == 0),
+            Reason::UnsupportedPlacementOrPricing,
+        ),
+        (input.target_drr_bps.is_none(), Reason::TargetDrrRequired),
+    ];
+    for (flagged, reason) in checks {
+        if flagged {
+            reasons.push(reason);
+        }
+    }
+    match fbw_units {
+        None => reasons.push(Reason::UnknownOrStaleFbwStock),
+        Some(0) => reasons.push(Reason::FbwZeroCheckFbs),
+        Some(_) => {}
+    }
+    if has_campaign_level_attribution_mismatch(campaign, selected, decision_metrics) {
+        reasons.push(Reason::CampaignLevelAttribution);
+    }
+    reasons
+}
+
+fn has_campaign_level_attribution_mismatch(
+    campaign: &context::Campaign<'_>,
+    selected: &Metrics,
+    decision_metrics: &Metrics,
+) -> bool {
+    campaign.bids.len() != 1
+        || selected.spend_minor != decision_metrics.spend_minor
+        || selected.orders != decision_metrics.orders
+        || selected.revenue_minor != decision_metrics.revenue_minor
+        || selected.clicks != decision_metrics.clicks
+        || selected.observed_days != decision_metrics.observed_days
+}
+
+fn is_core_blocked(reasons: &[Reason]) -> bool {
+    reasons.iter().any(|reason| {
+        matches!(
+            reason,
+            Reason::MissingHistory
+                | Reason::UnallocatedSkuHistory
+                | Reason::StaleHistory
+                | Reason::StaleComposition
+                | Reason::NotActive
+                | Reason::OutsideCurrentComposition
+        )
+    })
+}
+
+fn is_bid_context_blocked(reasons: &[Reason]) -> bool {
+    reasons.iter().any(|reason| {
+        matches!(
+            reason,
+            Reason::UnsupportedPlacementOrPricing
+                | Reason::CampaignLevelAttribution
+                | Reason::UnknownOrStaleFbwStock
+                | Reason::FbwZeroCheckFbs
+        )
+    })
+}
+
+fn apply_increase_buffer_guard(
+    input: &RecommendationEvidence,
+    sales: &BTreeMap<u64, u64>,
+    sku: u64,
+    fbw_units: Option<u64>,
+    reasons: &mut Vec<Reason>,
+    action: &mut Action,
+    step: &mut Option<i32>,
+) {
+    if *action != Action::TestIncrease {
+        return;
+    }
+    let daily_sales = context::timestamp(&input.sales["period_start"])
+        .zip(context::timestamp(&input.sales["period_end"]))
+        .filter(|(start, end)| {
+            *end - *start == Duration::days(1)
+                && *end <= input.as_of
+                && input.as_of - *end <= Duration::hours(36)
+        })
+        .and_then(|_| sales.get(&sku).copied());
+    let blocked = daily_sales.map_or(Some(Reason::UnknownSalesForIncrease), |units| {
+        (u128::from(fbw_units.unwrap_or(0)) < u128::from(units) * 3).then_some(Reason::LowFbwBuffer)
+    });
+    if let Some(reason) = blocked {
+        reasons.push(reason);
+        *action = Action::Hold;
+        *step = None;
+    }
+}
+
+struct CampaignContext<'a> {
+    input: &'a RecommendationEvidence,
+    campaign: &'a context::Campaign<'a>,
+    campaign_days: &'a [&'a Value],
+    campaign_windows: &'a [Window],
+    decision_metrics: &'a Metrics,
+    stocks: &'a BTreeMap<u64, u64>,
+    sales: &'a BTreeMap<u64, u64>,
+}
+
+fn build_sku_recommendation(
+    ctx: &CampaignContext<'_>,
+    sku: u64,
+) -> Result<ProductRecommendation, OptimizerError> {
+    let windows = build_windows(ctx.input, ctx.campaign_days, Some(sku))?;
+    let selected = select_decision_window(&windows)?;
+    let fbw_units = ctx.stocks.get(&sku).copied();
+    let mut reasons = collect_sku_reasons(
+        ctx.input,
+        ctx.campaign,
+        sku,
+        &selected.metrics,
+        ctx.decision_metrics,
+        fbw_units,
+    );
+    let (mut action, mut step) = if is_core_blocked(&reasons) {
+        (Action::Hold, None)
+    } else {
+        decide(
+            ctx.decision_metrics,
+            ctx.input.target_drr_bps.unwrap_or(0),
+            &mut reasons,
+        )
+    };
+    // Aggregate inefficiency can justify review, never a mixed-placement search bid.
+    if is_bid_context_blocked(&reasons) {
+        step = None;
+        if action == Action::TestIncrease {
+            action = Action::Hold;
+        }
+    }
+    apply_increase_buffer_guard(
+        ctx.input,
+        ctx.sales,
+        sku,
+        fbw_units,
+        &mut reasons,
+        &mut action,
+        &mut step,
+    );
+    Ok(ProductRecommendation {
+        campaign_id: ctx.campaign.id,
+        campaign_name: ctx.campaign.name.to_owned(),
+        sku,
+        current_search_bid_minor: ctx.campaign.bids.get(&sku).copied().flatten(),
+        suggested_step_bps: step,
+        action,
+        explanations: reasons.iter().map(|reason| reason.explanation()).collect(),
+        reasons,
+        fbw_units,
+        recent_store_ordered_units: ctx.sales.get(&sku).copied(),
+        windows,
+        campaign_windows: ctx.campaign_windows.to_vec(),
+    })
 }
 
 pub fn recommend(input: RecommendationEvidence) -> Result<RecommendationReport, OptimizerError> {
@@ -43,153 +268,19 @@ pub fn recommend(input: RecommendationEvidence) -> Result<RecommendationReport, 
             .iter()
             .filter(|row| row["campaign_id"].as_u64() == Some(campaign.id))
             .collect();
-        let campaign_windows = [7, 14, 30]
-            .into_iter()
-            .filter(|&n| i64::from(n) <= (input.date_to - input.date_from).num_days() + 1)
-            .map(|n| window(&input, &campaign_days, None, n))
-            .collect::<Result<Vec<_>, _>>()?;
-        let decision_metrics = &campaign_windows
-            .iter()
-            .find(|window| window.days == 14)
-            .or_else(|| campaign_windows.last())
-            .ok_or(OptimizerError::InvalidInput)?
-            .metrics;
-        let mut skus: BTreeSet<_> = campaign.bids.keys().copied().collect();
-        for day in &campaign_days {
-            for product in day["products"]
-                .as_array()
-                .ok_or(OptimizerError::InvalidInput)?
-            {
-                skus.insert(number(product, "sku")?);
-            }
-        }
-        for sku in skus {
-            let windows = [7, 14, 30]
-                .into_iter()
-                .filter(|&n| i64::from(n) <= (input.date_to - input.date_from).num_days() + 1)
-                .map(|n| window(&input, &campaign_days, Some(sku), n))
-                .collect::<Result<Vec<_>, _>>()?;
-            let selected = windows
-                .iter()
-                .find(|w| w.days == 14)
-                .or_else(|| windows.last())
-                .ok_or(OptimizerError::InvalidInput)?;
-            let fbw_units = stocks.get(&sku).copied();
-            let mut reasons = Vec::new();
-            if selected.metrics.missing_days > 0 {
-                reasons.push(Reason::MissingHistory);
-            }
-            if selected.metrics.unallocated_days > 0 {
-                reasons.push(Reason::UnallocatedSkuHistory);
-            }
-            if !fresh(input.statistics_observed_at, input.as_of, 60) {
-                reasons.push(Reason::StaleHistory);
-            }
-            if !fresh(input.composition_observed_at, input.as_of, 30) {
-                reasons.push(Reason::StaleComposition);
-            }
-            if !campaign.active {
-                reasons.push(Reason::NotActive);
-            }
-            if !campaign.bids.contains_key(&sku) {
-                reasons.push(Reason::OutsideCurrentComposition);
-            }
-            if !campaign.supported
-                || campaign
-                    .bids
-                    .get(&sku)
-                    .copied()
-                    .flatten()
-                    .is_none_or(|bid| bid == 0)
-            {
-                reasons.push(Reason::UnsupportedPlacementOrPricing);
-            }
-            match fbw_units {
-                None => reasons.push(Reason::UnknownOrStaleFbwStock),
-                Some(0) => reasons.push(Reason::FbwZeroCheckFbs),
-                Some(_) => {}
-            }
-            if input.target_drr_bps.is_none() {
-                reasons.push(Reason::TargetDrrRequired);
-            }
-            if campaign.bids.len() != 1
-                || selected.metrics.spend_minor != decision_metrics.spend_minor
-                || selected.metrics.orders != decision_metrics.orders
-                || selected.metrics.revenue_minor != decision_metrics.revenue_minor
-                || selected.metrics.clicks != decision_metrics.clicks
-                || selected.metrics.observed_days != decision_metrics.observed_days
-            {
-                reasons.push(Reason::CampaignLevelAttribution);
-            }
-            let core_blocked = reasons.iter().any(|reason| {
-                matches!(
-                    reason,
-                    Reason::MissingHistory
-                        | Reason::UnallocatedSkuHistory
-                        | Reason::StaleHistory
-                        | Reason::StaleComposition
-                        | Reason::NotActive
-                        | Reason::OutsideCurrentComposition
-                )
-            });
-            let bid_context_blocked = reasons.iter().any(|reason| {
-                matches!(
-                    reason,
-                    Reason::UnsupportedPlacementOrPricing
-                        | Reason::CampaignLevelAttribution
-                        | Reason::UnknownOrStaleFbwStock
-                        | Reason::FbwZeroCheckFbs
-                )
-            });
-            let (mut action, mut step) = if core_blocked {
-                (Action::Hold, None)
-            } else {
-                decide(
-                    decision_metrics,
-                    input.target_drr_bps.unwrap_or(0),
-                    &mut reasons,
-                )
-            };
-            // Aggregate inefficiency can justify review, never a mixed-placement search bid.
-            if bid_context_blocked {
-                step = None;
-                if action == Action::TestIncrease {
-                    action = Action::Hold;
-                }
-            }
-            if action == Action::TestIncrease {
-                let daily_sales = context::timestamp(&input.sales["period_start"])
-                    .zip(context::timestamp(&input.sales["period_end"]))
-                    .filter(|(start, end)| {
-                        *end - *start == Duration::days(1)
-                            && *end <= input.as_of
-                            && input.as_of - *end <= Duration::hours(36)
-                    })
-                    .and_then(|_| sales.get(&sku).copied());
-                let blocked = daily_sales.map_or(Some(Reason::UnknownSalesForIncrease), |units| {
-                    (u128::from(fbw_units.unwrap_or(0)) < u128::from(units) * 3)
-                        .then_some(Reason::LowFbwBuffer)
-                });
-                if let Some(reason) = blocked {
-                    reasons.push(reason);
-                    action = Action::Hold;
-                    step = None;
-                }
-            }
-            recommendations.push(ProductRecommendation {
-                campaign_id: campaign.id,
-                campaign_name: campaign.name.to_owned(),
-                sku,
-                current_search_bid_minor: campaign.bids.get(&sku).copied().flatten(),
-                suggested_step_bps: step,
-                action,
-                explanations: reasons.iter().map(|reason| reason.explanation()).collect(),
-                reasons,
-                fbw_units,
-                recent_store_ordered_units: sales.get(&sku).copied(),
-                windows,
-                campaign_windows: campaign_windows.clone(),
-            });
+        let campaign_windows = build_windows(&input, &campaign_days, None)?;
+        let decision_metrics = &select_decision_window(&campaign_windows)?.metrics;
+        let ctx = CampaignContext {
+            input: &input,
+            campaign: &campaign,
+            campaign_days: &campaign_days,
+            campaign_windows: &campaign_windows,
+            decision_metrics,
+            stocks: &stocks,
+            sales: &sales,
+        };
+        for sku in collect_campaign_skus(&campaign, &campaign_days)? {
+            recommendations.push(build_sku_recommendation(&ctx, sku)?);
         }
     }
     if recommendations.len() > 10_000 {
@@ -274,6 +365,32 @@ fn validate(input: &RecommendationEvidence) -> Result<(), OptimizerError> {
     Ok(())
 }
 
+fn accumulate_observed_day(
+    day: &Value,
+    sku: Option<u64>,
+    metrics: &mut Metrics,
+) -> Result<(), OptimizerError> {
+    let m = if let Some(sku) = sku {
+        day["products"]
+            .as_array()
+            .ok_or(OptimizerError::InvalidInput)?
+            .iter()
+            .find(|row| row["sku"].as_u64() == Some(sku))
+            .map(|product| &product["metrics"])
+    } else {
+        Some(&day["metrics"])
+    };
+    let Some(m) = m else {
+        return Ok(());
+    };
+    metrics.observed_days += 1;
+    metrics.spend_minor = add(metrics.spend_minor, number(m, "spend_minor")?)?;
+    metrics.clicks = add(metrics.clicks, number(m, "clicks")?)?;
+    metrics.orders = add(metrics.orders, number(m, "orders")?)?;
+    metrics.revenue_minor = add(metrics.revenue_minor, number(m, "revenue_minor")?)?;
+    Ok(())
+}
+
 fn window(
     input: &RecommendationEvidence,
     days: &[&Value],
@@ -307,26 +424,7 @@ fn window(
             Some("observed") if sku.is_some() && day["sku_reconciled"].as_bool() != Some(true) => {
                 metrics.unallocated_days += 1;
             }
-            Some("observed") => {
-                let m = if let Some(sku) = sku {
-                    day["products"]
-                        .as_array()
-                        .ok_or(OptimizerError::InvalidInput)?
-                        .iter()
-                        .find(|row| row["sku"].as_u64() == Some(sku))
-                        .map(|product| &product["metrics"])
-                } else {
-                    Some(&day["metrics"])
-                };
-                if let Some(m) = m {
-                    metrics.observed_days += 1;
-                    metrics.spend_minor = add(metrics.spend_minor, number(m, "spend_minor")?)?;
-                    metrics.clicks = add(metrics.clicks, number(m, "clicks")?)?;
-                    metrics.orders = add(metrics.orders, number(m, "orders")?)?;
-                    metrics.revenue_minor =
-                        add(metrics.revenue_minor, number(m, "revenue_minor")?)?;
-                }
-            }
+            Some("observed") => accumulate_observed_day(day, sku, &mut metrics)?,
             _ => return Err(OptimizerError::InvalidInput),
         }
     }
