@@ -49,6 +49,9 @@ required_checks=(
   "Analyze (actions)"
   "Analyze (rust)"
   "Dependency review"
+  "Marketplace serialization fuzz smoke"
+  "Python and static analysis"
+  "Production Readiness Gate"
 )
 required_checks_json="$(printf '%s\n' "${required_checks[@]}" | jq -R . | jq -s .)"
 jq -n --argjson names "$required_checks_json" '
@@ -106,12 +109,12 @@ jq -e \
     and .source_tree == $source_tree
     and .pull_request_number == 59
     and .tested_head_sha == $tested_head_sha
-    and (.required_checks | length == 10)
+    and (.required_checks | length == 13)
     and (.required_checks | contains(["Semgrep Rust", "Sonar Quality Gate"]))
   ' "$work_dir/tested-pr.json" >/dev/null
 
 cp "$work_dir/fixtures/checks.json" "$work_dir/fixtures/complete.json"
-for missing in "Quality" "Semgrep Rust" "Sonar Quality Gate"; do
+for missing in "${required_checks[@]}"; do
   jq --arg missing "$missing" 'del(.check_runs[] | select(.name == $missing))' \
     "$work_dir/fixtures/complete.json" >"$work_dir/fixtures/checks.json"
   if run_verifier "$work_dir/missing-check.json" >/dev/null 2>&1; then

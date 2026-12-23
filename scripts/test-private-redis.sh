@@ -38,3 +38,15 @@ redis config get maxmemory | grep -q '^NOPERM'
 test "$(redis set mcp:cache:expiring value EX 1)" = OK
 sleep 2
 test -z "$(redis get mcp:cache:expiring)"
+
+# Volatile cache entries disappear across restarts. The ACL must survive.
+test "$(redis set mcp:cache:before-restart value EX 300)" = OK
+"${compose[@]}" restart redis
+for _ in {1..15}; do
+  if [[ "$(redis ping 2>/dev/null)" == PONG ]]; then break; fi
+  sleep 1
+done
+test "$(redis ping)" = PONG
+test -z "$(redis get mcp:cache:before-restart)"
+redis get another:namespace | grep -q '^NOPERM'
+test "$(redis set mcp:cache:restored value EX 30)" = OK

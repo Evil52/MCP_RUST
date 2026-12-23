@@ -708,19 +708,18 @@ docker run --detach --name "$container" \
   --env WB_AUTOMATION_DB_PASSWORD="$wb_automation_password" \
   "$image" >/dev/null
 
-ready=false
-for _ in $(seq 1 30); do
-  if docker exec "$container" /usr/local/bin/position-db-healthcheck; then
-    ready=true
-    break
-  fi
-  sleep 1
-done
-if [[ "$ready" != true ]]; then
+wait_for_database() {
+  for _ in $(seq 1 30); do
+    if docker exec "$container" /usr/local/bin/position-db-healthcheck; then
+      return 0
+    fi
+    sleep 1
+  done
   docker logs "$container" >&2
   echo "position schema test database did not become ready" >&2
-  exit 1
-fi
+  return 1
+}
+wait_for_database
 
 admin_psql=(
   docker exec --env PGPASSWORD="$admin_password" "$container"
@@ -759,6 +758,18 @@ control_writer_psql=(
 )
 docker exec "$container" /usr/local/bin/migrate-position-db >/dev/null
 assert_marketplace_quota_contract "fresh database" "${admin_psql[@]}"
+
+# Two independent application roles share a durable marketplace budget.
+# Use the existing disposable fixture, including its real startup health check.
+reservation="$("${collector_psql[@]}" -Atq -c "SELECT marketplace_quota.try_acquire(repeat('e',64),86400000)")"
+[[ "$reservation" == 0 ]]
+docker restart --timeout 20 "$container" >/dev/null
+wait_for_database
+remaining="$("${report_collector_psql[@]}" -Atq -c "SELECT marketplace_quota.try_acquire(repeat('e',64),1)")"
+if [[ ! "$remaining" =~ ^[1-9][0-9]*$ ]]; then
+  echo "shared marketplace quota lost after PostgreSQL restart" >&2
+  exit 1
+fi
 
 # Durable oversized-response recovery must not lose coverage or bypass leases.
 "${admin_psql[@]}" --command "$(cat "$project_root/tests/wb_history_oversized.sql")" >/dev/null

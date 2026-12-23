@@ -107,4 +107,4 @@
 
 ## Воспроизведение
 
-Команды форматирования, Clippy, тестов с PostgreSQL и документации приведены в [CONTRIBUTING](../CONTRIBUTING.md). Для анализа используются [настройки SonarQube](../sonar-project.properties), [Semgrep](../.github/workflows/semgrep.yml) и [Trivy](../.github/workflows/docker.yml). Для повторения всплеска используйте [инструкцию k6](performance.md). Исходные логи и отчёты локального прогона хранятся в `target/deep-review/` и не входят в Git.
+Команды форматирования, Clippy, тестов с PostgreSQL и документации приведены в [CONTRIBUTING](../CONTRIBUTING.md). Для анализа используются [настройки SonarQube](../sonar-project.properties), [Semgrep](../.github/workflows/ci.yml) и [Trivy](../.github/actions/docker/action.yml). Для повторения всплеска используйте [инструкцию k6](performance.md). Исходные логи и отчёты локального прогона хранятся в `target/deep-review/` и не входят в Git.

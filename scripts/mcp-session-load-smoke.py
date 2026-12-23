@@ -253,15 +253,25 @@ def validate_session_id(raw_session_id: str | None) -> str:
     return raw_session_id
 
 
-def validate_initialize(content_type: str, body: bytes) -> None:
+def rpc_reply(content_type: str, body: bytes, request_id: int) -> dict[str, Any]:
     message = parse_rpc_message(content_type, body)
+    if (message.get("jsonrpc") != "2.0" or type(message.get("id")) is not int
+            or message["id"] != request_id or "error" in message):
+        raise LoadFailure("invalid_rpc_reply")
+    return message
+
+
+def validate_initialize(content_type: str, body: bytes, request_id: int) -> None:
+    message = rpc_reply(content_type, body, request_id)
     result = message.get("result")
     if not isinstance(result, dict) or not isinstance(result.get("serverInfo"), dict):
         raise LoadFailure("invalid_initialize_response")
+    if result.get("protocolVersion") != MCP_PROTOCOL_VERSION:
+        raise LoadFailure("unexpected_protocol_version")
 
 
-def validate_tools_list(content_type: str, body: bytes) -> None:
-    message = parse_rpc_message(content_type, body)
+def validate_tools_list(content_type: str, body: bytes, request_id: int) -> None:
+    message = rpc_reply(content_type, body, request_id)
     result = message.get("result")
     tools = result.get("tools") if isinstance(result, dict) else None
     if not isinstance(tools, list) or not tools:
@@ -275,8 +285,8 @@ def validate_tools_list(content_type: str, body: bytes) -> None:
         raise LoadFailure("invalid_tools_list_response")
 
 
-def validate_local_tool(content_type: str, body: bytes) -> None:
-    message = parse_rpc_message(content_type, body)
+def validate_local_tool(content_type: str, body: bytes, request_id: int) -> None:
+    message = rpc_reply(content_type, body, request_id)
     result = message.get("result")
     if not isinstance(result, dict) or result.get("isError") is True:
         raise LoadFailure("local_tool_failed")
@@ -369,7 +379,7 @@ def worker(
             session_created = True
         reject_or_control_overload(status, retry_after)
         require_status(status, {200}, "initialize_http_error")
-        validate_initialize(content_type, body)
+        validate_initialize(content_type, body, initialize_id)
         if session_id is None:
             raise LoadFailure("missing_session_id")
 
@@ -412,9 +422,9 @@ def worker(
                 "tools_list_http_error" if mode == "schema" else "local_tool_http_error",
             )
             if mode == "schema":
-                validate_tools_list(content_type, body)
+                validate_tools_list(content_type, body, request_id)
             else:
-                validate_local_tool(content_type, body)
+                validate_local_tool(content_type, body, request_id)
     except ControlledOverload:
         controlled_overload = True
     except LoadFailure as error:
@@ -593,6 +603,47 @@ def health_probe(
         connection.close()
 
 
+# Both profiles use the same release container with MCP_MAX_SESSIONS=8.
+# Slots remain occupied until all workers finish. Only initialize may be shed.
+CI_BUDGETS = {
+    # (mode, clients, calls, overload): (required completions, p95 ms, p99 ms)
+    ("local", 8, 5, False): (8, 50, 150),
+    ("schema", 32, 3, True): (8, 150, 400),
+}
+
+
+def check_budget(results, budget, calls):
+    required, max_p95, max_p99 = budget
+    accepted = [item for item in results if item.outcome == "successful"]
+    # Successful HTTP requests including DELETE. Never dilute the tail with
+    # fast rejections, health probes or the single recovery session.
+    samples = [ms for item in accepted for ms in item.latency_ms]
+    p95, p99 = percentile(samples, 0.95), percentile(samples, 0.99)
+    failures = []
+    if len(accepted) != required:
+        failures.append("completion_budget")
+    if len(samples) != required * (calls + 3) or any(
+        not math.isfinite(ms) or ms < 0 for ms in samples
+    ):
+        failures.append("invalid_latency_samples")
+    if p95 > max_p95 or p99 > max_p99:
+        failures.append("latency_budget")
+    if any(item.http_503_responses or not item.delete_acknowledged for item in accepted):
+        failures.append("accepted_session_interrupted")
+    if any(
+        item.outcome != "controlled_overload" or item.session_created
+        or item.requests_completed != 1 or item.http_503_responses != 1
+        for item in results if item.outcome != "successful"
+    ):
+        failures.append("unexpected_rejection")
+    return {
+        "required_completions": required,
+        "max_p95_ms": max_p95, "max_p99_ms": max_p99,
+        "samples": len(samples), "p95_ms": round(p95, 3), "p99_ms": round(p99, 3),
+        "violations": failures,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -633,7 +684,12 @@ def main() -> int:
         action="store_true",
         help="require mixed success and controlled HTTP 503 with Retry-After: 1",
     )
+    parser.add_argument("--ci-budget", action="store_true",
+                        help="enforce a fixed CI profile for the eight-slot container")
     args = parser.parse_args()
+    profile = (args.mode, args.clients, args.calls, args.expect_overload)
+    if args.ci_budget and profile not in CI_BUDGETS:
+        parser.error("unknown CI load profile")
 
     started = time.perf_counter()
     health_before = health_probe(args.url, args.timeout_seconds, "before")
@@ -814,10 +870,15 @@ def main() -> int:
         },
         "failure_classes": dict(sorted(failure_classes.items())),
     }
+    if args.ci_budget:
+        summary["budget"] = check_budget(results, CI_BUDGETS[profile], args.calls)
     print(json.dumps(summary, ensure_ascii=True, sort_keys=True, indent=2))
 
     clean = (
-        outcomes["failed"] == 0
+        (not args.ci_budget or not summary["budget"]["violations"])
+        and len(results) == args.clients
+        and not failure_classes
+        and outcomes["failed"] == 0
         and duplicate_sessions == 0
         and summary["sessions"]["delete_failed"] == 0
         and recovery.outcome == "successful"
