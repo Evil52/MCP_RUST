@@ -84,7 +84,8 @@ if [[ "$mode" == "--all" || "$mode" == "--rust-ci" ]]; then
 
   # Derive the existing core thresholds from these exact profiles. No second cargo test.
   if [[ "$mode" == "--rust-ci" ]]; then
-    cargo llvm-cov report --locked --all-features \
+    # 0.8.7 accepts --all-features on the run above, not on report.
+    cargo llvm-cov report --locked \
       --ignore-filename-regex 'src/(main|bin/(mcp-ozon-control|ozon-campaign-guard|position-collector|report-collector|report-worker|wb-automation))\.rs$' \
       --show-missing-lines --fail-under-functions 95.5 --fail-under-lines 95.8
     exit 0
