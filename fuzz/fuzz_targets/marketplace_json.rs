@@ -1,9 +1,10 @@
-#![no_main]
-
-use libfuzzer_sys::fuzz_target;
 use mcp_marketplace_types::{Marketplace, StoreId};
 
-fuzz_target!(|input: &[u8]| {
+fn main() {
+    afl::fuzz!(|input: &[u8]| check_round_trip(input));
+}
+
+fn check_round_trip(input: &[u8]) {
     if let Ok(store) = serde_json::from_slice::<StoreId>(input) {
         let json = serde_json::to_vec(&store).expect("store ID serializes");
         assert_eq!(
@@ -18,4 +19,4 @@ fuzz_target!(|input: &[u8]| {
             marketplace
         );
     }
-});
+}
