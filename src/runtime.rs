@@ -117,6 +117,16 @@ async fn serve_hardened_http_with_acceptor(
     let mut http = HttpConnectionBuilder::new();
     http.timer(TokioTimer::new())
         .header_read_timeout(header_read_timeout);
+    // Keep a quarter of the listener available for turnover. If every
+    // connection were reusable, idle clients could block accept indefinitely.
+    // A non-reusable connection still drains its full response, including SSE.
+    let turnover_slots = connection_permits.available_permits() / 4;
+    let mut single_request = HttpConnectionBuilder::new();
+    single_request
+        .timer(TokioTimer::new())
+        .header_read_timeout(header_read_timeout)
+        .keep_alive(false);
+    let single_request = Arc::new(single_request);
     let http = Arc::new(http);
 
     let (connection_shutdown_tx, _) = tokio::sync::watch::channel(());
@@ -169,7 +179,11 @@ async fn serve_hardened_http_with_acceptor(
             continue;
         }
 
-        let http = Arc::clone(&http);
+        let http = if connection_permits.available_permits() < turnover_slots {
+            Arc::clone(&single_request)
+        } else {
+            Arc::clone(&http)
+        };
         let mut shutdown_rx = connection_shutdown_tx.subscribe();
         let service = TowerToHyperService::new(router.clone());
         connections.spawn(async move {
@@ -457,6 +471,35 @@ mod tests {
                 .any(|part| part == b"200 OK")
         );
         drop(second);
+        let _ = graceful_tx.send(());
+        server_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn saturated_listener_turns_over_connections_after_complete_responses() {
+        let (address, _, graceful_tx, server_task) =
+            hardened_test_server(4, Duration::from_secs(5)).await;
+        let mut idle = Vec::new();
+        for _ in 0..3 {
+            let mut socket = TcpStream::connect(address).await.unwrap();
+            socket
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            read_until_contains(&mut socket, b"\r\n\r\nok").await;
+            idle.push(socket);
+        }
+        for _ in 0..2 {
+            let mut socket = TcpStream::connect(address).await.unwrap();
+            socket
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let response = read_until_closed(&mut socket).await;
+            assert!(response.starts_with(b"HTTP/1.1 200 OK"));
+            assert!(response.ends_with(b"\r\n\r\nok"));
+        }
+        drop(idle);
         let _ = graceful_tx.send(());
         server_task.await.unwrap().unwrap();
     }

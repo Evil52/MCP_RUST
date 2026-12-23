@@ -58,13 +58,24 @@ if [[ "$SONAR_HOST_URL" == "http://127.0.0.1:9000" ]] \
   fi
 fi
 
-for report in test-executions.xml lcov.info clippy.json python-coverage.xml \
-  shellcheck-issues.json zizmor.sarif; do
-  if [[ ! -s "$project_root/target/sonar/$report" ]]; then
+reports=(test-executions.xml lcov.info clippy.json python-coverage.xml
+  shellcheck-issues.json zizmor.sarif)
+for report in "${reports[@]}"; do
+  path="$project_root/target/sonar/$report"
+  if [[ ! -f "$path" || -L "$path" || ! -s "$path" ]]; then
     echo "Sonar report $report is missing. Run ./scripts/sonar-reports.sh first." >&2
     exit 1
   fi
 done
+
+# A fresh server can pass its new-code gate even if coverage was lost.
+# Require actual project records and executed tests before handing off to it.
+if ! grep -q '^SF:src/' "$project_root/target/sonar/lcov.info" \
+  || ! grep -Eq '^DA:[0-9]+,[1-9]' "$project_root/target/sonar/lcov.info" \
+  || ! grep -q '<testCase ' "$project_root/target/sonar/test-executions.xml"; then
+  echo "Sonar reports lack Rust source coverage or test results." >&2
+  exit 1
+fi
 
 if [[ -z "${SONAR_TOKEN:-}" ]]; then
   read -r -s -p "Sonar token: " SONAR_TOKEN
@@ -155,6 +166,11 @@ git -C "$snapshot_dir" -c core.hooksPath=/dev/null \
   commit --quiet --no-gpg-sign --no-verify --message "tracked tree snapshot"
 COPYFILE_DISABLE=1 tar --create --no-xattrs --no-acls --directory "$snapshot_dir" --file - . \
   | docker cp - "$scanner_container:/usr/src" >/dev/null
-docker cp "$project_root/target/sonar" "$scanner_container:/usr/src/reports" >/dev/null
+# Keep test logs and coverage scratch data outside the scanner.
+mkdir "$snapshot_dir/reports"
+for report in "${reports[@]}"; do
+  cp "$project_root/target/sonar/$report" "$snapshot_dir/reports/"
+done
+docker cp "$snapshot_dir/reports" "$scanner_container:/usr/src/reports" >/dev/null
 
 docker start --attach "$scanner_container"

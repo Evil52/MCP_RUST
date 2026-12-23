@@ -95,6 +95,8 @@ required_checks=(
   "Core library source lines"
   "Dependency security"
   "Hardened container"
+  "Semgrep Rust"
+  "Sonar Quality Gate"
   "Analyze (actions)"
   "Analyze (rust)"
   "Dependency review"

@@ -297,18 +297,22 @@ WB Promotion закреплён на `https://advert-api.wildberries.ru` и пр
   первого сетевого запроса и без вывода token/payload в ошибку. Это не проверка JWT-подписи:
   подлинность проверяет WB. Для Service/Base требуется отдельная схема с `X-Client-Secret` и
   проверкой привязки `asid`; текущая конфигурация её намеренно не имитирует.
-- HTTP MCP разбирает и исполняет не более 32 non-GET запросов одновременно; 33-й запрос получает
-  быстрый HTTP 503, при этом `/livez`, `/readyz` и совместимый `/health` остаются доступными. Ingress-слот освобождается сразу после
-  построения ответа. Для result-bearing POST response body действует отдельный лимит 16: слот
-  берётся до dispatch и удерживается до EOF или закрытия body. Валидные id-less JSON-RPC
+- HTTP MCP разбирает и исполняет до 32 запросов без GET одновременно. При насыщении новый
+  клиент сразу получает 503. Запрос с идентификатором сессии может ждать до 150 мс перед
+  чтением тела и ещё до 150 мс при занятом лимите ответов. Во время второго ожидания
+  сервер освобождает входной слот для отмены и закрытия сессий. Очередь вмещает 64 блока
+  по 4 КиБ, округляя размер каждого тела вверх. Занятые блоки показывает метрика
+  `mcp_http_post_wait_units`. Одновременно сервер удерживает до 16 ответов POST
+  от начала обработки до EOF или закрытия тела. Валидные id-less JSON-RPC
   notifications (включая `notifications/initialized` и `notifications/cancelled`) и валидные
   клиентские responses/errors обходят только result-body лимит, поэтому непрочитанные ответы на
   служебные сообщения не блокируют отмену. Долгоживущие GET/SSE-потоки имеют отдельный лимит 64 и
   поэтому не занимают POST-слоты; при переполнении сервер возвращает HTTP 503 с `Retry-After: 1`.
   Входящий POST body полностью читается не дольше 10 секунд и ограничен 256 КиБ до
   JSON-десериализации; транспорт rmcp повторно применяет тот же лимит как defense in depth.
-  До HTTP-разбора действует отдельный лимит 128 принятых TCP-соединений и 10-секундный deadline
-  чтения заголовков первого и каждого keep-alive запроса. Внутренний plaintext listener принимает
+  До разбора HTTP действует лимит в 128 принятых TCP-соединений. Если при приёме нового
+  соединения занято больше 96 мест, сервер завершает его после первого полного ответа.
+  Уже открытые SSE продолжают работу. На чтение заголовков отводится 10 секунд. Внутренний plaintext listener принимает
   только HTTP/1.1: production TLS/HTTP/2 завершается на hardened reverse proxy с собственными
   connection/stream/header/idle limits, а proxy-to-application hop остаётся HTTP/1.1. Это не даёт
   idle HTTP/2 peers бессрочно занять все bounded connection slots приложения.
@@ -741,7 +745,11 @@ production-проверки он не обходит.
 выполняет Gitleaks, RustSec и cargo-deny. `Docker Verification` собирает
 и сканирует образы, проверяет запуск и завершение, Compose и Redis.
 `CodeQL`, `Dependency Review`, `Semgrep` и `Rust Fuzz` проверяют PR.
-`SonarQube Community Build` анализирует основную ветку и проверяет Quality Gate.
+`SonarQube Community Build` проверяет Quality Gate в отдельном окружении для каждого PR,
+по расписанию и при ручном запуске. История между запусками CI не сохраняется.
+Semgrep дополнительно проверяет два файла транспорта rmcp. Trivy проверяет зависимости
+в Cargo.lock, конфигурацию, секреты и образы. Проверка дерева перед релизом требует
+успеха `Semgrep Rust` и `Sonar Quality Gate` наряду с остальными проверками.
 `Release CD` подписывает проверенные digest и готовит продвижение по средам.
 
 Actions закреплены полными commit SHA, runner закреплён на Ubuntu 24.04, базовые
@@ -756,8 +764,8 @@ Actions и Docker. Еженедельный запуск `Rust CI` повтор�
    обязательных approvals задаёт владелец с учётом доступных ревьюеров.
 2. Require branch to be up to date и следующие status checks: `Quality`,
    `Rust 1.98.0`, `Core library source lines`, `Dependency security`, `Hardened container`,
-   `Analyze (rust)`, `Analyze (actions)`,
-   `Dependency review`.
+   `Analyze (rust)`, `Analyze (actions)`, `Dependency review`,
+   `Semgrep Rust`, `Sonar Quality Gate`.
 3. Запретите force-push и удаление защищённой ветки.
 
 В `Settings → Code security` включите Dependency graph, Dependabot alerts,

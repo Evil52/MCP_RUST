@@ -20,12 +20,8 @@ fn server_message(value: serde_json::Value) -> ServerJsonRpcMessage {
     serde_json::from_value(value).expect("test server message is valid")
 }
 
-async fn complete_initialize(
-    manager: Arc<LocalSessionManager>,
-    id: rmcp::transport::streamable_http_server::SessionId,
-    transport: &mut rmcp::transport::streamable_http_server::session::local::SessionTransport,
-) {
-    let initialize = client_message(json!({
+fn initialize_request() -> ClientJsonRpcMessage {
+    client_message(json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "initialize",
@@ -34,7 +30,27 @@ async fn complete_initialize(
             "capabilities": {},
             "clientInfo": {"name": "idle-test", "version": "0"}
         }
-    }));
+    }))
+}
+
+fn initialize_response() -> ServerJsonRpcMessage {
+    server_message(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "serverInfo": {"name": "idle-test", "version": "0"}
+        }
+    }))
+}
+
+async fn complete_initialize(
+    manager: Arc<LocalSessionManager>,
+    id: rmcp::transport::streamable_http_server::SessionId,
+    transport: &mut rmcp::transport::streamable_http_server::session::local::SessionTransport,
+) {
+    let initialize = initialize_request();
     let initialize_task =
         tokio::spawn(async move { manager.initialize_session(&id, initialize).await });
     let received = transport
@@ -43,21 +59,48 @@ async fn complete_initialize(
         .expect("worker forwards initialize to its handler");
     assert!(matches!(received, ClientJsonRpcMessage::Request(_)));
     transport
-        .send(server_message(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "serverInfo": {"name": "idle-test", "version": "0"}
-            }
-        })))
+        .send(initialize_response())
         .await
         .expect("handler sends initialize response");
     initialize_task
         .await
         .expect("initialize task does not panic")
         .expect("manager receives initialize response");
+}
+
+#[tokio::test]
+async fn closing_during_initialize_waits_for_only_that_session() {
+    use std::task::{Context, Waker};
+
+    let manager = LocalSessionManager::default();
+    let (id, mut transport) = manager.create_session().await.unwrap();
+    let mut initialize = std::pin::pin!(manager.initialize_session(&id, initialize_request()));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(initialize.as_mut().poll(&mut context).is_pending());
+    let received = transport.receive().await.unwrap();
+    assert!(matches!(received, ClientJsonRpcMessage::Request(_)));
+    assert!(
+        manager.sessions.try_write().is_ok(),
+        "waiting for a handler must release the global map"
+    );
+
+    // Removal rejects new dispatches immediately, while Close must wait
+    // for the previously admitted initialize to finish.
+    let mut close = std::pin::pin!(manager.close_session(&id));
+    assert!(close.as_mut().poll(&mut context).is_pending());
+    assert!(!manager.has_session(&id).await.unwrap());
+    assert!(matches!(
+        manager.accept_message(&id, initialize_request()).await,
+        Err(LocalSessionManagerError::SessionNotFound(_))
+    ));
+    let (other, _other_transport) = manager.create_session().await.unwrap();
+    assert!(manager.has_session(&other).await.unwrap());
+
+    transport.send(initialize_response()).await.unwrap();
+    initialize.await.unwrap();
+    close.await.unwrap();
+    assert!(!manager.has_session(&id).await.unwrap());
+    assert!(manager.has_session(&other).await.unwrap());
 }
 
 #[tokio::test]

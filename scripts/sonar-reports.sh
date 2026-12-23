@@ -68,7 +68,7 @@ fi
 # merges them back into their source files and drops non-project records.
 RUST_TEST_THREADS=1 ./scripts/with-position-test-db.sh cargo llvm-cov \
   --locked --workspace --all-targets --all-features \
-  --disable-default-ignore-filename-regex \
+  --no-default-ignore-filename-regex \
   --lcov \
   --output-path "$coverage_report_tmp" \
   -- --include-ignored
@@ -103,6 +103,23 @@ PATH="$tools_dir/bin:$PATH" COVERAGE_RCFILE="$python_coverage_rc" \
 COVERAGE_RCFILE="$python_coverage_rc" "$tools_dir/bin/python" -m coverage combine --quiet
 COVERAGE_RCFILE="$python_coverage_rc" "$tools_dir/bin/python" -m coverage xml --quiet \
   -o "$python_coverage_report"
+# The scanner has a different checkout path. Keep file names relative to the
+# repository and discard coverage.py's additional host-only source directory.
+"$tools_dir/bin/python" - "$python_coverage_report" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+report = ET.parse(sys.argv[1])
+files = report.findall(".//class")
+if not files or not all(item.get("filename", "").startswith("scripts/")
+                        and Path(item.get("filename")).is_file() for item in files):
+    sys.exit("Python coverage paths do not match the scripts in this checkout.")
+sources = report.find("sources")
+sources.clear()
+ET.SubElement(sources, "source").text = "."
+report.write(sys.argv[1], encoding="utf-8", xml_declaration=True)
+PY
 COVERAGE_RCFILE="$python_coverage_rc" "$tools_dir/bin/python" -m coverage report
 
 echo "==> ShellCheck"

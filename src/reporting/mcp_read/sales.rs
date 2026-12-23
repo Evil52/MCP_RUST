@@ -249,40 +249,30 @@ pub(super) async fn aggregate_sales_rows(
     snapshot_ids: &[i64],
     query: SalesAnalyticsQuery,
 ) -> Result<(u64, Vec<SalesAnalyticsRow>), ReportingReadError> {
-    let (_, group_by, _) = sales_group_sql(query.group_by, SalesAnalyticsDirection::Asc);
-    let count_query = format!(
-        "SELECT count(*)::bigint FROM (\
-             SELECT 1 FROM daily_reporting.mcp_sales_facts \
-             WHERE snapshot_id = ANY($1::bigint[]) GROUP BY {group_by}\
-         ) AS grouped_sales"
-    );
-    let total_rows = client
-        .query_one(&count_query, &[&snapshot_ids])
-        .await
-        .map_err(|_| ReportingReadError::Unavailable)?;
-    let total_rows = nonnegative_i64(column(&total_rows, 0)?)?;
-    if total_rows == 0 || u64::from(query.offset) >= total_rows {
-        return Ok((total_rows, Vec::new()));
-    }
     let (dimensions, group_by, dimension_order) = sales_group_sql(query.group_by, query.direction);
     let direction = sales_direction_sql(query.direction);
     let order_by = match query.sort_by {
         SalesAnalyticsSort::Dimension => dimension_order.to_owned(),
-        SalesAnalyticsSort::OrderedUnits => {
-            format!("sum(ordered_units) {direction}, {dimension_order}")
-        }
-        SalesAnalyticsSort::OperationalGmv => {
-            format!("sum(operational_gmv_minor) {direction}, {dimension_order}")
-        }
+        SalesAnalyticsSort::OrderedUnits => format!("units {direction}, {dimension_order}"),
+        SalesAnalyticsSort::OperationalGmv => format!("gmv {direction}, {dimension_order}"),
     };
+    // Aggregate once, with a single statement snapshot for the count and page.
+    // The left join preserves the total even when OFFSET skips every group.
+    // Sort numerically before converting the sums to checked decimal strings.
     let page_query = format!(
-        "SELECT {dimensions}, sum(ordered_units)::text, \
-                sum(operational_gmv_minor)::text \
-         FROM daily_reporting.mcp_sales_facts \
-         WHERE snapshot_id = ANY($1::bigint[]) \
-         GROUP BY {group_by} \
-         ORDER BY {order_by} \
-         LIMIT $2 OFFSET $3"
+        "WITH grouped AS MATERIALIZED (\
+             SELECT {dimensions}, sum(ordered_units) AS units, \
+                    sum(operational_gmv_minor) AS gmv \
+             FROM daily_reporting.mcp_sales_facts \
+             WHERE snapshot_id = ANY($1::bigint[]) \
+             GROUP BY {group_by}\
+         ), page AS (\
+             SELECT * FROM grouped ORDER BY {order_by} LIMIT $2 OFFSET $3\
+         ) \
+         SELECT business_date, sku, units::text AS units_text, gmv::text AS gmv_text, total \
+         FROM (SELECT count(*) AS total FROM grouped) AS counts \
+         LEFT JOIN page ON true \
+         ORDER BY {order_by}"
     );
     let rows = client
         .query(
@@ -295,6 +285,11 @@ pub(super) async fn aggregate_sales_rows(
         )
         .await
         .map_err(|_| ReportingReadError::Unavailable)?;
+    let first = rows.first().ok_or(ReportingReadError::Unavailable)?;
+    let total_rows = nonnegative_i64(column(first, 4)?)?;
+    if u64::from(query.offset) >= total_rows {
+        return Ok((total_rows, Vec::new()));
+    }
     let rows = rows
         .iter()
         .map(|row| sales_analytics_row(row, query.group_by))

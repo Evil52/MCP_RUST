@@ -27,3 +27,9 @@ jobs:
         run: >-
           semgrep scan --config .semgrep.yml --strict --error --metrics=off
           --disable-nosem --exclude vendor --exclude target .
+      - name: Check the locally patched MCP transport
+        run: >-
+          semgrep scan --config .semgrep.yml --strict --error --metrics=off
+          --disable-nosem
+          vendor/rmcp/src/transport/streamable_http_server/session/local.rs
+          vendor/rmcp/src/transport/streamable_http_server/tower.rs

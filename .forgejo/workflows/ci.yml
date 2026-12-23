@@ -402,10 +402,10 @@ jobs:
           tar --extract --gzip --file "$trivy_dir/trivy.tar.gz" --directory "$trivy_dir"
           sudo install --mode 0755 "$trivy_dir/trivy" /usr/local/bin/trivy
 
-      - name: Scan repository for secrets and misconfiguration
+      - name: Scan dependencies, secrets and misconfiguration
         run: >-
           trivy filesystem
-          --scanners secret,misconfig
+          --scanners vuln,secret,misconfig
           --severity HIGH,CRITICAL
           --exit-code 1
           --skip-dirs target

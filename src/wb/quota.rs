@@ -302,16 +302,25 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let accounts = BTreeMap::from([("store".to_owned(), WbCredentials { token: token() })]);
-        let client = WbClient::new_for_test(Duration::from_secs(1), accounts, &base, &base)
-            .with_shared_quota(SharedQuota::from_database_url(
-                "invalid quota configuration",
-            ));
+        let client = WbClient::new_for_test_with_policy(
+            Duration::from_secs(1),
+            accounts,
+            &base,
+            super::super::ClientPolicy::production(Duration::from_secs(1)),
+        )
+        .with_shared_quota(SharedQuota::from_database_url(
+            "invalid quota configuration",
+        ));
         for (method, path) in [
+            (Method::GET, super::super::ORDERS_PATH),
             (Method::POST, super::super::SALES_FUNNEL_PATH),
             (Method::GET, super::super::PROMOTION_CAMPAIGNS_PATH),
             (Method::GET, super::super::SELLER_WAREHOUSES_PATH),
             (Method::POST, super::super::FINANCE_DETAILS_PATH),
         ] {
+            let class = super::super::EndpointPolicy::for_request(&method, path)
+                .unwrap()
+                .request_class;
             let error = client
                 .request("store", method, path, None, None)
                 .await
@@ -322,12 +331,38 @@ mod tests {
                     reason: "unavailable"
                 }
             ));
+            assert_eq!(
+                client.limiters["store"].ready_in(class).await,
+                Duration::ZERO,
+                "denied shared admission must leave {class:?} ready"
+            );
         }
         assert!(
             timeout(Duration::from_millis(25), listener.accept())
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_pending_reservation_releases_only_its_own_gate() {
+        let limiter = super::super::TokenLimiter::new();
+        let class = RequestClass::StatisticsReport;
+        let gate = limiter.gate(class);
+        let reservation = gate.try_reserve().await.unwrap();
+        assert!(gate.next_allowed.try_lock().is_err());
+        assert_eq!(
+            limiter.ready_in(RequestClass::FinanceReport).await,
+            Duration::ZERO
+        );
+        drop(reservation);
+
+        assert_eq!(limiter.ready_in(class).await, Duration::ZERO);
+        limiter
+            .try_claim(class, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(limiter.ready_in(class).await > Duration::from_secs(59));
     }
 
     #[tokio::test]

@@ -1,5 +1,68 @@
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn analytics_followers_keep_their_own_deadlines() {
+    let client = OzonClient::new(
+        "http://127.0.0.1:1".to_owned(),
+        Duration::from_secs(3),
+        credentials(),
+    )
+    .unwrap();
+    let store = StoreId::from("ofk");
+    let payload = serde_json::json!({"limit": 10});
+    let key = analytics_cache::key(&store, &payload);
+    let lock = client.analytics_cache.coalescing_lock(&key).await;
+    let _leader = lock.lock().await;
+    for (mode, allowance) in [
+        (AnalyticsPacingMode::FailFast, ANALYTICS_REQUEST_INTERVAL),
+        (AnalyticsPacingMode::Queue, ANALYTICS_QUEUED_RETRY_BUDGET),
+    ] {
+        let budget = client.request_deadline + allowance;
+        let started = TokioInstant::now();
+        let result = tokio::time::timeout(
+            budget + Duration::from_secs(1),
+            client.post_with_analytics_pacing(&store, ANALYTICS_DATA_PATH, payload.clone(), mode),
+        )
+        .await
+        .expect("waiting for the leader must be bounded");
+        assert!(matches!(result, Err(OzonError::DeadlineExceeded)));
+        assert!(started.elapsed() >= budget);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn analytics_leader_failure_does_not_restart_the_followers_budget() {
+    let client = OzonClient::new(
+        "http://127.0.0.1:1".to_owned(),
+        Duration::from_secs(3),
+        credentials(),
+    )
+    .unwrap();
+    let store = StoreId::from("ofk");
+    let payload = serde_json::json!({"limit": 10});
+    let key = analytics_cache::key(&store, &payload);
+    let lock = client.analytics_cache.coalescing_lock(&key).await;
+    let leader = lock.lock().await;
+    // Hold the pacing gate so the next leader cannot depart.
+    let _gate = client.rate_limiters[&store]
+        .analytics_next_allowed
+        .lock()
+        .await;
+    let budget = client.request_deadline + ANALYTICS_QUEUED_RETRY_BUDGET;
+    let started = TokioInstant::now();
+    let (result, ()) = tokio::join!(
+        client.post_queued(&store, ANALYTICS_DATA_PATH, payload),
+        async {
+            sleep(Duration::from_secs(30)).await;
+            drop(leader);
+        }
+    );
+    assert!(matches!(result, Err(OzonError::DeadlineExceeded)));
+    assert!(started.elapsed() >= budget);
+    assert!(started.elapsed() < budget + Duration::from_secs(1));
+    assert!(lock.try_lock().is_ok());
+}
+
 #[tokio::test]
 #[ignore = "requires the isolated reporting PostgreSQL fixture"]
 async fn shared_quota_retains_vendor_cooldowns_up_to_one_day() {

@@ -143,6 +143,90 @@ mod tests {
     };
     use rmcp::transport::streamable_http_server::session::SessionManager as _;
 
+    #[test]
+    fn duplicate_session_headers_are_rejected_without_selecting_an_id() {
+        for values in [
+            ["known-session", "unknown-session"],
+            ["unknown-session", "known-session"],
+        ] {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(MCP_SESSION_ID_HEADER, HeaderValue::from_str(value).unwrap());
+            }
+            assert_eq!(exact_mcp_session_id(&headers), Err(()));
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_session_ownership_is_subject_bound_and_tracks_transport_lifecycle() {
+        use std::num::NonZeroUsize;
+
+        let sessions = Arc::new(
+            LocalSessionManager::default()
+                .with_max_sessions(NonZeroUsize::new(2).unwrap())
+                .with_session_idle_timeout(Duration::from_secs(120)),
+        );
+        let (first, _first_transport) = sessions.create_session().await.unwrap();
+        let (second, _second_transport) = sessions.create_session().await.unwrap();
+        let owners = SessionOwners::new(Arc::clone(&sessions));
+
+        assert!(owners.bind_created(&first, "subject-a").await);
+        assert!(owners.bind_created(&second, "subject-b").await);
+        assert!(owners.authorize(&first, "subject-a").await);
+        assert!(!owners.authorize(&first, "subject-b").await);
+        assert!(!owners.bind_created(&first, "subject-b").await);
+        assert!(!owners.bind_created("not-retained", "subject-a").await);
+
+        sessions.sessions.write().await.remove(&first);
+        let (replacement, _replacement_transport) = sessions.create_session().await.unwrap();
+        assert!(owners.bind_created(&replacement, "subject-c").await);
+        assert!(!owners.authorize(&first, "subject-a").await);
+        assert!(owners.authorize(&second, "subject-b").await);
+        assert!(owners.authorize(&replacement, "subject-c").await);
+        assert_eq!(owners.owners.lock().await.len(), 2);
+
+        reconcile_session_ownership(
+            Some(&owners),
+            Some("subject-c"),
+            &Method::DELETE,
+            Some(&replacement),
+            StatusCode::ACCEPTED,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!owners.authorize(&replacement, "subject-c").await);
+        assert!(owners.authorize(&second, "subject-b").await);
+        assert_eq!(
+            unknown_mcp_session_response().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn pruning_cannot_race_a_new_session_into_the_owner_map() {
+        use std::task::{Context, Waker};
+
+        let manager = Arc::new(LocalSessionManager::default());
+        let owners = SessionOwners::new(Arc::clone(&manager));
+        let (first, _first_transport) = manager.create_session().await.unwrap();
+
+        // Pause a bind immediately before pruning. A stale snapshot would let
+        // a second initializer register a new session in this interval.
+        let locked = owners.owners.lock().await;
+        let mut binding = std::pin::pin!(owners.bind_created(&first, "alice"));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(binding.as_mut().poll(&mut context).is_pending());
+        assert!(manager.sessions.try_write().is_err());
+        drop(locked);
+        assert!(binding.await);
+
+        let (second, _second_transport) = manager.create_session().await.unwrap();
+        assert!(owners.bind_created(&second, "bob").await);
+        assert!(owners.authorize(&first, "alice").await);
+        assert!(owners.authorize(&second, "bob").await);
+    }
+
     #[tokio::test]
     async fn ownership_conflicts_and_transport_expiry_fail_closed() {
         let manager = Arc::new(LocalSessionManager::default());

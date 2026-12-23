@@ -31,3 +31,32 @@ rules:
         pull_request_target: ...
     paths:
       include: ["/.github/workflows/*.yml", "/.github/workflows/*.yaml"]
+  - id: rust-unbounded-marketplace-body
+    languages: [rust]
+    severity: ERROR
+    message: Read upstream responses through the bounded body reader before deserializing.
+    pattern-either:
+      - pattern: $RESPONSE.bytes().await
+      - pattern: $RESPONSE.text().await
+      - pattern: $RESPONSE.json().await
+      - pattern: $RESPONSE.json::<$T>().await
+    paths:
+      include:
+        - /src/ozon*.rs
+        - /src/ozon*/**
+        - /src/wb.rs
+        - /src/wb/**
+        - /src/control/**/client.rs
+        - /src/auth/jwks.rs
+      exclude: ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]
+  - id: rust-blocking-http-in-runtime
+    languages: [rust]
+    severity: ERROR
+    message: Use the configured asynchronous HTTP client to preserve deadlines and pooling.
+    pattern-either:
+      - pattern: reqwest::blocking::get(...)
+      - pattern: reqwest::blocking::Client::new()
+      - pattern: reqwest::blocking::Client::builder()
+    paths:
+      include: ["/src/**", "/crates/**"]
+      exclude: ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]
