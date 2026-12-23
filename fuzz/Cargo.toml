@@ -1,0 +1,19 @@
+[package]
+name = "mcp-ozon-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+afl = "=0.19.2"
+mcp-marketplace-types = { path = "../crates/mcp-marketplace-types" }
+serde_json = "1"
+
+[workspace]
+
+[[bin]]
+name = "marketplace_json"
+path = "fuzz_targets/marketplace_json.rs"
+test = false
+doc = false
+bench = false

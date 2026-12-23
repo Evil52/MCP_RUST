@@ -26,6 +26,11 @@ treats closed worker handles as absent, and suspends idle expiry while a request
 is in flight; the application sets a bounded 120-second default so abandoned
 handshakes release their slots without terminating long-running calls.
 
+Local modification: worker dispatch releases the session map before awaiting
+a worker. Closing a session removes it from the map, then waits for dispatches
+already admitted on that session before sending Close. Other sessions can be
+created or removed during this wait.
+
 Local modification: a malformed body or invalid JSON-RPC envelope received with
 `Content-Type: application/json` maps to a fixed, sanitized HTTP 400 response.
 Unsupported media types remain HTTP 415 and are rejected before reading the

@@ -32,7 +32,7 @@ jobs:
       - name: Install pinned Semgrep
         run: |
           python3 -m venv "$RUNNER_TEMP/semgrep"
-          "$RUNNER_TEMP/semgrep/bin/pip" install --quiet 'semgrep==1.179.0'
+          "$RUNNER_TEMP/semgrep/bin/pip" install --quiet 'semgrep==1.182.1'
 
       - name: Static analysis, findings fail the build
         env:
@@ -40,6 +40,7 @@ jobs:
           SEMGREP_ENABLE_VERSION_CHECK: "0"
         run: >-
           "$RUNNER_TEMP/semgrep/bin/semgrep" scan
+          --config .semgrep.yml
           --config p/rust
           --config p/security-audit
           --config p/secrets

@@ -264,8 +264,7 @@ impl PacingGate {
     }
 
     /// Waits until a departure could be claimed, without consuming it. The
-    /// caller must acquire the network permits before [`Self::try_claim`], so
-    /// local overload cannot burn a marketplace quota slot.
+    /// caller commits the slot only after network and shared quota admission.
     async fn wait_until_ready(&self) {
         loop {
             let wait = self
@@ -300,18 +299,15 @@ impl PacingGate {
             .saturating_duration_since(Instant::now())
     }
 
-    /// Atomically consumes one departure only after both network permits have
-    /// been acquired. A competing caller may win between readiness and this
-    /// claim; the loser releases its permits and returns to readiness waiting.
-    async fn try_claim(&self, interval: Duration) -> Result<(), Duration> {
-        let mut next_allowed = self.next_allowed.lock().await;
+    /// Reserve just this token/class. Dropping the guard before admission
+    /// leaves the previous deadline intact, including on cancellation.
+    async fn try_reserve(&self) -> Result<tokio::sync::MutexGuard<'_, Instant>, Duration> {
+        let next_allowed = self.next_allowed.lock().await;
         let wait = next_allowed.saturating_duration_since(Instant::now());
         if !wait.is_zero() {
             return Err(wait);
         }
-        *next_allowed = Instant::now() + interval;
-        drop(next_allowed);
-        Ok(())
+        Ok(next_allowed)
     }
 
     /// Extends a shared token/class cooldown without ever shortening an

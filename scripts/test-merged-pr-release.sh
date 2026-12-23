@@ -44,6 +44,8 @@ required_checks=(
   "Core library source lines"
   "Dependency security"
   "Hardened container"
+  "Semgrep Rust"
+  "Sonar Quality Gate"
   "Analyze (actions)"
   "Analyze (rust)"
   "Dependency review"
@@ -104,16 +106,19 @@ jq -e \
     and .source_tree == $source_tree
     and .pull_request_number == 59
     and .tested_head_sha == $tested_head_sha
-    and (.required_checks | length == 8)
+    and (.required_checks | length == 10)
+    and (.required_checks | contains(["Semgrep Rust", "Sonar Quality Gate"]))
   ' "$work_dir/tested-pr.json" >/dev/null
 
-jq 'del(.check_runs[] | select(.name == "Quality"))' \
-  "$work_dir/fixtures/checks.json" >"$work_dir/fixtures/checks-missing.json"
-mv "$work_dir/fixtures/checks-missing.json" "$work_dir/fixtures/checks.json"
-if run_verifier "$work_dir/missing-check.json" >/dev/null 2>&1; then
-  echo "merged PR verification accepted a missing required check" >&2
-  exit 1
-fi
+cp "$work_dir/fixtures/checks.json" "$work_dir/fixtures/complete.json"
+for missing in "Quality" "Semgrep Rust" "Sonar Quality Gate"; do
+  jq --arg missing "$missing" 'del(.check_runs[] | select(.name == $missing))' \
+    "$work_dir/fixtures/complete.json" >"$work_dir/fixtures/checks.json"
+  if run_verifier "$work_dir/missing-check.json" >/dev/null 2>&1; then
+    echo "merged PR verification accepted missing check $missing" >&2
+    exit 1
+  fi
+done
 
 jq -n --arg tree "$(printf 'c%.0s' {1..40})" '{tree: {sha: $tree}}' \
   >"$work_dir/fixtures/head-commit.json"

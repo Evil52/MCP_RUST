@@ -18,9 +18,9 @@
     "src/control/plan/tests.rs": 2907,
     "src/control/server/tests.rs": 2832,
     "src/control/wb/tests.rs": 1323,
-    "src/http.rs": 2458,
+    "src/http.rs": 2404,
     "src/ozon_performance.rs": 2264,
-    "src/ozon.rs": 3423,
+    "src/ozon.rs": 3417,
     "src/reporting/mcp_read.rs": 3206,
     "src/reporting/ozon_adapter.rs": 1226,
     "src/reporting/ozon_source.rs": 1713,
@@ -28,8 +28,8 @@
     "src/reporting/postgres_outbox.rs": 1066,
     "src/server.rs": 1199,
     "src/server/tests.rs": 11122,
-    "src/wb.rs": 4759,
-    "tests/http_router.rs": 1113,
+    "src/wb.rs": 4755,
+    "tests/http_router.rs": 1111,
     "tests/reporting_postgres_outbox.rs": 1227,
     "tests/wb_automation_postgres.rs": 1929
   }

@@ -1,0 +1,58 @@
+name: SonarQube Community Build
+
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "53 2 * * 3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sonar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: Sonar Quality Gate
+    if: github.repository == 'Evil52/MCP_RUST'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt,llvm-tools-preview
+      - name: Cache Cargo downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov@0.8.7
+      - name: Set Elasticsearch mmap limit
+        run: sudo sysctl -w vm.max_map_count=524288
+      - name: Install operational test dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends --yes age shellcheck
+      - name: Install Semgrep for the SonarQube SARIF report
+        run: |
+          python3 -m venv target/verification/semgrep-venv
+          target/verification/semgrep-venv/bin/python -m pip install --disable-pip-version-check 'semgrep==1.182.1'
+      - name: Generate analysis reports
+        run: ./scripts/sonar-reports.sh
+      - name: Run local analysis and wait for the Quality Gate
+        run: ./scripts/sonar-scan.sh
+      - name: Remove the disposable analysis stack
+        if: always() && hashFiles('.sonar-stack.env') != ''
+        run: docker compose --env-file .sonar-stack.env -f compose.sonar.yaml down --volumes

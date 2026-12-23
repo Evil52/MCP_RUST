@@ -579,32 +579,8 @@ impl OzonClient {
         if !self.is_endpoint_allowed(path) {
             return Err(OzonError::EndpointNotAllowed(path.to_owned()));
         }
-        if path == ANALYTICS_DATA_PATH {
-            let key = analytics_cache::key(store, &payload);
-            if let Some(value) = self.analytics_cache.get(&key).await {
-                return Ok(value);
-            }
-            let lock = self.analytics_cache.coalescing_lock(&key).await;
-            let _guard = lock.lock().await;
-            if let Some(value) = self.analytics_cache.get(&key).await {
-                return Ok(value);
-            }
-            let value = self
-                .post_uncached(store, path, payload, pacing_mode)
-                .await?;
-            self.analytics_cache.insert(key, value.clone()).await;
-            return Ok(value);
-        }
-        self.post_uncached(store, path, payload, pacing_mode).await
-    }
-
-    async fn post_uncached(
-        &self,
-        store: &StoreId,
-        path: &'static str,
-        payload: Value,
-        pacing_mode: AnalyticsPacingMode,
-    ) -> Result<Value, OzonError> {
+        // Waiting for another caller's result spends this caller's budget,
+        // even when a queued report and an interactive request share a key.
         let pacing_allowance = match (path, pacing_mode) {
             (ANALYTICS_DATA_PATH, AnalyticsPacingMode::FailFast) => ANALYTICS_REQUEST_INTERVAL,
             (ANALYTICS_DATA_PATH, AnalyticsPacingMode::Queue) => ANALYTICS_QUEUED_RETRY_BUDGET,
@@ -614,8 +590,26 @@ impl OzonClient {
             _ => Duration::ZERO,
         };
         let deadline = TokioInstant::now() + self.request_deadline.saturating_add(pacing_allowance);
-        self.request_within_deadline(store, path, Some(&payload), deadline, pacing_mode)
-            .await
+        let pending = if path == ANALYTICS_DATA_PATH {
+            let key = analytics_cache::key(store, &payload);
+            let lookup = timeout_at(deadline, self.analytics_cache.lookup(&key))
+                .await
+                .map_err(|_| OzonError::DeadlineExceeded)?;
+            match lookup {
+                analytics_cache::Lookup::Hit(value) => return Ok(value.as_ref().clone()),
+                analytics_cache::Lookup::Miss(guard) => Some((key, guard)),
+            }
+        } else {
+            None
+        };
+        let value = self
+            .request_within_deadline(store, path, Some(&payload), deadline, pacing_mode)
+            .await?;
+        if let Some((key, _guard)) = pending {
+            // A delayed cache write must not turn a successful response into a timeout.
+            let _ = timeout_at(deadline, self.analytics_cache.insert(key, value.clone())).await;
+        }
+        Ok(value)
     }
 
     async fn request_within_deadline(

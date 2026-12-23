@@ -72,6 +72,24 @@ impl LocalSessionManager {
         self.session_config.keep_alive
     }
 
+    // Admit the operation under the map lock, then wait on this worker only.
+    // The writer is acquired only after removal, so a registered handle can
+    // always grant a read guard without waiting for another session.
+    async fn session_handle(
+        &self,
+        id: &SessionId,
+    ) -> Result<(LocalSessionHandle, tokio::sync::OwnedRwLockReadGuard<()>), LocalSessionManagerError>
+    {
+        let sessions = self.sessions.read().await;
+        let handle = sessions
+            .get(id)
+            .ok_or_else(|| LocalSessionManagerError::SessionNotFound(id.clone()))?;
+        let dispatch = Arc::clone(&handle.dispatch)
+            .try_read_owned()
+            .map_err(|_| LocalSessionManagerError::SessionNotFound(id.clone()))?;
+        Ok((handle.clone(), dispatch))
+    }
+
     fn remove_terminated_sessions(sessions: &mut HashMap<SessionId, LocalSessionHandle>) {
         sessions.retain(|_, handle| !handle.event_tx.is_closed());
     }
@@ -137,10 +155,7 @@ impl SessionManager for LocalSessionManager {
         id: &SessionId,
         message: ClientJsonRpcMessage,
     ) -> Result<ServerJsonRpcMessage, Self::Error> {
-        let sessions = self.sessions.read().await;
-        let handle = sessions
-            .get(id)
-            .ok_or(LocalSessionManagerError::SessionNotFound(id.clone()))?;
+        let (handle, _dispatch) = self.session_handle(id).await?;
         let response = handle.initialize(message).await?;
         Ok(response)
     }
@@ -150,6 +165,9 @@ impl SessionManager for LocalSessionManager {
             sessions.remove(id)
         };
         if let Some(handle) = handle {
+            // Finish already admitted dispatches before queueing Close, including
+            // both steps of create_stream (establish channel, then push message).
+            let _exclusive = handle.dispatch.write().await;
             match handle.close().await {
                 // Worker already exited — nothing left to clean up.
                 Ok(()) | Err(SessionError::SessionServiceTerminated) => {}
@@ -169,10 +187,7 @@ impl SessionManager for LocalSessionManager {
         id: &SessionId,
         message: ClientJsonRpcMessage,
     ) -> Result<impl Stream<Item = ServerSseMessage> + Send + 'static, Self::Error> {
-        let sessions = self.sessions.read().await;
-        let handle = sessions
-            .get(id)
-            .ok_or(LocalSessionManagerError::SessionNotFound(id.clone()))?;
+        let (handle, _dispatch) = self.session_handle(id).await?;
         let receiver = handle.establish_request_wise_channel().await?;
         let http_request_id = receiver.http_request_id;
         handle.push_message(message, http_request_id).await?;
@@ -183,10 +198,7 @@ impl SessionManager for LocalSessionManager {
         &self,
         id: &SessionId,
     ) -> Result<impl Stream<Item = ServerSseMessage> + Send + 'static, Self::Error> {
-        let sessions = self.sessions.read().await;
-        let handle = sessions
-            .get(id)
-            .ok_or(LocalSessionManagerError::SessionNotFound(id.clone()))?;
+        let (handle, _dispatch) = self.session_handle(id).await?;
         let receiver = handle.establish_common_channel().await?;
         Ok(ReceiverStream::new(receiver.inner))
     }
@@ -203,10 +215,7 @@ impl SessionManager for LocalSessionManager {
                 .map_err(SessionError::EventStore)?;
             return Ok(stream.left_stream());
         }
-        let sessions = self.sessions.read().await;
-        let handle = sessions
-            .get(id)
-            .ok_or(LocalSessionManagerError::SessionNotFound(id.clone()))?;
+        let (handle, _dispatch) = self.session_handle(id).await?;
         let receiver = handle.resume(last_event_id.parse()?).await?;
         Ok(ReceiverStream::new(receiver.inner).right_stream())
     }
@@ -216,10 +225,7 @@ impl SessionManager for LocalSessionManager {
         id: &SessionId,
         message: ClientJsonRpcMessage,
     ) -> Result<(), Self::Error> {
-        let sessions = self.sessions.read().await;
-        let handle = sessions
-            .get(id)
-            .ok_or(LocalSessionManagerError::SessionNotFound(id.clone()))?;
+        let (handle, _dispatch) = self.session_handle(id).await?;
         handle.push_message(message, None).await?;
         Ok(())
     }
@@ -921,6 +927,7 @@ pub enum SessionQuitReason {
 #[derive(Debug, Clone)]
 pub struct LocalSessionHandle {
     id: SessionId,
+    dispatch: Arc<tokio::sync::RwLock<()>>,
     // after all event_tx drop, inner task will be terminated
     event_tx: Sender<SessionEvent>,
 }
@@ -1379,6 +1386,7 @@ fn create_local_session_with_event_store(
     let common = CachedTx::new_common(common_tx, &id, event_store.clone());
     tracing::info!(session_id = ?id, "create new session");
     let handle = LocalSessionHandle {
+        dispatch: Arc::new(tokio::sync::RwLock::new(())),
         event_tx,
         id: id.clone(),
     };

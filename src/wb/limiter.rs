@@ -170,12 +170,16 @@ impl TokenLimiter {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) async fn try_claim(
         &self,
         request_class: RequestClass,
         interval: Duration,
     ) -> Result<(), Duration> {
-        self.gate(request_class).try_claim(interval).await
+        let mut next = self.gate(request_class).try_reserve().await?;
+        *next = super::Instant::now() + interval;
+        drop(next);
+        Ok(())
     }
 
     pub(super) async fn extend_cooldown(&self, request_class: RequestClass, delay: Duration) {

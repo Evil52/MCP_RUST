@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "actors": [
+    { "id": "operator", "name": "Store operator", "role": "manager" }
+  ],
+  "accounts": [
+    {
+      "id": "wb",
+      "organization": "My store",
+      "marketplace": "wildberries",
+      "seller_client_id": "my-wb-store",
+      "manager_id": "operator",
+      "wildberries": {
+        "api_token_env": "EXAMPLE_WB_API_TOKEN"
+      }
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "actors": [
+    { "id": "operator", "name": "Store operator", "role": "manager" }
+  ],
+  "accounts": [
+    {
+      "id": "ozon",
+      "organization": "My store",
+      "marketplace": "ozon",
+      "seller_client_id": "replace-with-ozon-client-id",
+      "manager_id": "operator",
+      "ozon": {
+        "store_id": "ozon",
+        "client_id_env": "EXAMPLE_OZON_CLIENT_ID",
+        "api_key_env": "EXAMPLE_OZON_API_KEY"
+      }
+    }
+  ]
+}

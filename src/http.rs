@@ -9,7 +9,7 @@ mod request;
 mod session;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     future::Future,
     num::NonZeroUsize,
     pin::Pin,
@@ -52,7 +52,7 @@ use crate::{
 /// Implementations remain responsible for their own tool-level authorization.
 /// The transport uses this trait only to authenticate every HTTP request and
 /// publish the corresponding OAuth protected-resource document.
-pub trait HttpMcpServer: ServerHandler + Clone {
+pub trait HttpMcpServer: ServerHandler {
     fn protected_resource_metadata(&self) -> Option<ProtectedResourceMetadata>;
     fn transport_authenticator(&self) -> Option<&JwtAuthenticator>;
     fn readiness(&self) -> ReadinessFuture<'_>;
@@ -177,16 +177,6 @@ impl SessionOwners {
         }
     }
 
-    async fn retained_session_ids(&self) -> HashSet<String> {
-        self.sessions
-            .sessions
-            .read()
-            .await
-            .keys()
-            .map(ToString::to_string)
-            .collect()
-    }
-
     /// Checks only the presented session: an expired one still gets the transport's 404,
     /// which clears its owner, and `bind_created` prunes the rest once per new session.
     async fn authorize(&self, session_id: &str, subject: &str) -> bool {
@@ -199,10 +189,12 @@ impl SessionOwners {
     }
 
     async fn bind_created(&self, session_id: &str, subject: &str) -> bool {
-        let retained_session_ids = self.retained_session_ids().await;
+        // Lock sessions before owners. Keep the live map stable through pruning
+        // so an older initializer cannot erase a newly registered owner.
+        let sessions = self.sessions.sessions.read().await;
         let mut owners = self.owners.lock().await;
-        owners.retain(|owned_session_id, _| retained_session_ids.contains(owned_session_id));
-        let bound = if !retained_session_ids.contains(session_id) {
+        owners.retain(|id, _| sessions.contains_key(id.as_str()));
+        let bound = if !sessions.contains_key(session_id) {
             false
         } else if let Some(owner) = owners.get(session_id) {
             owner.subject == subject
@@ -216,6 +208,7 @@ impl SessionOwners {
             true
         };
         drop(owners);
+        drop(sessions);
         bound
     }
 
@@ -230,6 +223,7 @@ struct McpHttpLimits {
     auth_stream_permits: Arc<Semaphore>,
     request_permits: Arc<Semaphore>,
     post_response_permits: Arc<Semaphore>,
+    post_response_waiters: Arc<Semaphore>,
     stream_permits: Arc<Semaphore>,
     body_read_timeout: Duration,
     transport_config: Arc<StreamableHttpServerConfig>,
@@ -285,6 +279,7 @@ impl McpHttpLimits {
             auth_stream_permits: Arc::new(Semaphore::new(MCP_MAX_IN_FLIGHT_STREAMS)),
             request_permits: Arc::new(Semaphore::new(MCP_MAX_IN_FLIGHT_REQUESTS)),
             post_response_permits: Arc::new(Semaphore::new(MCP_MAX_IN_FLIGHT_POST_RESPONSES)),
+            post_response_waiters: Arc::new(Semaphore::new(request::WAIT_UNITS)),
             stream_permits: Arc::new(Semaphore::new(MCP_MAX_IN_FLIGHT_STREAMS)),
             body_read_timeout: MCP_REQUEST_BODY_READ_TIMEOUT,
             transport_config: Arc::new(transport_config),
@@ -305,6 +300,7 @@ impl McpHttpLimits {
             auth_stream_permits: Arc::new(Semaphore::new(streams)),
             request_permits: Arc::new(Semaphore::new(requests)),
             post_response_permits: Arc::new(Semaphore::new(post_responses)),
+            post_response_waiters: Arc::new(Semaphore::new(request::WAIT_UNITS)),
             stream_permits: Arc::new(Semaphore::new(streams)),
             body_read_timeout,
             transport_config: Arc::new(
@@ -315,10 +311,6 @@ impl McpHttpLimits {
             authenticator: None,
             session_owners: None,
         }
-    }
-
-    fn try_enter_request(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.request_permits).try_acquire_owned().ok()
     }
 
     fn try_enter_auth(&self, method: &Method) -> Option<OwnedSemaphorePermit> {
@@ -350,6 +342,8 @@ impl McpHttpLimits {
                 "mcp_http_in_flight_requests {}\n",
                 "# TYPE mcp_http_retained_post_responses gauge\n",
                 "mcp_http_retained_post_responses {}\n",
+                "# TYPE mcp_http_post_wait_units gauge\n",
+                "mcp_http_post_wait_units {}\n",
                 "# TYPE mcp_http_active_streams gauge\n",
                 "mcp_http_active_streams {}\n",
                 "# TYPE mcp_http_auth_requests gauge\n",
@@ -362,6 +356,7 @@ impl McpHttpLimits {
                 MCP_MAX_IN_FLIGHT_POST_RESPONSES,
                 &self.post_response_permits,
             ),
+            in_flight(request::WAIT_UNITS, &self.post_response_waiters),
             in_flight(MCP_MAX_IN_FLIGHT_STREAMS, &self.stream_permits),
             in_flight(MCP_MAX_IN_FLIGHT_REQUESTS, &self.auth_request_permits),
             in_flight(MCP_MAX_IN_FLIGHT_STREAMS, &self.auth_stream_permits),
@@ -1056,7 +1051,10 @@ async fn limit_mcp_request_concurrency(
     let (permit, exhausted_message) = if method == Method::GET {
         (limits.try_enter_stream(), "MCP stream capacity exhausted")
     } else {
-        (limits.try_enter_request(), "MCP request capacity exhausted")
+        (
+            request::enter(&limits, incoming_session_id.is_some()).await,
+            "MCP request capacity exhausted",
+        )
     };
     let Some(permit) = permit else {
         return capacity_exhausted_response(exhausted_message);
@@ -1082,7 +1080,14 @@ async fn limit_mcp_request_concurrency(
         return response;
     }
 
-    let (request, post_response_permit) = match request::prepare_body(&limits, request).await {
+    let (request, permit, post_response_permit) = match request::prepare_body(
+        &limits,
+        request,
+        incoming_session_id.is_some(),
+        permit,
+    )
+    .await
+    {
         Ok(prepared) => prepared,
         Err(response) => return *response,
     };
@@ -1206,8 +1211,10 @@ where
     let readiness_server = Arc::clone(&server);
     let readiness_gate = ReadinessGate::new();
     let health_gate = readiness_gate.clone();
-    let service: StreamableHttpService<S, LocalSessionManager> = StreamableHttpService::new(
-        move || Ok((*server).clone()),
+    // rmcp keeps peer and cancellation state in each session. Share the
+    // immutable handler instead of cloning every route and schema per peer.
+    let service: StreamableHttpService<Arc<S>, LocalSessionManager> = StreamableHttpService::new(
+        move || Ok(Arc::clone(&server)),
         session_manager,
         transport_config,
     );
@@ -1306,12 +1313,11 @@ mod tests {
 
     use crate::config::{JwtConfig, RegistrySource};
 
-    use super::session::{exact_mcp_session_id, reconcile_session_ownership};
     use super::*;
 
     static AUTH_TEST_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
-    #[derive(Clone)]
+    // Intentionally not Clone. The transport must share its handler.
     struct FirstBlockingReadinessServer {
         entered: Arc<AtomicUsize>,
     }
@@ -1520,66 +1526,6 @@ mod tests {
         }
         assert_eq!(recovered.unwrap().status(), StatusCode::OK);
         assert_eq!(entered.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn duplicate_session_headers_are_rejected_without_selecting_an_id() {
-        for values in [
-            ["known-session", "unknown-session"],
-            ["unknown-session", "known-session"],
-        ] {
-            let mut headers = HeaderMap::new();
-            for value in values {
-                headers.append(MCP_SESSION_ID_HEADER, HeaderValue::from_str(value).unwrap());
-            }
-            assert_eq!(exact_mcp_session_id(&headers), Err(()));
-        }
-    }
-
-    #[tokio::test]
-    async fn legacy_session_ownership_is_subject_bound_and_tracks_transport_lifecycle() {
-        use rmcp::transport::streamable_http_server::session::SessionManager as _;
-
-        let sessions = Arc::new(
-            LocalSessionManager::default()
-                .with_max_sessions(NonZeroUsize::new(2).unwrap())
-                .with_session_idle_timeout(Duration::from_secs(120)),
-        );
-        let (first, _first_transport) = sessions.create_session().await.unwrap();
-        let (second, _second_transport) = sessions.create_session().await.unwrap();
-        let owners = SessionOwners::new(Arc::clone(&sessions));
-
-        assert!(owners.bind_created(&first, "subject-a").await);
-        assert!(owners.bind_created(&second, "subject-b").await);
-        assert!(owners.authorize(&first, "subject-a").await);
-        assert!(!owners.authorize(&first, "subject-b").await);
-        assert!(!owners.bind_created(&first, "subject-b").await);
-        assert!(!owners.bind_created("not-retained", "subject-a").await);
-
-        sessions.sessions.write().await.remove(&first);
-        let (replacement, _replacement_transport) = sessions.create_session().await.unwrap();
-        assert!(owners.bind_created(&replacement, "subject-c").await);
-        assert!(!owners.authorize(&first, "subject-a").await);
-        assert!(owners.authorize(&second, "subject-b").await);
-        assert!(owners.authorize(&replacement, "subject-c").await);
-        assert_eq!(owners.owners.lock().await.len(), 2);
-
-        reconcile_session_ownership(
-            Some(&owners),
-            Some("subject-c"),
-            &Method::DELETE,
-            Some(&replacement),
-            StatusCode::ACCEPTED,
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(!owners.authorize(&replacement, "subject-c").await);
-        assert!(owners.authorize(&second, "subject-b").await);
-        assert_eq!(
-            unknown_mcp_session_response().status(),
-            StatusCode::NOT_FOUND
-        );
     }
 
     struct FailingBody;

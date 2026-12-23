@@ -289,6 +289,7 @@ async fn capacity_metrics_are_bounded_unlabelled_and_available_without_authentic
         );
         assert!(body.contains("mcp_http_in_flight_requests 0\n"));
         assert!(body.contains("mcp_http_retained_post_responses 0\n"));
+        assert!(body.contains("mcp_http_post_wait_units 0\n"));
         assert!(body.contains("mcp_http_active_streams 0\n"));
         assert!(body.contains("mcp_http_auth_requests 0\n"));
         assert!(body.contains("mcp_http_auth_streams 0\n"));
@@ -310,10 +311,7 @@ async fn capacity_metrics_are_bounded_unlabelled_and_available_without_authentic
                 .expect("each fixed database metric is exported without a connection");
             assert!(value.parse::<f64>().expect("numeric metric") >= 0.0);
         }
-        assert!(
-            body.len() < 4096,
-            "metrics have a fixed bounded cardinality"
-        );
+        assert!(body.len() < 4096, "metrics must stay bounded");
         assert!(
             !body.contains('{'),
             "metrics must not carry identity labels"

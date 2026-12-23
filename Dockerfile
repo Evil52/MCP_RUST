@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
         /build/target/release/ozon-campaign-guard \
         /build/runtime-bin/
 
-FROM alpine:3.24@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b AS runtime
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
 
 ARG MCP_RELEASE_GIT_SHA=unverified
 LABEL org.opencontainers.image.revision="${MCP_RELEASE_GIT_SHA}"
@@ -48,4 +48,7 @@ EXPOSE 8787
 ENV MIMALLOC_PURGE_DELAY=0
 USER mcp
 
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=5 \
+    CMD ["wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8787/readyz"]
 ENTRYPOINT ["/usr/local/bin/mcp-ozon"]

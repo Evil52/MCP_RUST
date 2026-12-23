@@ -12,7 +12,7 @@ use std::{
 
 use mcp_marketplace_types::StoreId;
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 const TTL: Duration = Duration::from_secs(300);
 const MAX_ENTRIES: usize = 256;
@@ -24,7 +24,7 @@ pub(super) fn key(store: &StoreId, payload: &Value) -> String {
 
 #[derive(Debug, Clone)]
 struct Entry {
-    value: Value,
+    value: Arc<Value>,
     expires_at: Instant,
     bytes: usize,
 }
@@ -35,12 +35,31 @@ pub(super) struct AnalyticsCache {
     in_flight: Mutex<BTreeMap<String, Weak<Mutex<()>>>>,
 }
 
+pub(super) enum Lookup {
+    Hit(Arc<Value>),
+    Miss(OwnedMutexGuard<()>),
+}
+
 impl AnalyticsCache {
-    pub(super) async fn get(&self, key: &str) -> Option<Value> {
-        let now = Instant::now();
-        let mut entries = self.entries.lock().await;
-        entries.retain(|_, entry| entry.expires_at > now);
-        entries.get(key).map(|entry| entry.value.clone())
+    // Only the leader holds the per-key lock during the request and insertion.
+    // Followers release it before cloning a potentially large result.
+    pub(super) async fn lookup(&self, key: &str) -> Lookup {
+        if let Some(value) = self.get(key).await {
+            return Lookup::Hit(value);
+        }
+        let guard = self.coalescing_lock(key).await.lock_owned().await;
+        self.get(key)
+            .await
+            .map_or_else(|| Lookup::Miss(guard), Lookup::Hit)
+    }
+
+    async fn get(&self, key: &str) -> Option<Arc<Value>> {
+        // Sweep expired entries on insertion. Hits only inspect their own key.
+        let entries = self.entries.lock().await;
+        entries
+            .get(key)
+            .filter(|entry| entry.expires_at > Instant::now())
+            .map(|entry| Arc::clone(&entry.value))
     }
 
     pub(super) async fn coalescing_lock(&self, key: &str) -> Arc<Mutex<()>> {
@@ -84,7 +103,7 @@ impl AnalyticsCache {
         entries.insert(
             key,
             Entry {
-                value,
+                value: Arc::new(value),
                 expires_at: now + TTL,
                 bytes,
             },
@@ -126,8 +145,8 @@ mod tests {
         }
         assert!(cache.get("key-000").await.is_none());
         assert_eq!(
-            cache.get(&format!("key-{MAX_ENTRIES:03}")).await,
-            Some(json!(MAX_ENTRIES))
+            cache.get(&format!("key-{MAX_ENTRIES:03}")).await.as_deref(),
+            Some(&json!(MAX_ENTRIES))
         );
     }
 
@@ -171,7 +190,32 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert!(entries["same"].bytes < 1024);
         drop(entries);
-        assert_eq!(cache.get("same").await, Some(json!("b")));
+        assert_eq!(cache.get("same").await.as_deref(), Some(&json!("b")));
+    }
+
+    #[tokio::test]
+    async fn hits_share_the_tree_and_ignore_expired_entries_until_insertion() {
+        let cache = AnalyticsCache::default();
+        cache.insert("ready".to_owned(), json!([1, 2])).await;
+        cache.insert("stale".to_owned(), json!(3)).await;
+        cache
+            .entries
+            .lock()
+            .await
+            .get_mut("stale")
+            .unwrap()
+            .expires_at = Instant::now();
+
+        let Lookup::Hit(first) = cache.lookup("ready").await else {
+            panic!("expected a cache hit");
+        };
+        let second = cache.get("ready").await.unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(cache.get("stale").await.is_none());
+        assert_eq!(cache.entries.lock().await.len(), 2);
+
+        cache.insert("new".to_owned(), json!(4)).await;
+        assert!(!cache.entries.lock().await.contains_key("stale"));
     }
 
     #[test]

@@ -28,3 +28,9 @@ __pycache__/
 /output/
 # Commercial reports and private handover materials must stay outside public Git.
 /outputs/
+/fuzz/artifacts/
+/fuzz/corpus/
+/fuzz/target/
+/deploy/customer/private/
+/deploy/customer/.update-state.json
+/deploy/customer/.update.lock

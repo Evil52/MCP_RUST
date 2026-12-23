@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for a signed MCP Marketplace update
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/mcp-customer
+ExecStart=/usr/bin/python3 %h/mcp-customer/update.py update

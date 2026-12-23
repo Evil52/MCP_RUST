@@ -780,6 +780,20 @@ async fn sales_queries_sort_page_and_reject_corrupt_or_excessive_snapshot_histor
             .collect::<Vec<_>>(),
         vec![9, 3]
     );
+    let last = reader
+        .sales_analytics(
+            &account,
+            SalesAnalyticsQuery {
+                limit: 1,
+                offset: 1,
+                ..query
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(last.total_rows, 2);
+    assert_eq!(last.rows.len(), 1);
+    assert_eq!(last.rows[0].ordered_units, 3);
     let end = reader
         .sales_analytics(&account, SalesAnalyticsQuery { offset: 2, ..query })
         .await

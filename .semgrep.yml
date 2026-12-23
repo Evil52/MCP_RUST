@@ -1,0 +1,62 @@
+rules:
+  - id: rust-accept-invalid-certificates
+    languages: [rust]
+    severity: ERROR
+    message: Keep TLS certificate verification enabled for production HTTP clients.
+    patterns:
+      - pattern-either:
+          - pattern: $CLIENT.danger_accept_invalid_certs(true)
+          - pattern: $CLIENT.danger_accept_invalid_hostnames(true)
+          - pattern: $CLIENT.tls_danger_accept_invalid_certs(true)
+          - pattern: $CLIENT.tls_danger_accept_invalid_hostnames(true)
+    paths:
+      exclude: ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]
+  - id: rust-log-bearer-argument
+    languages: [rust]
+    severity: ERROR
+    message: Omit bearer tokens and authorization values from tracing fields.
+    patterns:
+      - pattern-either:
+          - pattern: tracing::info!(..., token = %$VALUE, ...)
+          - pattern: tracing::warn!(..., token = %$VALUE, ...)
+          - pattern: tracing::error!(..., authorization = %$VALUE, ...)
+    paths:
+      exclude: ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]
+  - id: workflow-pull-request-target
+    languages: [yaml]
+    severity: ERROR
+    message: Use pull_request for workflows that execute untrusted repository code.
+    pattern: |
+      on:
+        pull_request_target: ...
+    paths:
+      include: ["/.github/workflows/*.yml", "/.github/workflows/*.yaml"]
+  - id: rust-unbounded-marketplace-body
+    languages: [rust]
+    severity: ERROR
+    message: Read upstream responses through the bounded body reader before deserializing.
+    pattern-either:
+      - pattern: $RESPONSE.bytes().await
+      - pattern: $RESPONSE.text().await
+      - pattern: $RESPONSE.json().await
+      - pattern: $RESPONSE.json::<$T>().await
+    paths:
+      include:
+        - /src/ozon*.rs
+        - /src/ozon*/**
+        - /src/wb.rs
+        - /src/wb/**
+        - /src/control/**/client.rs
+        - /src/auth/jwks.rs
+      exclude: ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]
+  - id: rust-blocking-http-in-runtime
+    languages: [rust]
+    severity: ERROR
+    message: Use the configured asynchronous HTTP client to preserve deadlines and pooling.
+    pattern-either:
+      - pattern: reqwest::blocking::get(...)
+      - pattern: reqwest::blocking::Client::new()
+      - pattern: reqwest::blocking::Client::builder()
+    paths:
+      include: ["/src/**", "/crates/**"]
+      exclude: ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]

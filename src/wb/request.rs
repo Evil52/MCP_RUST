@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
-use crate::marketplace_quota::QuotaError;
+use crate::marketplace_quota::{QuotaError, QuotaKey};
 
 use super::{
     AUTHORIZATION, AttemptContext, AttemptOutcome, ClientPolicy, EndpointPolicy, Instant, Method,
-    RequestClass, StatusCode, TokenLimiter, TokioInstant, Url, Value, WbClient, WbError,
-    bearer_authorization, read_quota_error, transport_failure_outcome,
+    RequestClass, StatusCode, TokioInstant, Url, Value, WbClient, WbError, bearer_authorization,
+    read_quota_error, transport_failure_outcome,
 };
 
 use tokio::sync::SemaphorePermit;
@@ -84,48 +84,79 @@ impl WbClient {
         )
         .await
     }
-    pub(super) async fn acquire_request_permits<'a>(
+
+    async fn acquire_request_permits<'a>(
         &'a self,
-        limiter: &'a TokenLimiter,
-        request_class: RequestClass,
+        context: AttemptContext<'a>,
         retry: bool,
-        deadline: TokioInstant,
-        token: &str,
+        quota_key: Option<&QuotaKey>,
     ) -> Result<(SemaphorePermit<'a>, SemaphorePermit<'a>), WbError> {
-        let interval = if request_class == RequestClass::FinanceReport {
-            limiter
-                .finance_access
-                .interval(self.policy.finance_interval)
-                .await
-        } else {
-            self.policy.recent_interval(request_class, token)
-        };
+        let limiter = context.limiter;
+        let request_class = context.request_class;
+        let token = &self
+            .accounts
+            .get(context.account)
+            .expect("request resolved credentials")
+            .token;
+        let mut short_quota_retries = 0;
         loop {
-            // Readiness does not consume quota. Queued callers therefore hold
-            // no network capacity, and a fail-fast permit rejection cannot
-            // postpone the next real WB request by 20 or 60s.
+            // Finance state must be read before locking its gate. Cooldown
+            // and proof updates take the locks in that same order.
+            let interval = if request_class == RequestClass::FinanceReport {
+                limiter
+                    .finance_access
+                    .interval(self.policy.finance_interval)
+                    .await
+            } else {
+                self.policy.recent_interval(request_class, token)
+            };
             limiter
-                .wait_until_ready(request_class, retry, deadline)
+                .wait_until_ready(request_class, retry, context.deadline)
                 .await?;
+            // A sibling may have departed since our readiness check. Never
+            // hold HTTP capacity while waiting to reserve a local departure.
+            let Ok(mut next) = limiter.gate(request_class).try_reserve().await else {
+                continue;
+            };
             let global_permit = self
                 .global_in_flight
                 .try_acquire()
                 .map_err(|_| WbError::Overloaded)?;
-            let Ok(token_permit) = limiter.in_flight.try_acquire() else {
-                drop(global_permit);
-                return Err(WbError::Overloaded);
-            };
-            if limiter.try_claim(request_class, interval).await.is_ok() {
-                return Ok((global_permit, token_permit));
+            let token_permit = limiter
+                .in_flight
+                .try_acquire()
+                .map_err(|_| WbError::Overloaded)?;
+
+            if let Some(key) = quota_key {
+                let shared_interval = ClientPolicy::production(self.logical_timeout)
+                    .recent_interval(request_class, token);
+                match self.shared_quota.admit(key, shared_interval).await {
+                    Ok(()) => {}
+                    Err(QuotaError::Limited { retry_after })
+                        if retry_after <= SHORT_SHARED_QUOTA_WAIT
+                            && short_quota_retries < MAX_SHORT_SHARED_QUOTA_RETRIES =>
+                    {
+                        let delay = retry_after + SHARED_QUOTA_WAIT_MARGIN;
+                        if TokioInstant::now() + delay >= context.deadline {
+                            return Err(WbError::LocalRateLimited { retry_after });
+                        }
+                        short_quota_retries += 1;
+                        drop((next, token_permit, global_permit));
+                        sleep(delay).await;
+                        continue;
+                    }
+                    Err(error) => return Err(read_quota_error(error)),
+                }
             }
 
-            // Another ready caller claimed the departure between our readiness
-            // check and permit acquisition. Never queue while reserving scarce
-            // HTTP capacity; retry the readiness phase.
-            drop(token_permit);
-            drop(global_permit);
+            // No await between successful shared admission and the local
+            // commit. A denied attempt never spends the local interval.
+            *next = Instant::now() + interval;
+            drop(next);
+            return Ok((global_permit, token_permit));
         }
     }
+
     pub(super) async fn request_attempt(
         &self,
         context: AttemptContext<'_>,
@@ -133,53 +164,9 @@ impl WbClient {
         retry: bool,
     ) -> Result<AttemptOutcome, WbError> {
         let quota_key = self.shared_quota_key(context)?;
-        let token = &self
-            .accounts
-            .get(context.account)
-            .expect("request resolved credentials")
-            .token;
-        let mut short_quota_retries = 0;
-        // Another process or a small clock difference can leave the shared
-        // quota briefly behind the local limiter. Release both HTTP permits before waiting, then claim both
-        // limits again. Longer vendor cooldowns remain fail-fast.
-        let (_global_permit, _token_permit) = loop {
-            let permits = self
-                .acquire_request_permits(
-                    context.limiter,
-                    context.request_class,
-                    retry,
-                    context.deadline,
-                    token,
-                )
-                .await?;
-            let Some(key) = quota_key.as_ref() else {
-                break permits;
-            };
-            match self
-                .shared_quota
-                .admit(
-                    key,
-                    ClientPolicy::production(self.logical_timeout)
-                        .recent_interval(context.request_class, token),
-                )
-                .await
-            {
-                Ok(()) => break permits,
-                Err(QuotaError::Limited { retry_after })
-                    if retry_after <= SHORT_SHARED_QUOTA_WAIT
-                        && short_quota_retries < MAX_SHORT_SHARED_QUOTA_RETRIES =>
-                {
-                    let delay = retry_after + SHARED_QUOTA_WAIT_MARGIN;
-                    if TokioInstant::now() + delay >= context.deadline {
-                        return Err(WbError::LocalRateLimited { retry_after });
-                    }
-                    short_quota_retries += 1;
-                    drop(permits);
-                    sleep(delay).await;
-                }
-                Err(error) => return Err(read_quota_error(error)),
-            }
-        };
+        let (_global_permit, _token_permit) = self
+            .acquire_request_permits(context, retry, quota_key.as_ref())
+            .await?;
         let mut request = self
             .http
             .request(context.method.clone(), context.url)
