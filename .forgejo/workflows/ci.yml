@@ -37,7 +37,7 @@ jobs:
 
       - name: Install project Rust with quality components
         run: |
-          rustup toolchain install 1.98.0 --profile minimal --component clippy,rustfmt
+          rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -124,7 +124,7 @@ jobs:
         run: cargo doc --locked --workspace --no-deps --all-features
 
   rust-version:
-    name: Rust 1.98.0
+    name: Rust 1.100.1
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -134,13 +134,13 @@ jobs:
           persist-credentials: false
 
       - name: Install project Rust version
-        run: rustup toolchain install 1.98.0 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 
       - name: Test project Rust version
-        run: cargo +1.98.0 test --locked --workspace --all-targets --all-features -- --test-threads=1
+        run: cargo +1.100.1 test --locked --workspace --all-targets --all-features -- --test-threads=1
 
   coverage:
     name: Core library source lines
@@ -154,7 +154,7 @@ jobs:
 
       - name: Install project Rust
         run: |
-          rustup toolchain install 1.98.0 --profile minimal --component llvm-tools-preview
+          rustup toolchain install 1.100.1 --profile minimal --component llvm-tools-preview
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -192,7 +192,7 @@ jobs:
           persist-credentials: false
 
       - name: Install project Rust
-        run: rustup toolchain install 1.98.0 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
 
       - name: Install verified security tools
         uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21

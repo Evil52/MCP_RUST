@@ -739,10 +739,10 @@ cargo install cargo-llvm-cov --version 0.8.7 --locked
 Это [локальный артефакт](docs/local-artifacts.md), а не подтверждённый CI-релиз;
 production-проверки он не обходит.
 
-Проверки GitHub Actions распределены по десяти workflows. `Rust CI` отвечает
+В GitHub Actions `Rust CI` отвечает
 за форматирование, строгий Clippy, rustdoc и проверки репозитория. `Rust Tests`
-выполняет тесты с PostgreSQL и контролирует покрытие. `Supply Chain Security`
-выполняет Gitleaks, RustSec и cargo-deny. `Docker Verification` собирает
+проверяет Rust 1.100.1, выполняет тесты с PostgreSQL и контролирует покрытие. `Supply Chain Security`
+проверяет приватные файлы окружения и запускает Gitleaks, RustSec и cargo-deny. `Docker Verification` собирает
 и сканирует образы, проверяет запуск и завершение, Compose и Redis.
 `CodeQL`, `Dependency Review`, `Semgrep` и `Rust Fuzz` проверяют PR.
 `SonarQube Community Build` проверяет Quality Gate в отдельном окружении для каждого PR,
@@ -751,11 +751,11 @@ Semgrep дополнительно проверяет два файла тран
 в Cargo.lock, конфигурацию, секреты и образы. Проверка дерева перед релизом требует
 успеха `Semgrep Rust` и `Sonar Quality Gate` наряду с остальными проверками.
 `Release CD` подписывает проверенные digest и готовит продвижение по средам.
+`Client Binaries` собирает клиент для macOS, Linux и Windows.
 
-Actions закреплены полными commit SHA, runner закреплён на Ubuntu 24.04, базовые
-Docker-образы — digest. Dependabot еженедельно предлагает обновления Cargo,
-Actions и Docker. Еженедельный запуск `Rust CI` повторно проверяет уже принятую
-ветку по актуальным базам уязвимостей.
+Версии Actions закреплены полными SHA коммитов, базовые Docker-образы закреплены по digest.
+Dependabot еженедельно предлагает обновления Cargo, Actions и Docker.
+`Supply Chain Security` еженедельно проверяет основную ветку по актуальным базам уязвимостей.
 
 Для `master` действует GitHub ruleset. Параметры, подлежащие проверке
 при изменении настроек:
@@ -763,7 +763,7 @@ Actions и Docker. Еженедельный запуск `Rust CI` повтор�
 1. Require a pull request и require conversation resolution. Число
    обязательных approvals задаёт владелец с учётом доступных ревьюеров.
 2. Require branch to be up to date и следующие status checks: `Quality`,
-   `Rust 1.98.0`, `Core library source lines`, `Dependency security`, `Hardened container`,
+   `Rust 1.100.1`, `Core library source lines`, `Dependency security`, `Hardened container`,
    `Analyze (rust)`, `Analyze (actions)`, `Dependency review`,
    `Semgrep Rust`, `Sonar Quality Gate`.
 3. Запретите force-push и удаление защищённой ветки.

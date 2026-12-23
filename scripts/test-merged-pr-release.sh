@@ -40,7 +40,7 @@ jq -n --arg tree "$source_tree" '{tree: {sha: $tree}}' \
 
 required_checks=(
   "Quality"
-  "Rust 1.98.0"
+  "Rust 1.100.1"
   "Core library source lines"
   "Dependency security"
   "Hardened container"

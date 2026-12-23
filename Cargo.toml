@@ -2,7 +2,7 @@
 name = "mcp-ozon"
 version = "0.2.1"
 edition = "2024"
-rust-version = "1.98.0"
+rust-version = "1.100.1"
 publish = false
 default-run = "mcp-ozon"
 autobins = false
@@ -108,6 +108,11 @@ nursery = { level = "deny", priority = -1 }
 # other current and future pedantic lints remain release-blocking.
 missing_errors_doc = "allow"
 too_many_lines = "allow"
+# Rust 1.100 nursery lints: empty_enums fires inside serde::Deserialize derive
+# on empty input structs; assert_is_empty flags idiomatic `assert!(x.is_empty())`
+# across existing tests.
+empty_enums = "allow"
+assert_is_empty = "allow"
 dbg_macro = "deny"
 mem_forget = "deny"
 missing_const_for_fn = "deny"
@@ -164,6 +169,9 @@ tower = { version = "0.5", features = ["util"] }
 # compiler's overflow checks in release builds as well, so a missed case
 # panics instead of silently wrapping.
 overflow-checks = true
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
 
 [patch.crates-io]
 rmcp = { path = "vendor/rmcp" }

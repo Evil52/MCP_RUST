@@ -21,6 +21,7 @@ pub mod collector_schedule;
 pub mod collector_service;
 pub mod cost_import;
 pub mod cost_import_service;
+#[cfg(unix)]
 pub mod credential_bootstrap;
 pub mod dataset;
 pub mod finance_ledger;

@@ -109,6 +109,40 @@ impl<T: OzonReportTransport> OzonReportSource<T> {
         Ok(facts)
     }
 
+    async fn fetch_filtered_warehouse_page(
+        &self,
+        path: &'static str,
+        scheme: &'static str,
+        ids: &[u64],
+        cursor: Option<&str>,
+    ) -> Result<Option<(Vec<CollectedStockFact>, Option<String>)>, OzonReportSourceError> {
+        let mut request = warehouse_stock_page_request(path, cursor)
+            .map_err(|_| OzonReportSourceError::InvalidResponse)?;
+        request.payload[if scheme == "fbo" { "skus" } else { "sku" }] = json!(ids);
+        checkpointed(
+            &self.checkpoints,
+            json!(["ozon-warehouse-reserves-v3", request.path, request.payload]),
+            || async {
+                let response = match self.transport.post(request).await {
+                    Ok(response) => response,
+                    Err(OzonReportSourceError::Upstream(
+                        OzonErrorKind::Http | OzonErrorKind::NotFound,
+                    )) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                let rows = parse_warehouse_stock_page(&response, scheme)
+                    .map_err(|error| rejected_stock_response(path, "facts", error, &response))?;
+                if rows.iter().any(|r| !ids.contains(&r.sku)) {
+                    return Err(OzonReportSourceError::InvalidStocksResponse);
+                }
+                let next = next_warehouse_stock_cursor(&response)
+                    .map_err(|error| rejected_stock_response(path, "cursor", error, &response))?;
+                Ok(Some((rows, next)))
+            },
+        )
+        .await
+    }
+
     async fn collect_filtered_warehouse_pages(
         &self,
         path: &'static str,
@@ -119,33 +153,9 @@ impl<T: OzonReportTransport> OzonReportSource<T> {
         let mut cursors = BTreeSet::new();
         let mut facts = Vec::new();
         for _ in 0..MAX_PRODUCT_PAGES {
-            let mut request = warehouse_stock_page_request(path, cursor.as_deref())
-                .map_err(|_| OzonReportSourceError::InvalidResponse)?;
-            request.payload[if scheme == "fbo" { "skus" } else { "sku" }] = json!(ids);
-            let page: Option<(Vec<CollectedStockFact>, Option<String>)> = checkpointed(
-                &self.checkpoints,
-                json!(["ozon-warehouse-reserves-v3", request.path, request.payload]),
-                || async {
-                    let response = match self.transport.post(request).await {
-                        Ok(response) => response,
-                        Err(OzonReportSourceError::Upstream(
-                            OzonErrorKind::Http | OzonErrorKind::NotFound,
-                        )) => return Ok(None),
-                        Err(error) => return Err(error),
-                    };
-                    let rows = parse_warehouse_stock_page(&response, scheme).map_err(|error| {
-                        rejected_stock_response(path, "facts", error, &response)
-                    })?;
-                    if rows.iter().any(|r| !ids.contains(&r.sku)) {
-                        return Err(OzonReportSourceError::InvalidStocksResponse);
-                    }
-                    let next = next_warehouse_stock_cursor(&response).map_err(|error| {
-                        rejected_stock_response(path, "cursor", error, &response)
-                    })?;
-                    Ok(Some((rows, next)))
-                },
-            )
-            .await?;
+            let page = self
+                .fetch_filtered_warehouse_page(path, scheme, ids, cursor.as_deref())
+                .await?;
             let (rows, next) =
                 page.ok_or(OzonReportSourceError::Upstream(OzonErrorKind::NotFound))?;
             facts.extend(rows);

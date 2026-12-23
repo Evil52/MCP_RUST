@@ -3,7 +3,7 @@
   "legacy_file_lines": {
     "src/auth.rs": 1725,
     "src/bin/wb-automation.rs": 1824,
-    "src/config.rs": 3307,
+    "src/config.rs": 3305,
     "src/control/automation_executor.rs": 3889,
     "src/control/automation_observer.rs": 1262,
     "src/control/automation_postgres.rs": 1970,
@@ -18,7 +18,7 @@
     "src/control/plan/tests.rs": 2907,
     "src/control/server/tests.rs": 2832,
     "src/control/wb/tests.rs": 1323,
-    "src/http.rs": 2408,
+    "src/http.rs": 2404,
     "src/ozon_performance.rs": 2264,
     "src/ozon.rs": 3417,
     "src/reporting/mcp_read.rs": 3206,

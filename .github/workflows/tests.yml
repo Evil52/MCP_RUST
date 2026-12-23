@@ -24,7 +24,7 @@ env:
 
 jobs:
   rust-version:
-    name: Rust 1.98.0
+    name: Rust 1.100.1
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -37,14 +37,14 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
       - name: Install project Rust version
-        run: rustup toolchain install 1.98.0 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Verify the project toolchain and PostgreSQL runtime contract
         run: |
-          cargo +1.98.0 check --locked --workspace --all-targets --all-features
+          cargo +1.100.1 check --locked --workspace --all-targets --all-features
           ./scripts/with-position-test-db.sh cargo run --quiet --locked --bin position-collector -- healthcheck
 
   coverage:
@@ -62,7 +62,7 @@ jobs:
 
       - name: Install project Rust
         run: |
-          rustup toolchain install 1.98.0 --profile minimal --component llvm-tools-preview
+          rustup toolchain install 1.100.1 --profile minimal --component llvm-tools-preview
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

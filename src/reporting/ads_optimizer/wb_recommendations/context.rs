@@ -91,15 +91,41 @@ pub(super) fn fresh(at: DateTime<Utc>, now: DateTime<Utc>, minutes: i64) -> bool
     at <= now && now - at <= Duration::minutes(minutes)
 }
 
-pub(super) fn snapshot_totals(
+struct SnapshotSpec {
+    source: &'static str,
+    identity_field: &'static str,
+    value_field: &'static str,
+    max_minutes: i64,
+    require_fbw_scope: bool,
+}
+
+impl SnapshotSpec {
+    const fn for_source(source: &str) -> Self {
+        if source.len() == 6 && source.as_bytes()[1] == b't' {
+            Self {
+                source: "stocks",
+                identity_field: "warehouse_id",
+                value_field: "sellable_units",
+                max_minutes: 60,
+                require_fbw_scope: true,
+            }
+        } else {
+            Self {
+                source: "sales",
+                identity_field: "business_date",
+                value_field: "ordered_units",
+                max_minutes: 360,
+                require_fbw_scope: false,
+            }
+        }
+    }
+}
+
+fn validate_snapshot_envelope<'a>(
+    snapshot: &'a Value,
     input: &RecommendationEvidence,
     source: &str,
-) -> Result<BTreeMap<u64, u64>, OptimizerError> {
-    let snapshot = if source == "stocks" {
-        &input.stocks
-    } else {
-        &input.sales
-    };
+) -> Result<&'a Vec<Value>, OptimizerError> {
     if snapshot["account_id"].as_str() != Some(&input.account_id)
         || snapshot["marketplace"].as_str() != Some("wildberries")
         || snapshot["source"].as_str() != Some(source)
@@ -117,43 +143,67 @@ pub(super) fn snapshot_totals(
     {
         return Err(OptimizerError::InvalidInput);
     }
-    let max_minutes = if source == "stocks" { 60 } else { 360 };
-    if snapshot["quality"].as_str() != Some("complete")
-        || snapshot["pagination_complete"].as_bool() != Some(true)
-        || !timestamp(&snapshot["source_as_of"])
-            .is_some_and(|at| fresh(at, input.as_of, max_minutes))
-        || (source == "stocks" && snapshot["inventory_scope"].as_str() != Some("fbw"))
+    Ok(rows)
+}
+
+fn snapshot_is_complete_and_fresh(
+    snapshot: &Value,
+    input: &RecommendationEvidence,
+    spec: &SnapshotSpec,
+) -> bool {
+    snapshot["quality"].as_str() == Some("complete")
+        && snapshot["pagination_complete"].as_bool() == Some(true)
+        && timestamp(&snapshot["source_as_of"])
+            .is_some_and(|at| fresh(at, input.as_of, spec.max_minutes))
+        && (!spec.require_fbw_scope || snapshot["inventory_scope"].as_str() == Some("fbw"))
+}
+
+fn accumulate_snapshot_row<'a>(
+    row: &'a Value,
+    snapshot: &Value,
+    input: &RecommendationEvidence,
+    spec: &SnapshotSpec,
+    keys: &mut BTreeSet<(u64, &'a str)>,
+    sums: &mut BTreeMap<u64, u64>,
+) -> Result<(), OptimizerError> {
+    if row["account_id"].as_str() != Some(&input.account_id)
+        || row["marketplace"].as_str() != Some("wildberries")
+        || row["snapshot_id"].as_i64().map(|id| id.to_string())
+            != snapshot["snapshot_id"].as_str().map(str::to_owned)
     {
+        return Err(OptimizerError::InvalidInput);
+    }
+    let sku = number(row, "sku")?;
+    let key = row[spec.identity_field]
+        .as_str()
+        .ok_or(OptimizerError::InvalidInput)?;
+    if sku == 0 || !keys.insert((sku, key)) || key.starts_with("wb:seller:") {
+        return Err(OptimizerError::InvalidInput);
+    }
+    let value = number(row, spec.value_field)?;
+    let total = sums.entry(sku).or_default();
+    *total = total.checked_add(value).ok_or(OptimizerError::Overflow)?;
+    Ok(())
+}
+
+pub(super) fn snapshot_totals(
+    input: &RecommendationEvidence,
+    source: &str,
+) -> Result<BTreeMap<u64, u64>, OptimizerError> {
+    let spec = SnapshotSpec::for_source(source);
+    let snapshot = if spec.source == "stocks" {
+        &input.stocks
+    } else {
+        &input.sales
+    };
+    let rows = validate_snapshot_envelope(snapshot, input, source)?;
+    if !snapshot_is_complete_and_fresh(snapshot, input, &spec) {
         return Ok(BTreeMap::new());
     }
     let mut sums = BTreeMap::<u64, u64>::new();
     let mut keys = BTreeSet::new();
     for row in rows {
-        if row["account_id"].as_str() != Some(&input.account_id)
-            || row["marketplace"].as_str() != Some("wildberries")
-            || row["snapshot_id"].as_i64().map(|id| id.to_string())
-                != snapshot["snapshot_id"].as_str().map(str::to_owned)
-        {
-            return Err(OptimizerError::InvalidInput);
-        }
-        let sku = number(row, "sku")?;
-        let identity = if source == "stocks" {
-            "warehouse_id"
-        } else {
-            "business_date"
-        };
-        let key = row[identity].as_str().ok_or(OptimizerError::InvalidInput)?;
-        if sku == 0 || !keys.insert((sku, key)) || key.starts_with("wb:seller:") {
-            return Err(OptimizerError::InvalidInput);
-        }
-        let field = if source == "stocks" {
-            "sellable_units"
-        } else {
-            "ordered_units"
-        };
-        let value = number(row, field)?;
-        let total = sums.entry(sku).or_default();
-        *total = total.checked_add(value).ok_or(OptimizerError::Overflow)?;
+        accumulate_snapshot_row(row, snapshot, input, &spec, &mut keys, &mut sums)?;
     }
     Ok(sums)
 }

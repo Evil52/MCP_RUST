@@ -1,0 +1,130 @@
+name: Client Binaries
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-binaries-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build mcp-ozon (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macos-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            bin_name: mcp-ozon
+            archive: mcp-ozon-macos-arm64.tar.gz
+          - label: macos-x86_64
+            os: macos-15
+            target: x86_64-apple-darwin
+            bin_name: mcp-ozon
+            archive: mcp-ozon-macos-x86_64.tar.gz
+          - label: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bin_name: mcp-ozon
+            archive: mcp-ozon-linux-x86_64.tar.gz
+          - label: windows-x86_64
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            bin_name: mcp-ozon.exe
+            archive: mcp-ozon-windows-x86_64.zip
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain and target
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup target add "$RUST_TARGET" --toolchain 1.100.1
+
+      - name: Build release binary
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          cargo +1.100.1 build --locked --release --bin mcp-ozon --target "$RUST_TARGET"
+
+      - name: Package binary and example config
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+          ARCHIVE_NAME: ${{ matrix.archive }}
+        run: |
+          mkdir -p dist/pkg
+          cp "target/$RUST_TARGET/release/$BIN_NAME" "dist/pkg/$BIN_NAME"
+          cp config/access.example.json dist/pkg/access.example.json
+          cp .env.example dist/pkg/.env.readonly.example
+          if [[ "$ARCHIVE_NAME" == *.zip ]]; then
+            7z a -tzip "dist/$ARCHIVE_NAME" ./dist/pkg/* >/dev/null
+          else
+            tar -czf "dist/$ARCHIVE_NAME" -C dist/pkg .
+          fi
+
+      - name: Upload packaged client binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-ozon-${{ matrix.label }}
+          path: dist/${{ matrix.archive }}
+          if-no-files-found: error
+
+  bundle:
+    name: Checksums and release bundle
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mcp-ozon-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          sha256sum mcp-ozon-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload checksums artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-ozon-checksums
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Attach assets to GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/mcp-ozon-* dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG_NAME" dist/mcp-ozon-* dist/SHA256SUMS.txt \
+              --title "mcp-ozon $TAG_NAME" \
+              --generate-notes
+          fi

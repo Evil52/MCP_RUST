@@ -3,10 +3,13 @@
 /.scannerwork
 /.vscode
 .env
+.env.readonly
+.env.write
 .position.env
 .sonar.env
 .sonar-stack.env
 sonar.env
+/config/*.local.json
 /config/access.json
 /config/access.canary.json
 /config/control-policy.json

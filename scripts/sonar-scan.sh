@@ -59,7 +59,7 @@ if [[ "$SONAR_HOST_URL" == "http://127.0.0.1:9000" ]] \
 fi
 
 reports=(test-executions.xml lcov.info clippy.json python-coverage.xml
-  shellcheck-issues.json zizmor.sarif)
+  shellcheck-issues.json zizmor.sarif semgrep.sarif)
 for report in "${reports[@]}"; do
   path="$project_root/target/sonar/$report"
   if [[ ! -f "$path" || -L "$path" || ! -s "$path" ]]; then

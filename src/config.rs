@@ -444,13 +444,11 @@ impl AccessRegistry {
                 &performance.client_secret_env,
                 "performance.client_secret_env",
             )?;
-            for (field, fingerprint) in [(
-                "performance.control_executor_client_id_sha256",
-                performance.control_executor_client_id_sha256.as_deref(),
-            )] {
-                if let Some(fingerprint) = fingerprint {
-                    validate_sha256_fingerprint(fingerprint, field)?;
-                }
+            if let Some(fingerprint) = performance.control_executor_client_id_sha256.as_deref() {
+                validate_sha256_fingerprint(
+                    fingerprint,
+                    "performance.control_executor_client_id_sha256",
+                )?;
             }
         }
         if !store_ids.insert(ozon.store_id.clone()) {

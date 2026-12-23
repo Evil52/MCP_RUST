@@ -30,6 +30,5 @@ pub(super) fn request_headers(context: &RequestContext<RoleServer>) -> axum::htt
     context
         .extensions
         .get::<axum::http::request::Parts>()
-        .map(|parts| parts.headers.clone())
-        .unwrap_or_default()
+        .map_or_default(|parts| parts.headers.clone())
 }

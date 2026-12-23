@@ -16,6 +16,7 @@ use mcp_ozon::{
         run_http_until_bounded_shutdown, serve_hardened_http,
     },
     server::{OzonMcp, ToolTextContent},
+    tool_groups::McpToolGroups,
     tool_telemetry::ToolTelemetryService,
     wb::WbClient,
 };
@@ -72,6 +73,13 @@ async fn main() -> Result<()> {
             anyhow::bail!("MCP_TOOL_TEXT_CONTENT содержит недопустимую кодировку")
         }
     };
+    let tool_groups: McpToolGroups = match std::env::var("MCP_TOOL_GROUPS") {
+        Ok(value) => value.parse()?,
+        Err(std::env::VarError::NotPresent) => McpToolGroups::default(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("MCP_TOOL_GROUPS содержит недопустимую кодировку")
+        }
+    };
     let tool_telemetry =
         ToolTelemetryService::connect_optional(refresh_database_url.as_deref()).await?;
     let client = OzonClient::new(
@@ -104,6 +112,7 @@ async fn main() -> Result<()> {
     .with_advertising_history(advertising_history)
     .with_tool_telemetry(tool_telemetry)
     .with_tool_text_content(tool_text_content)
+    .with_tool_groups(&tool_groups)
     .with_preview_features(
         config.ozon_postings_vnext,
         config.ozon_finance_accruals_preview,

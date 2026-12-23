@@ -13,6 +13,7 @@ pub mod auth;
 mod bounded_body;
 pub mod business_calendar;
 pub mod config;
+#[cfg(unix)]
 pub mod control;
 pub mod http;
 mod identifiers;
@@ -26,6 +27,7 @@ pub mod reporting;
 mod retry;
 pub mod runtime;
 pub mod server;
+pub mod tool_groups;
 pub mod tool_telemetry;
 pub mod wb;
 
