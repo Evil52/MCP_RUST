@@ -1,7 +1,6 @@
 # MCP Ozon
 
-[![CodeQL](https://github.com/Evil52/MCP_RUST/actions/workflows/codeql.yml/badge.svg?event=pull_request)](https://github.com/Evil52/MCP_RUST/actions/workflows/codeql.yml)
-[![Dependency Review](https://github.com/Evil52/MCP_RUST/actions/workflows/dependency-review.yml/badge.svg?event=pull_request)](https://github.com/Evil52/MCP_RUST/actions/workflows/dependency-review.yml)
+[![Rust CI](https://github.com/Evil52/MCP_RUST/actions/workflows/ci.yml/badge.svg?event=pull_request)](https://github.com/Evil52/MCP_RUST/actions/workflows/ci.yml)
 
 Rust MCP-сервер для чтения данных Ozon и Wildberries с доступом по кабинетам.
 HTTP/stdio адаптер принимает MCP, реестр ограничивает доступ, а отдельные
@@ -739,23 +738,21 @@ cargo install cargo-llvm-cov --version 0.8.7 --locked
 Это [локальный артефакт](docs/local-artifacts.md), а не подтверждённый CI-релиз;
 production-проверки он не обходит.
 
-В GitHub Actions `Rust CI` отвечает
-за форматирование, строгий Clippy, rustdoc и проверки репозитория. `Rust Tests`
-проверяет Rust 1.100.1, выполняет тесты с PostgreSQL и контролирует покрытие. `Supply Chain Security`
-проверяет приватные файлы окружения и запускает Gitleaks, RustSec и cargo-deny. `Docker Verification` собирает
-и сканирует образы, проверяет запуск и завершение, Compose и Redis.
-`CodeQL`, `Dependency Review`, `Semgrep` и `Rust Fuzz` проверяют PR.
-`SonarQube Community Build` проверяет Quality Gate в отдельном окружении для каждого PR,
-по расписанию и при ручном запуске. История между запусками CI не сохраняется.
-Semgrep дополнительно проверяет два файла транспорта rmcp. Trivy проверяет зависимости
-в Cargo.lock, конфигурацию, секреты и образы. Проверка дерева перед релизом требует
-успеха `Semgrep Rust` и `Sonar Quality Gate` наряду с остальными проверками.
-`Release CD` подписывает проверенные digest и готовит продвижение по средам.
+В GitHub Actions [Rust CI](.github/workflows/ci.yml) запускает проверки параллельно.
+Один прогон Rust с PostgreSQL формирует результаты тестов и покрытие. SonarQube
+использует готовые отчёты этого же запуска, включая Clippy, Python, ShellCheck,
+zizmor и дополнительные правила Semgrep. Локальные правила Semgrep отдельно
+проверяют код и два файла транспорта rmcp. Trivy проверяет зависимости,
+конфигурацию, секреты и образы. Проверки CodeQL, Dependency Review, Gitleaks,
+RustSec, cargo-deny и fuzz входят в общий граф PR.
+[Production Readiness Gate](docs/production-readiness.md) требует успеха всех заданий.
+После слияния `Release CD` сверяет дерево и результаты PR, подписывает проверенные
+digest и готовит продвижение по средам.
 `Client Binaries` собирает клиент для macOS, Linux и Windows.
 
 Версии Actions закреплены полными SHA коммитов, базовые Docker-образы закреплены по digest.
 Dependabot еженедельно предлагает обновления Cargo, Actions и Docker.
-`Supply Chain Security` еженедельно проверяет основную ветку по актуальным базам уязвимостей.
+Задание `Dependency security` еженедельно проверяет основную ветку по актуальным базам уязвимостей.
 
 Для `master` действует GitHub ruleset. Параметры, подлежащие проверке
 при изменении настроек:
@@ -765,7 +762,7 @@ Dependabot еженедельно предлагает обновления Carg
 2. Require branch to be up to date и следующие status checks: `Quality`,
    `Rust 1.100.1`, `Core library source lines`, `Dependency security`, `Hardened container`,
    `Analyze (rust)`, `Analyze (actions)`, `Dependency review`,
-   `Semgrep Rust`, `Sonar Quality Gate`.
+   `Production Readiness Gate` (включает SonarQube, Semgrep, Python и fuzz).
 3. Запретите force-push и удаление защищённой ветки.
 
 В `Settings → Code security` включите Dependency graph, Dependabot alerts,

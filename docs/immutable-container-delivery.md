@@ -4,7 +4,7 @@
 
 The repository implements the complete source-to-runtime identity chain. The
 selected registry is the public GitHub Container Registry package
-`ghcr.io/evil52/mcp-rust-runtime`. `Rust CI` and `CodeQL` run on the pull
+`ghcr.io/evil52/mcp-rust-runtime`. The `Rust CI` workflow includes CodeQL and the Production Readiness Gate on the pull
 request, while `Release CD` runs after the protected branch advances. Release
 CD first proves that the release tree is identical to the merged pull request
 tree and that every required PR check succeeded. Production never builds

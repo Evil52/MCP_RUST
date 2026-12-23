@@ -1,7 +1,7 @@
 {
   "max_new_file_lines": 1000,
   "legacy_file_lines": {
-    "src/auth.rs": 1725,
+    "src/auth.rs": 1676,
     "src/bin/wb-automation.rs": 1824,
     "src/config.rs": 3305,
     "src/control/automation_executor.rs": 3889,

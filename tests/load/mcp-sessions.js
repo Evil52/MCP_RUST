@@ -10,6 +10,13 @@ if (![10, 100, 1000].includes(clients)) {
     throw new Error('MCP_LOAD_CLIENTS must be 10, 100, or 1000.');
 }
 
+// Reference fixture: 64 slots, 2 CPU, 768 MiB. Stress allows shedding
+// only above the completion floor. Rejections never count towards the p95.
+const budget = {
+    10: { minFraction: 1, p95: 250 },
+    100: { minFraction: 0.45, p95: 1000 },
+    1000: { minFraction: 0.10, p95: 4000 },
+}[clients];
 const iterations = 3;
 export const options = {
     scenarios: {
@@ -24,9 +31,8 @@ export const options = {
     thresholds: {
         iterations: [`count==${clients * iterations}`],
         mcp_unexpected_error: ['rate==0'],
-        // Every low-load session must succeed. Stress admits explicit backpressure,
-        // but a run made entirely of rejections cannot pass.
-        mcp_sessions_completed: [clients === 10 ? `count==${clients * iterations}` : 'count>0'],
+        mcp_sessions_completed: [`count>=${Math.ceil(clients * iterations * budget.minFraction)}`],
+        mcp_successful_session_ms: [`p(95)<=${budget.p95}`],
         mcp_recovery_ok: ['count==1'],
     },
     maxRedirects: 0,

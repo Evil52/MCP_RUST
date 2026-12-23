@@ -27,8 +27,8 @@ files=(
   compose.sonar.yaml
   .github/dependabot.yml
   .github/workflows/ci.yml
-  .github/workflows/codeql.yml
-  .github/workflows/dependency-review.yml
+  .github/actions/docker/action.yml
+  .github/actions/security/action.yml
   .github/workflows/release.yml
   ops/macos/com.ofk.mcp-ozon-runtime.plist.in
   scripts/ensure-local-runtime.sh

@@ -100,6 +100,9 @@ required_checks=(
   "Analyze (actions)"
   "Analyze (rust)"
   "Dependency review"
+  "Marketplace serialization fuzz smoke"
+  "Python and static analysis"
+  "Production Readiness Gate"
 )
 for check_name in "${required_checks[@]}"; do
   if ! jq -e \

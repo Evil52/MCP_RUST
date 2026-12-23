@@ -278,6 +278,7 @@ pub struct ProtectedResourceMetadata {
 #[cfg(test)]
 mod tests {
     mod scheme;
+    mod session;
 
     use std::fmt::Write as _;
     use std::{
@@ -750,56 +751,6 @@ mod tests {
         assert_eq!(registry.load_count(), 3);
 
         task.abort();
-    }
-
-    #[tokio::test]
-    async fn production_router_installs_verified_actor_and_registry_before_mcp_dispatch() {
-        let registry = registry();
-        let (jwks_url, requests) = mock_http(vec![(200, jwks())]);
-        let authenticator = JwtAuthenticator::new(config(jwks_url), registry.clone()).unwrap();
-        let client = OzonClient::new(
-            "http://127.0.0.1:1".to_owned(),
-            Duration::from_secs(1),
-            BTreeMap::new(),
-        )
-        .unwrap();
-        let router = build_router(
-            OzonMcp::new_authenticated(client, registry.clone(), authenticator),
-            NonZeroUsize::new(1).unwrap(),
-        );
-        let valid_token = token(Some(KID), "ozonofk-mcp", "admin");
-
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header("host", "localhost")
-                    .header("accept", "application/json, text/event-stream")
-                    .header("content-type", "application/json")
-                    .header(AUTHORIZATION, format!("Bearer {valid_token}"))
-                    .body(Body::from(
-                        json!({
-                            "jsonrpc": "2.0",
-                            "id": 1,
-                            "method": "initialize",
-                            "params": {
-                                "protocolVersion": "2025-06-18",
-                                "capabilities": {},
-                                "clientInfo": {"name": "transport-auth-test", "version": "0"}
-                            }
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(response.headers().get("mcp-session-id").is_some());
-        assert_eq!(registry.load_count(), 2);
-        assert!(requests.recv_timeout(Duration::from_secs(1)).is_ok());
-        assert!(requests.try_recv().is_err());
     }
 
     #[tokio::test]

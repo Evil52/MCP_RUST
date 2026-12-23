@@ -4,7 +4,6 @@ set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ci_workflow="$project_root/.github/workflows/ci.yml"
-codeql_workflow="$project_root/.github/workflows/codeql.yml"
 release_workflow="$project_root/.github/workflows/release.yml"
 dockerfiles=(
   Dockerfile
@@ -141,8 +140,7 @@ if grep -Fq \
   exit 1
 fi
 
-if grep -Eq '^[[:space:]]+push:' "$ci_workflow" \
-  || grep -Eq '^[[:space:]]+push:' "$codeql_workflow"; then
+if grep -Eq '^[[:space:]]+push:' "$ci_workflow"; then
   echo "PR CI and CodeQL must not repeat on a push to the protected branch" >&2
   exit 1
 fi
@@ -163,5 +161,15 @@ for required_text in \
     exit 1
   fi
 done
+
+# Native needs keeps the gate idle until every PR job has finished. Fail
+# if a new job is left out, even when the remaining jobs are all green.
+jobs="$(sed -n '/^jobs:/,$p' "$ci_workflow" | sed -nE 's/^  ([a-z0-9_-]+):$/\1/p' | grep -vx readiness | sort)"
+dependencies="$(sed -n '/^  readiness:/,$p' "$ci_workflow" | sed -nE 's/^      - ([a-z0-9_-]+)$/\1/p' | sort)"
+if [[ -z "$jobs" || "$jobs" != "$dependencies" ]]; then
+  echo "Production Readiness Gate must cover all CI jobs" >&2
+  diff <(echo "$jobs") <(echo "$dependencies") >&2 || true
+  exit 1
+fi
 
 echo "shared Rust image builder contract passed"

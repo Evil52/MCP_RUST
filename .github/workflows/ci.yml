@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -19,7 +19,7 @@ env:
   # Keep line backtraces without filling the runner disk with full debug symbols.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
-  CARGO_TERM_COLOR: always
+  CARGO_TERM_COLOR: never
   RUST_BACKTRACE: "1"
 
 jobs:
@@ -67,48 +67,354 @@ jobs:
 
       - name: Check shell scripts
         run: |
-          command -v shellcheck >/dev/null
-          shellcheck --version
-          # Every tracked script, including nested entrypoints such as
-          # position-monitor/control-auth-egress/entrypoint.sh.
-          git ls-files -z -- '*.sh' | xargs -0 shellcheck -x
           ./scripts/test-runtime-health-contract.sh
           bash ./scripts/test-operations-portability.sh
           bash ./scripts/test-position-backup.sh
           bash ./scripts/test-local-runtime-recovery.sh
-          python3 -B -m unittest discover -s tests -p test_reporting_health_contract.py
-          python3 -B -m unittest discover -s tests -p test_operations_notifications.py
-          python3 -B -m unittest discover -s tests -p test_recovery_bundle.py
-          python3 -B -m unittest discover -s tests -p test_marketplace_routes.py
-          python3 -B -m unittest discover -s tests -p test_wb_live_readback_pacing.py
           ./scripts/test-release-image-lock.sh
           ./scripts/test-release-evidence.sh
           ./scripts/test-merged-pr-release.sh
           ./scripts/test-shared-rust-image-builder.sh
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
       - name: Bound first-party Rust file growth
         run: |
           python3 -B scripts/check-rust-structure.py
-          python3 -B -m unittest discover -s tests -p test_rust_structure.py
-          python3 -B -m unittest discover -s tests -p test_local_artifact.py
-          python3 -B -m unittest discover -s tests -p test_verification_targets.py
-          python3 -B -m unittest discover -s tests -p test_customer_update.py
-          python3 -B -m unittest discover -s tests -p test_sonar_test_report.py
-          python3 -B -m unittest discover -s tests -p test_sonar_external_issues.py
-          python3 -B -m unittest discover -s tests -p test_sonar_lcov_normalize.py
 
       - name: Check OzonOFK Suite source allowlist and synchronization
         run: bash scripts/build-ozonofk-suite.sh --check
 
-      - name: Run Clippy with pedantic warnings denied
-        # Cargo.toml sets clippy::all and clippy::pedantic to deny while
-        # retaining the explicit legacy-debt allowlist.
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Check formatting and Clippy with warnings denied
+        run: ./scripts/sonar-reports.sh --quality-ci
 
       - name: Build documentation with warnings denied
         env:
           RUSTDOCFLAGS: -D warnings
+          CARGO_TARGET_DIR: target/verification/cargo
         run: cargo doc --locked --workspace --no-deps --all-features
+      - name: Save quality reports from this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonar-quality
+          retention-days: 2
+          if-no-files-found: error
+          path: |
+            target/sonar/clippy.json
+
+  rust-version:
+    name: Rust 1.100.1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Install project Rust version
+        run: rustup toolchain install 1.100.1 --profile minimal
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Verify the project toolchain and PostgreSQL runtime contract
+        run: |
+          cargo +1.100.1 check --locked --workspace --all-targets --all-features
+          ./scripts/with-position-test-db.sh cargo run --quiet --locked --bin position-collector -- healthcheck
+
+  coverage:
+    name: Core library source lines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Install project Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component llvm-tools-preview
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Install verified cargo-llvm-cov
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov@0.8.7
+
+      - name: Test every target with PostgreSQL and enforce core coverage
+        run: ./scripts/sonar-reports.sh --rust-ci
+      - name: Save rust reports from this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonar-rust
+          retention-days: 2
+          if-no-files-found: error
+          path: |
+            target/sonar/lcov.info
+            target/sonar/test-executions.xml
+
+  analysis:
+    name: Python and static analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install operational test dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends --yes age shellcheck
+      - name: Install Semgrep for the SonarQube SARIF report
+        run: |
+          python3 -m venv target/verification/semgrep-venv
+          target/verification/semgrep-venv/bin/python -m pip install --disable-pip-version-check 'semgrep==1.182.1'
+      - name: Run Python tests, ShellCheck, zizmor and complementary Semgrep packs
+        run: ./scripts/sonar-reports.sh --analysis-ci
+      - name: Save analysis reports from this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonar-analysis
+          retention-days: 2
+          if-no-files-found: error
+          path: |
+            target/sonar/python-coverage.xml
+            target/sonar/shellcheck-issues.json
+            target/sonar/zizmor.sarif
+            target/sonar/semgrep.sarif
+
+  quality-gate:
+    name: Sonar Quality Gate
+    if: github.repository == 'Evil52/MCP_RUST'
+    runs-on: ubuntu-24.04
+    needs: [quality, coverage, analysis]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Collect reports only from this workflow run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sonar-*
+          path: target/sonar
+          merge-multiple: true
+      - name: Set Elasticsearch mmap limit
+        run: sudo sysctl -w vm.max_map_count=524288
+      - name: Run local analysis and wait for the Quality Gate
+        run: ./scripts/sonar-scan.sh
+      - name: Remove the disposable analysis stack
+        if: always() && hashFiles('.sonar-stack.env') != ''
+        run: docker compose --env-file .sonar-stack.env -f compose.sonar.yaml down --volumes
+
+  container:
+    name: Hardened container
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/docker
+
+  dependency-security:
+    name: Dependency security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/security
+
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      # Upload of the analysis results only.
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, actions]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+          config: |
+            paths-ignore:
+              - vendor/**
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: /language:${{ matrix.language }}
+
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Reject newly introduced vulnerable dependencies
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+          fail-on-scopes: runtime, development
+          license-check: true
+          allow-licenses: >-
+            Apache-2.0,
+            Apache-2.0 WITH LLVM-exception,
+            BSD-3-Clause,
+            CDLA-Permissive-2.0,
+            ISC,
+            MIT,
+            Unicode-3.0,
+            Zlib
+
+  scan:
+    name: Semgrep Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container: semgrep/semgrep:1.182.1@sha256:451b3d875c00dac7ed5db5293e584a07de11449a409c10b3c2d2652f429630b6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run first-party Rust and workflow rules
+        run: >-
+          semgrep scan --config .semgrep.yml --strict --error --metrics=off
+          --disable-nosem --exclude vendor --exclude target .
+      - name: Check the locally patched MCP transport
+        run: >-
+          semgrep scan --config .semgrep.yml --strict --error --metrics=off
+          --disable-nosem
+          vendor/rmcp/src/transport/streamable_http_server/session/local.rs
+          vendor/rmcp/src/transport/streamable_http_server/tower.rs
+
+  serialization:
+    name: Marketplace serialization fuzz smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust nightly
+        run: rustup toolchain install nightly-2026-12-01 --profile minimal --no-self-update
+      - name: Cache Cargo downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fuzz/Cargo.lock') }}
+      - name: Install pinned cargo-afl
+        run: cargo +nightly-2026-12-01 install --locked --version 0.19.2 cargo-afl
+      - name: Build the instrumented serialization test
+        working-directory: fuzz
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+          AFLRS_NO_UPDATE_CHECK: "1"
+        run: |
+          cargo +nightly-2026-12-01 afl build --locked --target x86_64-unknown-linux-gnu --bin marketplace_json
+          git diff --exit-code -- Cargo.lock
+      - name: Check round trips for marketplace wire values
+        working-directory: fuzz
+        env:
+          AFLRS_NO_UPDATE_CHECK: "1"
+          AFL_NO_UI: "1"
+          AFL_EXIT_ON_SEED_ISSUES: "1"
+          ASAN_OPTIONS: abort_on_error=1:symbolize=0
+        run: |
+          work="$(mktemp -d)"
+          mkdir "$work/seeds"
+          printf '"ozon"' > "$work/seeds/ozon"
+          printf '"wildberries"' > "$work/seeds/wb"
+          printf '"shop-123"' > "$work/seeds/store"
+          printf 'null' > "$work/seeds/null"
+
+          # A piped crash handler delays waitpid on some hosted Ubuntu runners.
+          pattern="$(sysctl -n kernel.core_pattern)"
+          if [[ "$pattern" == '|'* ]]; then
+            sudo sysctl -w kernel.core_pattern=core
+            trap 'sudo sysctl -w "kernel.core_pattern=$pattern"' EXIT
+          fi
+          cargo +nightly-2026-12-01 afl fuzz -i "$work/seeds" -o "$work/results" \
+            -V 30 -G 4096 -m none -- target/x86_64-unknown-linux-gnu/debug/marketplace_json
+          # AFL++ can exit successfully after recording a crash. Require a real run.
+          stats="$work/results/default/fuzzer_stats"
+          grep -E '^(execs_done|saved_crashes|saved_hangs) ' "$stats"
+          grep -Eq '^execs_done +: [1-9][0-9]*$' "$stats"
+          grep -Eq '^saved_crashes +: 0$' "$stats"
+          grep -Eq '^saved_hangs +: 0$' "$stats"
+
+  readiness:
+    name: Production Readiness Gate
+    if: always() && github.event_name == 'pull_request'
+    needs:
+      - quality
+      - rust-version
+      - coverage
+      - analysis
+      - quality-gate
+      - container
+      - dependency-security
+      - analyze
+      - dependency-review
+      - scan
+      - serialization
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every parallel check including the Docker performance budgets
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          {
+            echo '### Production Readiness Gate'
+            echo '| Job | Result |'
+            echo '| --- | --- |'
+            jq -r 'to_entries[] | "| \(.key) | \(.value.result) |"' <<<"$RESULTS"
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null
