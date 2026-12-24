@@ -48,7 +48,8 @@ The following properties are treated as release gates:
    `GET /adv/v1/promotion/count`, `GET /api/advert/v2/adverts`, `GET /adv/v3/fullstats`,
    `POST /api/advert/v1/bids/min`, `GET /api/advert/v0/bids/recommendations`, and
    `POST /adv/v0/normquery/get-bids`; the other 14 existing listing/reporting records remain
-   enumerated and regression-tested in `src/wb.rs`. The read-only `POST` methods are allowed by
+   enumerated in `crates/mcp-wb-client/src/wb/policy.rs` and regression-tested in
+   `crates/mcp-wb-client/src/wb/tests/allowlist.rs`. The read-only `POST` methods are allowed by
    exact host/method/path records, never by a generic verb or path prefix. Every WB record also
    fixes its host and quota class.
    A safe HTTP verb is never sufficient by itself.

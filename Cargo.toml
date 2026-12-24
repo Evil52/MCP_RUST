@@ -8,8 +8,24 @@ default-run = "mcp-ozon"
 autobins = false
 
 [workspace]
-members = [".", "crates/mcp-storage", "crates/mcp-marketplace-types", "crates/mcp-transport", "crates/mcp-ozon-client", "crates/mcp-ads-optimizer"]
-default-members = [".", "crates/mcp-storage", "crates/mcp-marketplace-types", "crates/mcp-transport", "crates/mcp-ozon-client", "crates/mcp-ads-optimizer"]
+members = [
+    ".",
+    "crates/mcp-storage",
+    "crates/mcp-marketplace-types",
+    "crates/mcp-transport",
+    "crates/mcp-ozon-client",
+    "crates/mcp-wb-client",
+    "crates/mcp-ads-optimizer",
+]
+default-members = [
+    ".",
+    "crates/mcp-storage",
+    "crates/mcp-marketplace-types",
+    "crates/mcp-transport",
+    "crates/mcp-ozon-client",
+    "crates/mcp-wb-client",
+    "crates/mcp-ads-optimizer",
+]
 exclude = ["vendor/rmcp", "vendor/rust_xlsxwriter"]
 resolver = "3"
 
@@ -125,6 +141,7 @@ todo = "deny"
 unimplemented = "deny"
 
 [dependencies]
+mcp-wb-client = { version = "=0.2.1", path = "crates/mcp-wb-client" }
 mcp-ozon-client = { version = "=0.2.1", path = "crates/mcp-ozon-client" }
 mcp-transport = { version = "=0.1.0", path = "crates/mcp-transport" }
 mcp-ads-optimizer = { version = "=0.1.0", path = "crates/mcp-ads-optimizer" }
@@ -164,6 +181,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+mcp-wb-client = { version = "=0.2.1", path = "crates/mcp-wb-client", features = ["test-support"] }
 mcp-ozon-client = { version = "=0.2.1", path = "crates/mcp-ozon-client", features = ["test-support"] }
 mcp-transport = { version = "=0.1.0", path = "crates/mcp-transport", features = ["test-support"] }
 allocation-counter = "0.8.1"

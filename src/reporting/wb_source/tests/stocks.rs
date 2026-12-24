@@ -222,3 +222,19 @@ async fn optional_transport_capabilities_fail_closed_by_default() {
         Err(WbReportSourceError::SalesPageOverlap)
     ));
 }
+
+#[cfg(feature = "allocation-profiling")]
+#[test]
+fn ownership_profile_stock_page() {
+    use crate::wb::{
+        seller_stock_report::SELLER_STOCK_REPORT_PAGE_LIMIT, test_support::validate_stock_page,
+    };
+    let rows = (1..=SELLER_STOCK_REPORT_PAGE_LIMIT)
+        .map(|id| json!({"nmId":id, "chrtId":id, "warehouseId":42, "quantity":100}))
+        .collect::<Vec<_>>();
+    let stats = crate::test_support::profile("WB 1000 items", || {
+        validate_stock_page(std::hint::black_box(&rows)).unwrap();
+    });
+    // The uniqueness index allocates nodes. Cloning even one JSON field per row exceeds this budget.
+    assert!(stats.count_total < 500, "{stats:?}");
+}

@@ -4,7 +4,40 @@ use chrono::NaiveDate;
 use serde_json::{Value, json};
 
 use super::{FINANCE_DETAILS_PATH, MAX_WB_SIGNED_ID, Method, WbClient, WbError};
-use crate::reporting::wb_finance_source::WB_FINANCE_FIELDS;
+
+/// The only requested fields. No customer identifiers, contact details,
+/// supplier tax identifiers, office addresses, report links or raw documents.
+pub const WB_FINANCE_FIELDS: &[&str] = &[
+    "reportId",
+    "rrdId",
+    "rrDate",
+    "nmId",
+    "currency",
+    "docTypeName",
+    "sellerOperName",
+    "quantity",
+    "retailPrice",
+    "retailAmount",
+    "retailPriceWithDisc",
+    "ppvzSalesCommission",
+    "forPay",
+    "ppvzReward",
+    "acquiringFee",
+    "vw",
+    "vwNds",
+    "deliveryService",
+    "penalty",
+    "additionalPayment",
+    "rebillLogisticCost",
+    "paidStorage",
+    "deduction",
+    "paidAcceptance",
+    "installmentCofinancingAmount",
+    "cashbackAmount",
+    "cashbackDiscount",
+    "cashbackCommissionChange",
+    "paymentSchedule",
+];
 
 const FIRST_SUPPORTED: NaiveDate = NaiveDate::from_ymd_opt(2024, 1, 29).expect("static date");
 const FIRST_REPORT_LIST: NaiveDate = NaiveDate::from_ymd_opt(2025, 1, 1).expect("static date");

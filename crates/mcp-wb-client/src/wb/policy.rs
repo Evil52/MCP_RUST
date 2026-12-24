@@ -86,7 +86,7 @@ pub(super) struct EndpointPolicy {
 
 /// Every Wildberries request this process is allowed to make.
 ///
-/// Mirrors [`crate::ozon::READ_ONLY_ENDPOINT_ALLOWLIST`]: it is enforced inside
+/// Mirrors the Ozon Seller read-only policy: it is enforced inside
 /// [`WbClient::request`], the only place a WB request can leave the process, so
 /// adding a mutating call requires deliberately editing this list.
 pub(super) const READ_ONLY_ENDPOINT_ALLOWLIST: &[EndpointPolicy] = &[
@@ -471,7 +471,7 @@ impl ClientPolicy {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) const fn immediate_single_attempt(logical_timeout: Duration) -> Self {
         Self {
             ping_interval: Duration::ZERO,

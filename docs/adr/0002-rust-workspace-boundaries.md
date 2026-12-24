@@ -1,6 +1,6 @@
 # ADR 0002: Incremental Rust workspace boundaries
 
-- Status: accepted, with storage, marketplace value types and the optimizer core extracted
+- Status: accepted, with storage, marketplace types, optimizer, transport and API clients extracted
 - Date: 2026-09-09
 - Scope: source organization, build/test coverage; no deployment change
 
@@ -31,8 +31,7 @@ the same types, preserving callers and wire contracts.
 Credential loading/validation, registry authorization and secret lifetime are
 unchanged. These containers redact `Debug` but do not claim zeroization or
 cryptographic storage. Tests check serialization, schema shape and redaction.
-All crates inherit the workspace quality policy. Extraction of full
-marketplace clients, auth and reporting/control is still separate work.
+All crates inherit the workspace quality policy.
 
 ### Third boundary — deterministic recommendations
 
@@ -64,32 +63,27 @@ report collectors and guarded writes. Its `ozon` and `ozon_performance` modules
 re-export the client APIs. Control can share the Performance pacing gate
 without giving the read client an API for mutations.
 
-Within the application crate, split production responsibilities first:
+### Wildberries API client
 
-- `server`: input/output contracts, normalization, validation and eight tool
-  router groups, composed into the existing MCP surface.
-- `wb`: endpoint policy, argument validation and response/retry handling.
-- `reporting::mcp_read`: output model, sales aggregation, fact reads and decoding.
-- `control::automation_executor`: feedback/pacing calculations and state files.
+`mcp-wb-client` owns the Wildberries read client, endpoint and host policies,
+request validation, pacing, quota handling and response decoding. Like the
+Ozon client, it depends on `mcp-marketplace-types` and `mcp-transport`.
+The client defines `WB_FINANCE_FIELDS` so it can validate requests without
+a dependency on reporting. The application preserves `mcp_ozon::wb` and
+the existing financial field import path.
 
-Keep existing public type paths, tool names, schemas, access checks and
-Analytics/Control separation. Existing tests stay with their owning module;
-moving tests solely to inflate coverage or shrink a headline is not a goal.
+Client tests exercise vendor contracts in each crate. Tests that coordinate
+a client with an application report stay with the collector. The application
+enables synthetic clients through the `test-support` dev-dependency feature.
 
-## Why not six crates immediately?
+## Remaining application boundaries
 
-The desired domains (`mcp-transport`, `auth`, `marketplace-clients`, `reporting`,
-`control-domain`, `storage`) are useful targets, not yet independent dependency
-leaves. Configuration and credentials refer to marketplace types; MCP and
-reporting connect several domain interfaces. Moving directories wholesale
-would force dependency cycles or export implementation details prematurely.
-
-Next extract credential/account value types and pure domain contracts, then
-clients and auth, then reporting/control, and finally transport/composition.
-Each extraction needs a one-way dependency graph and its own contract tests.
-Binary composition roots remain in the application package for now; this ADR
-does not claim the whole monolith has been decomposed or compilation improved
-without a measurement.
+Authentication, reporting, Control and the MCP server still share application
+interfaces. Extract further crates as their inputs and outputs become explicit.
+Keep dependencies one-way and verify each boundary with its own contract tests.
+Preserve existing type paths, tool names, schemas, access checks and the
+separation between Analytics and Control. The application package still owns
+the binaries and composes the services.
 
 ## Structural regression gate
 

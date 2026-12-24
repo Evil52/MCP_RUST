@@ -1,7 +1,7 @@
 //! Explicit contracts checked before credentials, pacing or network access.
 use super::{WbError, validate_positive_unique_ids};
 use chrono::{DateTime, Months, NaiveDate, Utc};
-use rmcp::schemars::JsonSchema;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
