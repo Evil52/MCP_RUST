@@ -1133,6 +1133,7 @@ dependencies = [
  "mcp-ads-optimizer",
  "mcp-marketplace-types",
  "mcp-storage",
+ "mcp-transport",
  "mimalloc",
  "reqwest",
  "rmcp",
@@ -1155,6 +1156,24 @@ dependencies = [
 name = "mcp-storage"
 version = "0.1.0"
 dependencies = [
+ "tokio",
+ "tokio-postgres",
+ "tracing",
+]
+
+[[package]]
+name = "mcp-transport"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "http-body",
+ "mcp-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
  "tokio",
  "tokio-postgres",
  "tracing",

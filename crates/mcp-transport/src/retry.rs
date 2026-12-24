@@ -23,6 +23,7 @@ pub struct RetryPolicy {
 }
 
 impl RetryPolicy {
+    #[must_use]
     pub const fn new(max_attempts: usize, base_delay: Duration, max_delay: Duration) -> Self {
         Self {
             max_attempts,
@@ -34,11 +35,13 @@ impl RetryPolicy {
     /// The longest vendor-supplied `Retry-After` this policy will honor.
     /// A longer cooldown is refused rather than slept through, so a caller
     /// fails inside its own deadline instead of stalling on it.
+    #[must_use]
     pub const fn max_delay(self) -> Duration {
         self.max_delay
     }
 
     /// Whether another attempt is allowed once `attempt` attempts have failed.
+    #[must_use]
     pub const fn allows_attempt(self, attempt: usize) -> bool {
         attempt < self.max_attempts
     }
@@ -46,6 +49,7 @@ impl RetryPolicy {
     /// A vendor-supplied delay is honored as given; otherwise the wait doubles
     /// from the base delay and is capped at the policy maximum. The shift is
     /// clamped so a long-lived caller cannot overflow it.
+    #[must_use]
     pub fn delay(self, attempt: usize, server_delay: Option<Duration>) -> Duration {
         server_delay.unwrap_or_else(|| {
             self.base_delay

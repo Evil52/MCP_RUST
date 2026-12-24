@@ -46,6 +46,15 @@ to check the engine independently.
 preparation, published data, WB reports, the journal and CLI remain in
 the application. Dependencies point from the application to the engine.
 
+### Shared transport
+
+`mcp-transport` owns bounded HTTP response reads, the retry policy and shared
+quota coordination. All callers share one process-wide quota instance. The
+database-backed coordinator uses `mcp-storage`. Credential selection, allowed
+hosts and paths, request pacing and vendor-specific retry budgets stay with
+the clients. The application preserves `mcp_ozon::marketplace_quota` for callers.
+Loopback HTTP fixtures are enabled by dev-dependencies only.
+
 Within the application crate, split production responsibilities first:
 
 - `server`: input/output contracts, normalization, validation and eight tool

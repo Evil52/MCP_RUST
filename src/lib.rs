@@ -11,21 +11,20 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub mod auth;
-mod bounded_body;
+use mcp_transport::{bounded_body, retry};
 pub mod business_calendar;
 pub mod config;
 #[cfg(unix)]
 pub mod control;
 pub mod http;
 mod identifiers;
-pub mod marketplace_quota;
+pub use mcp_transport::marketplace_quota;
 pub mod ozon;
 pub mod ozon_performance;
 pub mod ozon_posting_sales;
 pub mod position_collector;
 pub mod postgres;
 pub mod reporting;
-mod retry;
 pub mod runtime;
 pub mod server;
 pub mod tool_groups;

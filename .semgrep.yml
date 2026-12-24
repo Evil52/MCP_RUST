@@ -42,6 +42,7 @@ rules:
       - pattern: $RESPONSE.json::<$T>().await
     paths:
       include:
+        - /crates/mcp-transport/src/**
         - /src/ozon*.rs
         - /src/ozon*/**
         - /src/wb.rs

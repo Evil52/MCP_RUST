@@ -8,8 +8,8 @@ default-run = "mcp-ozon"
 autobins = false
 
 [workspace]
-members = [".", "crates/mcp-storage", "crates/mcp-marketplace-types", "crates/mcp-ads-optimizer"]
-default-members = [".", "crates/mcp-storage", "crates/mcp-marketplace-types", "crates/mcp-ads-optimizer"]
+members = [".", "crates/mcp-storage", "crates/mcp-marketplace-types", "crates/mcp-transport", "crates/mcp-ads-optimizer"]
+default-members = [".", "crates/mcp-storage", "crates/mcp-marketplace-types", "crates/mcp-transport", "crates/mcp-ads-optimizer"]
 exclude = ["vendor/rmcp", "vendor/rust_xlsxwriter"]
 resolver = "3"
 
@@ -125,6 +125,7 @@ todo = "deny"
 unimplemented = "deny"
 
 [dependencies]
+mcp-transport = { version = "=0.1.0", path = "crates/mcp-transport" }
 mcp-ads-optimizer = { version = "=0.1.0", path = "crates/mcp-ads-optimizer" }
 mcp-marketplace-types = { version = "=0.1.0", path = "crates/mcp-marketplace-types" }
 mcp-storage = { version = "=0.1.0", path = "crates/mcp-storage" }
@@ -162,6 +163,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+mcp-transport = { version = "=0.1.0", path = "crates/mcp-transport", features = ["test-support"] }
 allocation-counter = "0.8.1"
 flate2 = "1"
 # Paused/advanced clocks exist only for tests; production builds keep tokio's
