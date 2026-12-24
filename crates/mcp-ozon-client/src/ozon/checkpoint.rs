@@ -5,7 +5,10 @@ use super::{AnalyticsPacingMode, AttemptInput, OzonClient, OzonError, RetryOwner
 impl OzonClient {
     /// One guarded read attempt for a durable external retry owner. Vendor
     /// delays must reach PostgreSQL before the short page lease can expire.
-    pub(crate) async fn post_checkpoint_page(
+    ///
+    /// # Panics
+    /// Panics if a configured store lacks the limiter created alongside its credentials.
+    pub async fn post_checkpoint_page(
         &self,
         store: &StoreId,
         path: &'static str,
@@ -56,14 +59,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{
-        config::StoreCredentials,
-        ozon::ANALYTICS_DATA_PATH,
-        reporting::{
-            ozon_adapter::OzonReportRequest,
-            ozon_source::{OzonClientReportTransport, OzonReportSourceError, OzonReportTransport},
-        },
-    };
+    use crate::ozon::ANALYTICS_DATA_PATH;
+    use mcp_marketplace_types::StoreCredentials;
 
     struct CheckpointPeer {
         shutdown: tokio::sync::oneshot::Sender<()>,
@@ -135,22 +132,17 @@ mod tests {
         let before = limiter.ready_in_for(ANALYTICS_DATA_PATH).await;
         assert!(before > Duration::from_secs(100));
         let scheduled = *limiter.analytics_next_allowed.lock().await;
-        let transport = OzonClientReportTransport::new(client.clone(), store).with_durable_retry();
         let error = tokio::time::timeout(
             Duration::from_millis(250),
-            transport.post(OzonReportRequest {
-                path: ANALYTICS_DATA_PATH,
-                payload: json!({}),
-            }),
+            client.post_checkpoint_page(&store, ANALYTICS_DATA_PATH, &json!({})),
         )
         .await
         .expect("durable retry owner must receive the cooldown immediately")
         .unwrap_err();
-        assert!(matches!(
-            error,
-            OzonReportSourceError::RetryAfter { seconds: 120 }
-        ));
-        assert_eq!(error.failure().retry_after, Some(120));
+        // The limiter uses std::time::Instant even while the Tokio clock is paused.
+        let after = limiter.ready_in_for(ANALYTICS_DATA_PATH).await;
+        assert!(matches!(error, OzonError::LocalRateLimited { retry_after }
+            if (after..=before).contains(&retry_after)));
         assert_eq!(started.elapsed(), Duration::ZERO);
         assert_eq!(*limiter.analytics_next_allowed.lock().await, scheduled);
         assert_eq!(
@@ -159,7 +151,6 @@ mod tests {
             "the deferred checkpoint must not send HTTP"
         );
         tokio::time::resume();
-        drop(transport);
         drop(client);
         server.finish().await;
     }

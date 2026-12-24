@@ -1,4 +1,5 @@
 use super::*;
+use mcp_transport::marketplace_quota::QuotaError;
 
 #[tokio::test(start_paused = true)]
 async fn analytics_followers_keep_their_own_deadlines() {

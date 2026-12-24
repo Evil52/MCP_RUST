@@ -4,7 +4,7 @@ use reqwest::{Response, StatusCode};
 use tokio::sync::Mutex;
 
 use super::{AccountState, PerformanceClient, PerformanceError, TOKEN_FAILURE_COOLDOWN};
-use crate::marketplace_quota::{QuotaKey, SharedQuota};
+use mcp_transport::marketplace_quota::{QuotaKey, SharedQuota};
 
 // Match the shared-quota ceiling so malformed headers cannot disable a
 // credential indefinitely. The original response error retains the full delay.

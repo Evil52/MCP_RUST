@@ -45,7 +45,7 @@ files=(
   src/config.rs
   src/lib.rs
   src/main.rs
-  src/ozon.rs
+  crates/mcp-ozon-client/src/ozon.rs
   src/server.rs
   src/test_support.rs
   tests/sonar.rs

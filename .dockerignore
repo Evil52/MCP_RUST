@@ -9,6 +9,10 @@
 !src/**
 
 !crates/
+!crates/mcp-ozon-client/
+!crates/mcp-ozon-client/Cargo.toml
+!crates/mcp-ozon-client/src/
+!crates/mcp-ozon-client/src/**
 !crates/mcp-transport/
 !crates/mcp-transport/Cargo.toml
 !crates/mcp-transport/src/
