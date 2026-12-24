@@ -60,6 +60,7 @@ jobs:
         shell: bash
         env:
           RUST_TARGET: ${{ matrix.target }}
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           cargo +1.100.1 build --locked --release --bin mcp-ozon --target "$RUST_TARGET"
 

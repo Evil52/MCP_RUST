@@ -84,6 +84,7 @@
 SDK из [global.json](global.json) и PowerShell 7.4 или новее. Запустите из корня проекта
 
 ```powershell
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
 cargo build --locked --release --bin mcp-ozon --target x86_64-pc-windows-msvc
 ./windows/build.ps1
 ```
