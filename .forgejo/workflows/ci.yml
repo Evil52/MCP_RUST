@@ -116,7 +116,9 @@ jobs:
       - name: Run Clippy with pedantic warnings denied
         # Cargo.toml sets clippy::all and clippy::pedantic to deny while
         # retaining the explicit legacy-debt allowlist.
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+        run: |
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --locked --workspace --lib --bins --all-features -- -D clippy::clone_on_ref_ptr
 
       - name: Build documentation with warnings denied
         env:

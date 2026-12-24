@@ -21,7 +21,7 @@ async fn analytics_followers_keep_their_own_deadlines() {
         let started = TokioInstant::now();
         let result = tokio::time::timeout(
             budget + Duration::from_secs(1),
-            client.post_with_analytics_pacing(&store, ANALYTICS_DATA_PATH, payload.clone(), mode),
+            client.post_with_analytics_pacing(&store, ANALYTICS_DATA_PATH, &payload, mode),
         )
         .await
         .expect("waiting for the leader must be bounded");

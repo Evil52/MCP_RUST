@@ -80,7 +80,7 @@ pub async fn execute(
     } else {
         None
     };
-    let checkpoints: Checkpoints = Some(journal.clone());
+    let checkpoints: Checkpoints = Some(Arc::<LocalJournal>::clone(journal));
     let transport = AuthorizedOfficialTransport {
         arguments,
         identity,
@@ -175,7 +175,7 @@ async fn finish_report(
     writer: Option<&PostgresWbReportRepository>,
     selected: &WbSelectedReport,
 ) -> Result<Value> {
-    let checkpoints: Checkpoints = Some(journal.clone());
+    let checkpoints: Checkpoints = Some(Arc::<LocalJournal>::clone(journal));
     let report_id = selected.summary().scope.report_id;
     let details = match WbCompleteReportDetails::collect(transport, selected, &checkpoints).await {
         Ok(details) => details,

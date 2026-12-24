@@ -9,7 +9,7 @@ impl OzonClient {
         &self,
         store: &StoreId,
         path: &'static str,
-        payload: Value,
+        payload: &Value,
     ) -> Result<Value, OzonError> {
         if !self.is_endpoint_allowed(path) {
             return Err(OzonError::EndpointNotAllowed(path.to_owned()));
@@ -29,7 +29,7 @@ impl OzonClient {
                 credentials,
                 store,
                 path,
-                payload: Some(&payload),
+                payload: Some(payload),
                 attempt: 1,
                 pacing_mode: AnalyticsPacingMode::FailFast,
                 retry_owner: RetryOwner::Checkpoint,
@@ -171,7 +171,7 @@ mod tests {
             .post_checkpoint_page(
                 &StoreId::from("checkpoint"),
                 "/v1/rating/summary",
-                json!({}),
+                &json!({}),
             )
             .await
             .unwrap_err();

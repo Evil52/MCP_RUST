@@ -29,7 +29,14 @@ pub fn analyze_wb_export(bytes: &[u8]) -> Result<WbReviewReport, OptimizerError>
 /// Validates and canonicalizes captured evidence before producing review tasks.
 /// Missing dates remain unknown even when the day-level publication is complete.
 pub fn analyze(mut input: WbReviewInput) -> Result<WbReviewReport, OptimizerError> {
-    validate(&input)?;
+    analyze_in_place(&mut input)
+}
+
+/// Canonicalize the evidence once so baseline calculations can reuse the same rows.
+pub(super) fn analyze_in_place(
+    input: &mut WbReviewInput,
+) -> Result<WbReviewReport, OptimizerError> {
+    validate(input)?;
     input.coverage.sort_by_key(|row| row.date);
     input
         .advertising
@@ -42,7 +49,7 @@ pub fn analyze(mut input: WbReviewInput) -> Result<WbReviewReport, OptimizerErro
     for campaign in &mut input.composition.campaigns {
         campaign.sku_ids.sort_unstable();
     }
-    let bytes = serde_json::to_vec(&input).map_err(|_| OptimizerError::InvalidInput)?;
+    let bytes = serde_json::to_vec(input).map_err(|_| OptimizerError::InvalidInput)?;
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(OptimizerError::LimitExceeded);
     }
@@ -54,7 +61,7 @@ pub fn analyze(mut input: WbReviewInput) -> Result<WbReviewReport, OptimizerErro
                 write!(text, "{byte:02x}").expect("writing to String cannot fail");
                 text
             });
-    let dates = date_range(&input)?;
+    let dates = date_range(input)?;
     let advertising_coverage_complete =
         input.coverage.len() == dates.len() && input.coverage.iter().all(|row| row.complete);
     let composition_complete_and_fresh = input.composition.active_and_paused_complete
@@ -135,7 +142,7 @@ pub fn analyze(mut input: WbReviewInput) -> Result<WbReviewReport, OptimizerErro
         mode: "observation",
         marketplace: "wildberries",
         currency: "RUB",
-        account_id: input.account_id,
+        account_id: input.account_id.clone(),
         as_of: input.as_of,
         date_from: input.date_from,
         date_to: input.date_to,

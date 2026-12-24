@@ -7,7 +7,7 @@ use super::{
     OptimizerPolicy, ProductEvidence, ShadowInput,
 };
 
-pub(super) fn validate(input: &ShadowInput) -> Result<(), OptimizerError> {
+pub fn validate(input: &ShadowInput) -> Result<(), OptimizerError> {
     if let OptimizationObjective::TargetAdvertisingDrr { max_drr_bps } = input.objective
         && !(1..=100_000).contains(&max_drr_bps)
     {

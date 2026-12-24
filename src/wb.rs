@@ -556,11 +556,11 @@ impl WbClient {
         &self,
         account: &str,
         warehouse_id: u64,
-        chrt_ids: Vec<u64>,
+        chrt_ids: impl AsRef<[u64]>,
     ) -> Result<Value, WbError> {
         validate_unsigned_id(warehouse_id, "warehouse_id", Some(MAX_WB_SIGNED_ID))?;
         validate_positive_unique_ids(
-            &chrt_ids,
+            chrt_ids.as_ref(),
             MAX_SELLER_STOCK_CHRT_IDS,
             "chrt_ids",
             Some(MAX_WB_SIGNED_ID),
@@ -570,7 +570,7 @@ impl WbClient {
             Method::POST,
             &format!("/api/v3/stocks/{warehouse_id}"),
             None,
-            Some(serde_json::json!({"chrtIds": chrt_ids})),
+            Some(serde_json::json!({"chrtIds": chrt_ids.as_ref()})),
         )
         .await
     }

@@ -93,7 +93,8 @@ impl OzonMcp {
         Parameters(input): Parameters<HistorySyncInput>,
     ) -> Result<Json<Value>, String> {
         let account = self.history_account(&identity, input.account.as_deref())?;
-        let (_, actor) = self.access_context(&identity)?;
+        let registry = self.access_registry(&identity)?;
+        let actor = self.request_actor(&identity, &registry)?;
         let from = input
             .date_from
             .as_deref()

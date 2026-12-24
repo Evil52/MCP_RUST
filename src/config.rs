@@ -751,7 +751,7 @@ impl LoadInstrumentation {
 
 #[derive(Debug, Clone)]
 pub struct RegistrySource {
-    path: Arc<PathBuf>,
+    path: Arc<Path>,
     credential_bindings: Arc<BTreeSet<OzonCredentialBinding>>,
     wb_credential_bindings: Arc<BTreeSet<WbCredentialBinding>>,
     cache: Arc<RwLock<Option<CachedRegistry>>>,
@@ -762,7 +762,7 @@ pub struct RegistrySource {
 
 impl RegistrySource {
     pub fn new(path: impl Into<PathBuf>) -> Result<Self> {
-        let path = Arc::new(path.into());
+        let path: Arc<Path> = path.into().into();
         let raw = read_registry_bytes(&path)?;
         let registry = AccessRegistry::from_slice(&raw, &path)?;
         let source = Self {

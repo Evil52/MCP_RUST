@@ -335,7 +335,7 @@ impl OzonAdsWriteClient {
         validate_create_request(request).map_err(OzonGuardedWriteError::Write)?;
         let body = serde_json::to_vec(request).map_err(|_| OzonWriteError::InvalidRequest)?;
         let response = self
-            .post_guarded(CREATE_CPC_CAMPAIGN_PATH, &body, permit)
+            .post_guarded(CREATE_CPC_CAMPAIGN_PATH, body.into(), permit)
             .await?;
         let parsed: CampaignIdResponse =
             serde_json::from_slice(&response).map_err(|_| OzonWriteError::InvalidCreateResponse)?;
@@ -364,7 +364,7 @@ impl OzonAdsWriteClient {
         validate_products_request(strategy, request).map_err(OzonGuardedWriteError::Write)?;
         let path = format!("/api/client/campaign/{campaign_id}/products");
         let body = serde_json::to_vec(request).map_err(|_| OzonWriteError::InvalidRequest)?;
-        self.post_guarded(&path, &body, permit).await?;
+        self.post_guarded(&path, body.into(), permit).await?;
         Ok(())
     }
 
@@ -383,7 +383,7 @@ impl OzonAdsWriteClient {
         validate_products_request(strategy, request).map_err(OzonGuardedWriteError::Write)?;
         let path = format!("/api/client/campaign/{campaign_id}/products");
         let body = serde_json::to_vec(request).map_err(|_| OzonWriteError::InvalidRequest)?;
-        self.put_guarded(&path, &body, permit).await?;
+        self.put_guarded(&path, body.into(), permit).await?;
         Ok(())
     }
 
@@ -398,7 +398,7 @@ impl OzonAdsWriteClient {
     {
         validate_campaign_id(campaign_id).map_err(OzonGuardedWriteError::Write)?;
         let path = format!("/api/client/campaign/{campaign_id}/activate");
-        self.post_guarded(&path, b"{}", permit).await?;
+        self.post_guarded(&path, "{}".into(), permit).await?;
         Ok(())
     }
 
@@ -413,14 +413,14 @@ impl OzonAdsWriteClient {
     {
         validate_campaign_id(campaign_id).map_err(OzonGuardedWriteError::Write)?;
         let path = format!("/api/client/campaign/{campaign_id}/deactivate");
-        self.post_guarded(&path, b"{}", permit).await?;
+        self.post_guarded(&path, "{}".into(), permit).await?;
         Ok(())
     }
 
     async fn post_guarded<E, P, PermitFuture>(
         &self,
         path: &str,
-        body: &[u8],
+        body: reqwest::Body,
         permit: P,
     ) -> Result<Vec<u8>, OzonGuardedWriteError<E>>
     where
@@ -433,7 +433,7 @@ impl OzonAdsWriteClient {
     async fn put_guarded<E, P, PermitFuture>(
         &self,
         path: &str,
-        body: &[u8],
+        body: reqwest::Body,
         permit: P,
     ) -> Result<Vec<u8>, OzonGuardedWriteError<E>>
     where
@@ -451,7 +451,7 @@ impl OzonAdsWriteClient {
         &self,
         method: Method,
         path: &str,
-        body: &[u8],
+        body: reqwest::Body,
         permit: P,
     ) -> Result<Vec<u8>, OzonGuardedWriteError<E>>
     where
@@ -489,7 +489,7 @@ impl OzonAdsWriteClient {
             .request(method, format!("{}{path}", self.base_url))
             .header(AUTHORIZATION, authorization)
             .header("content-type", "application/json")
-            .body(body.to_vec())
+            .body(body)
             .send()
             .await
             .map_err(|_| OzonWriteError::AmbiguousTransport)?;

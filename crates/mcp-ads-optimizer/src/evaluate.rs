@@ -6,7 +6,7 @@ use super::{
     ShadowInput, scaled,
 };
 
-pub(super) fn evaluate(
+pub fn evaluate(
     input: &ShadowInput,
     product: &ProductEvidence,
 ) -> Result<ProductRecommendation, OptimizerError> {

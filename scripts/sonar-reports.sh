@@ -56,6 +56,8 @@ if [[ "$mode" == "--all" || "$mode" == "--quality-ci" ]]; then
     exit 1
   }
   mv "$clippy_report_tmp" "$clippy_report"
+  # Distinguish shared handles from data copies in production targets.
+  cargo clippy --locked --workspace --lib --bins --all-features -- -D clippy::clone_on_ref_ptr
   if [[ "$mode" == "--quality-ci" ]]; then exit 0; fi
 fi
 if [[ "$mode" == "--all" || "$mode" == "--rust-ci" ]]; then

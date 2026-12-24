@@ -76,11 +76,14 @@ impl AnalyticsCache {
     /// Stores a fresh response, evicting the entries closest to expiry until
     /// both the entry count and the approximate byte budget hold. A response
     /// larger than the whole budget is simply not cached.
-    pub(super) async fn insert(&self, key: String, value: Value) {
-        let bytes = approximate_bytes(&value).saturating_add(key.len());
+    pub(super) async fn insert(&self, key: String, value: &Value) {
+        let bytes = approximate_bytes(value).saturating_add(key.len());
         if bytes > MAX_BYTES {
             return;
         }
+        // The MCP caller needs its own mutable response for redaction.
+        // Copy only cacheable values, outside the shared lock.
+        let value = Arc::new(value.clone());
         let now = Instant::now();
         let mut entries = self.entries.lock().await;
         entries.retain(|_, entry| entry.expires_at > now);
@@ -103,7 +106,7 @@ impl AnalyticsCache {
         entries.insert(
             key,
             Entry {
-                value: Arc::new(value),
+                value,
                 expires_at: now + TTL,
                 bytes,
             },
@@ -141,7 +144,7 @@ mod tests {
     async fn the_oldest_entry_is_evicted_at_the_entry_cap() {
         let cache = AnalyticsCache::default();
         for index in 0..=MAX_ENTRIES {
-            cache.insert(format!("key-{index:03}"), json!(index)).await;
+            cache.insert(format!("key-{index:03}"), &json!(index)).await;
         }
         assert!(cache.get("key-000").await.is_none());
         assert_eq!(
@@ -157,7 +160,7 @@ mod tests {
         // evict the oldest even though the entry cap is far away.
         let third = "x".repeat(MAX_BYTES / 3 - 1024);
         for index in 0..4 {
-            cache.insert(format!("large-{index}"), json!(third)).await;
+            cache.insert(format!("large-{index}"), &json!(third)).await;
         }
         assert!(cache.get("large-0").await.is_none());
         assert!(cache.get("large-3").await.is_some());
@@ -171,7 +174,9 @@ mod tests {
         assert!(total <= MAX_BYTES);
 
         let oversized = "x".repeat(MAX_BYTES + 1);
-        cache.insert("oversized".to_owned(), json!(oversized)).await;
+        cache
+            .insert("oversized".to_owned(), &json!(oversized))
+            .await;
         assert!(cache.get("oversized").await.is_none());
         assert!(
             cache.get("large-3").await.is_some(),
@@ -183,9 +188,9 @@ mod tests {
     async fn reinserting_a_key_replaces_its_accounting() {
         let cache = AnalyticsCache::default();
         cache
-            .insert("same".to_owned(), json!("a".repeat(1024)))
+            .insert("same".to_owned(), &json!("a".repeat(1024)))
             .await;
-        cache.insert("same".to_owned(), json!("b")).await;
+        cache.insert("same".to_owned(), &json!("b")).await;
         let entries = cache.entries.lock().await;
         assert_eq!(entries.len(), 1);
         assert!(entries["same"].bytes < 1024);
@@ -196,8 +201,8 @@ mod tests {
     #[tokio::test]
     async fn hits_share_the_tree_and_ignore_expired_entries_until_insertion() {
         let cache = AnalyticsCache::default();
-        cache.insert("ready".to_owned(), json!([1, 2])).await;
-        cache.insert("stale".to_owned(), json!(3)).await;
+        cache.insert("ready".to_owned(), &json!([1, 2])).await;
+        cache.insert("stale".to_owned(), &json!(3)).await;
         cache
             .entries
             .lock()
@@ -214,7 +219,7 @@ mod tests {
         assert!(cache.get("stale").await.is_none());
         assert_eq!(cache.entries.lock().await.len(), 2);
 
-        cache.insert("new".to_owned(), json!(4)).await;
+        cache.insert("new".to_owned(), &json!(4)).await;
         assert!(!cache.entries.lock().await.contains_key("stale"));
     }
 

@@ -351,27 +351,6 @@ impl OzonMcp {
         self
     }
 
-    fn access_context(
-        &self,
-        identity: &RequestIdentity,
-    ) -> Result<(Arc<AccessRegistry>, Actor), String> {
-        let registry = match identity.registry.as_ref() {
-            Some(RequestRegistry::Loaded(registry)) => Arc::clone(registry),
-            Some(RequestRegistry::Failed(error)) => return Err(error.clone()),
-            None => self.registry_without_request_snapshot()?,
-        };
-        let actor_id = identity
-            .actor_id
-            .as_deref()
-            .or(self.default_actor_id.as_deref())
-            .ok_or_else(|| "ACCESS_DENIED: отсутствует проверенная идентичность".to_owned())?;
-        let actor = registry
-            .actor(actor_id)
-            .map_err(|error| config_error(&error))?
-            .clone();
-        Ok((registry, actor))
-    }
-
     fn tool_telemetry_dimensions(
         &self,
         request: &CallToolRequestParams,
@@ -530,7 +509,8 @@ impl OzonMcp {
         identity: &RequestIdentity,
         selector: Option<&str>,
     ) -> Result<(AccountScope, Role), String> {
-        let (registry, actor) = self.access_context(identity)?;
+        let registry = self.access_registry(identity)?;
+        let actor = self.request_actor(identity, &registry)?;
         let account = if let Some(selector) = selector {
             validate_non_blank("account", selector)?;
             validate_max_chars("account", selector, MAX_STORE_SELECTOR_CHARS)?;
@@ -634,7 +614,8 @@ impl OzonMcp {
         identity: &RequestIdentity,
         selector: Option<&str>,
     ) -> Result<String, String> {
-        let (registry, actor) = self.access_context(identity)?;
+        let registry = self.access_registry(identity)?;
+        let actor = self.request_actor(identity, &registry)?;
         if let Some(selector) = selector {
             validate_non_blank("account", selector)?;
             validate_max_chars("account", selector, MAX_STORE_SELECTOR_CHARS)?;
@@ -729,9 +710,10 @@ impl OzonMcp {
             validate_non_blank("store", &store.0)?;
             validate_max_chars("store", &store.0, MAX_STORE_SELECTOR_CHARS)?;
         }
-        let (registry, actor) = self.access_context(identity)?;
+        let registry = self.access_registry(identity)?;
+        let actor = self.request_actor(identity, &registry)?;
         Self::authorize_endpoint_for_role(actor.role, endpoint)?;
-        let store = Self::resolve_store_for_actor(&registry, &actor, store.as_ref())?;
+        let store = Self::resolve_store_for_actor(&registry, actor, store.as_ref())?;
         let mut data = self
             .client
             .post(&store, endpoint, payload)
@@ -756,9 +738,10 @@ impl OzonMcp {
             validate_non_blank("store", &store.0)?;
             validate_max_chars("store", &store.0, MAX_STORE_SELECTOR_CHARS)?;
         }
-        let (registry, actor) = self.access_context(identity)?;
+        let registry = self.access_registry(identity)?;
+        let actor = self.request_actor(identity, &registry)?;
         Self::authorize_performance_for_role(actor.role)?;
-        Self::resolve_store_for_actor(&registry, &actor, store)
+        Self::resolve_store_for_actor(&registry, actor, store)
     }
 
     fn performance_result(
@@ -883,12 +866,13 @@ impl OzonMcp {
             validate_non_blank("store", &store.0)?;
             validate_max_chars("store", &store.0, MAX_STORE_SELECTOR_CHARS)?;
         }
-        let (registry, actor) = self.access_context(identity)?;
+        let registry = self.access_registry(identity)?;
+        let actor = self.request_actor(identity, &registry)?;
         for endpoint in [FBO_POSTINGS_PATH, FBS_POSTINGS_PATH] {
             self.validate_read_endpoint(endpoint)?;
             Self::authorize_endpoint_for_role(actor.role, endpoint)?;
         }
-        Self::resolve_store_for_actor(&registry, &actor, store)
+        Self::resolve_store_for_actor(&registry, actor, store)
     }
 
     async fn collect_posting_sales_scheme(

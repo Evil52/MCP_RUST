@@ -831,7 +831,7 @@ async fn exercise_concrete_delivery(database_url: &str) {
     ));
     fs::create_dir(&root).unwrap();
     let store = LocalArtifactStore::open(&root).unwrap();
-    persist_and_mark_ready(&store, &setup, batch_id, &report_bundle(&recipient))
+    persist_and_mark_ready(&store, &setup, batch_id, report_bundle(&recipient))
         .await
         .unwrap();
 

@@ -2,11 +2,12 @@
 use super::{digest, read_private_json};
 use crate::control::wb_launch::{LaunchScope, Manifest, NMS};
 use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;
 
 pub(super) fn validate(directory: &Path, new: &Value) -> Result<()> {
-    let manifest: Manifest = serde_json::from_value(new.clone())?;
+    let manifest = Manifest::deserialize(new)?;
     let approval = manifest
         .recreate
         .as_ref()
@@ -29,7 +30,7 @@ pub(super) fn validate(directory: &Path, new: &Value) -> Result<()> {
     );
     let old: Manifest = serde_json::from_value(old)?;
     let attempted_at: chrono::DateTime<chrono::Utc> =
-        serde_json::from_value(attempt["attempted_at"].clone())?;
+        Deserialize::deserialize(&attempt["attempted_at"])?;
     ensure!(
         attempt.get("evidence").is_some_and(Value::is_object),
         "previous attempt evidence missing"

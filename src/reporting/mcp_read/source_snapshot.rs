@@ -98,7 +98,7 @@ impl PostgresReportingRepository {
             .await.map_err(|_| ReportingReadError::Unavailable)?;
         let latest_collection = latest
             .map(|row| {
-                serde_json::from_str::<Value>(&row.get::<_, String>(0))
+                serde_json::from_str::<Value>(row.get::<_, &str>(0))
                     .map_err(|_| ReportingReadError::InvalidPublishedData)
             })
             .transpose()?;
@@ -130,7 +130,7 @@ impl PostgresReportingRepository {
         result.rows = rows
             .iter()
             .map(|r| {
-                serde_json::from_str(&r.get::<_, String>(0))
+                serde_json::from_str(r.get::<_, &str>(0))
                     .map_err(|_| ReportingReadError::InvalidPublishedData)
             })
             .collect::<Result<Vec<_>, _>>()?;

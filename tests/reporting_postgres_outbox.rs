@@ -509,18 +509,18 @@ async fn postgres_report_outbox_is_idempotent_bounded_and_audited() {
     fs::create_dir_all(&artifact_root).unwrap();
     let store = LocalArtifactStore::open(&artifact_root).unwrap();
     assert!(matches!(
-        persist_and_mark_ready(&store, &repository, batch_id, &artifact_bundle()).await,
+        persist_and_mark_ready(&store, &repository, batch_id, artifact_bundle()).await,
         Err(ArtifactPublicationError::Outbox)
     ));
     repository.start_generation(batch_id).await.unwrap();
-    let first_receipt = persist_and_mark_ready(&store, &repository, batch_id, &artifact_bundle())
+    let first_receipt = persist_and_mark_ready(&store, &repository, batch_id, artifact_bundle())
         .await
         .unwrap();
     assert!(matches!(
         first_receipt.disposition,
         PersistDisposition::Created | PersistDisposition::Reused
     ));
-    let retry_receipt = persist_and_mark_ready(&store, &repository, batch_id, &artifact_bundle())
+    let retry_receipt = persist_and_mark_ready(&store, &repository, batch_id, artifact_bundle())
         .await
         .unwrap();
     assert_eq!(retry_receipt.disposition, PersistDisposition::Reused);
@@ -528,7 +528,7 @@ async fn postgres_report_outbox_is_idempotent_bounded_and_audited() {
     wrong_bundle.artifact.object_key =
         "daily-reports/2099/08/16/foreign/v1/evening.xlsx".to_owned();
     assert!(matches!(
-        persist_and_mark_ready(&store, &repository, batch_id, &wrong_bundle).await,
+        persist_and_mark_ready(&store, &repository, batch_id, wrong_bundle).await,
         Err(ArtifactPublicationError::Outbox)
     ));
     assert_eq!(

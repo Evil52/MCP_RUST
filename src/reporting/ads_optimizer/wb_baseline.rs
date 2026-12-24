@@ -24,14 +24,14 @@ pub fn analyze(mut input: WbBaselineInput) -> Result<WbBaselineReport, Optimizer
     let skus: BTreeSet<_> = input.advertising.iter().filter_map(|r| r.sku).collect();
     // Reuse the observation contract for calendar, duplicates, limits and IDs.
     // Neutral composition/stock fields are internal, never evidence of a read.
-    let review = wb_review::analyze(wb_review::WbReviewInput {
+    let mut evidence = wb_review::WbReviewInput {
         version: input.version,
-        account_id: input.account_id.clone(),
+        account_id: input.account_id,
         as_of: input.as_of,
         date_from: input.date_from,
         date_to: input.date_to,
-        coverage: input.coverage.clone(),
-        advertising: input.advertising.clone(),
+        coverage: input.coverage,
+        advertising: input.advertising,
         products: skus
             .iter()
             .map(|&sku| wb_review::ProductEvidence {
@@ -46,11 +46,11 @@ pub fn analyze(mut input: WbBaselineInput) -> Result<WbBaselineReport, Optimizer
             active_and_paused_complete: false,
             campaigns: Vec::new(),
         },
-    })?;
-    input.coverage.sort_by_key(|r| r.date);
-    input
-        .advertising
-        .sort_by_key(|r| (r.date, r.campaign_id, r.sku));
+    };
+    let review = wb_review::analyze_in_place(&mut evidence)?;
+    input.account_id = evidence.account_id;
+    input.coverage = evidence.coverage;
+    input.advertising = evidence.advertising;
     input.sales.sort_by_key(|r| r.date);
     let bytes = serde_json::to_vec(&input).map_err(|_| OptimizerError::InvalidInput)?;
     if bytes.len() > MAX_INPUT_BYTES {

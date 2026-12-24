@@ -163,7 +163,8 @@ impl OzonMcp {
         identity: RequestIdentity,
         Parameters(input): Parameters<ReportingWeeklyMarketplaceRankingInput>,
     ) -> Result<Json<WeeklyMarketplaceRankingResult>, String> {
-        let (registry, actor) = self.access_context(&identity)?;
+        let registry = self.access_registry(&identity)?;
+        let actor = self.request_actor(&identity, &registry)?;
         Self::authorize_report_catalog_for_role(actor.role)?;
         let (date_from, date_to) = weekly_ranking_period(
             input.date_from.as_deref(),
@@ -328,7 +329,8 @@ impl OzonMcp {
         identity: RequestIdentity,
         Parameters(input): Parameters<ReportingOzonSalesRefreshInput>,
     ) -> Result<Json<SalesRefreshStatus>, String> {
-        let (_, actor) = self.access_context(&identity)?;
+        let registry = self.access_registry(&identity)?;
+        let actor = self.request_actor(&identity, &registry)?;
         let (account, _) = self.resolve_reporting_account(&identity, input.account.as_deref())?;
         if account.marketplace() != ReportingMarketplace::Ozon {
             return Err(format!(
@@ -394,7 +396,8 @@ impl OzonMcp {
         identity: RequestIdentity,
         Parameters(input): Parameters<ReportingOzonSalesRefreshInput>,
     ) -> Result<Json<SalesRefreshStatus>, String> {
-        let (_, actor) = self.access_context(&identity)?;
+        let registry = self.access_registry(&identity)?;
+        let actor = self.request_actor(&identity, &registry)?;
         let (account, _) = self.resolve_reporting_account(&identity, input.account.as_deref())?;
         self.refresh_requests
             .request(
@@ -479,7 +482,8 @@ impl OzonMcp {
         Parameters(input): Parameters<ReportingReadyReportsInput>,
     ) -> Result<Json<ReadyReportsResult>, String> {
         validate_reporting_limit(input.limit, MAX_REPORTING_REPORTS)?;
-        let (_, actor) = self.access_context(&identity)?;
+        let registry = self.access_registry(&identity)?;
+        let actor = self.request_actor(&identity, &registry)?;
         Self::authorize_report_catalog_for_role(actor.role)?;
         self.reporting_reader
             .ready_reports(input.limit)
@@ -510,7 +514,8 @@ impl OzonMcp {
                 "{TOOL_TELEMETRY_INVALID_REQUEST}: limit должен быть от 1 до {MAX_TOOL_CALL_LOG_ROWS}"
             ));
         }
-        let (_, actor) = self.access_context(&identity)?;
+        let registry = self.access_registry(&identity)?;
+        let actor = self.request_actor(&identity, &registry)?;
         Self::authorize_report_catalog_for_role(actor.role)?;
         self.tool_telemetry
             .list(input.limit)
