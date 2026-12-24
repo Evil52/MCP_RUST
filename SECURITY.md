@@ -26,7 +26,7 @@ The following properties are treated as release gates:
    path. Redirects and ambient HTTP proxies are disabled. The separately inventoried Control MCP
    has its own narrower write invariant below; its one reviewed PATCH must never be added to an
    Analytics client or to the 84-tool Analytics registry.
-2. Production Ozon Seller egress uses 35 stable reporting/list/info paths, including the three
+2. Production Ozon Seller egress allows 50 POST routes and one GET route, including the three
    finance-accrual reads promoted after canary validation. Posting lists use only
    `POST /v3/posting/fbo/list` and `POST /v4/posting/fbs/list`; the superseded
    `/v2/posting/fbo/list` and `/v3/posting/fbs/list` are denied. Reviews use only
@@ -41,14 +41,14 @@ The following properties are treated as release gates:
    `GET /api/client/campaign/{campaignId}/v2/products`, and
    `POST /api/client/statistics/products/sku`. Dynamic routes require one canonical positive
    numeric campaign ID and an exact suffix; they are not prefix allowlists. The internal
-   `POST /api/client/token` is not model-callable. WB egress contains exactly 22 fixed read
-   operations. Its Search Report subset is
+   `POST /api/client/token` is not model-callable. WB orders and sales use only `POST /api/analytics/v1/order-feed`
+   on the analytics host. Both legacy supplier GET paths are denied. Its Search Report subset is
    `POST /api/v2/search-report/product/search-texts` and
-   `POST /api/v2/search-report/product/orders`. Its Promotion subset is exactly
-   `GET /adv/v1/promotion/count`, `GET /api/advert/v2/adverts`, `GET /adv/v3/fullstats`,
+   `POST /api/v2/search-report/product/orders`. Promotion reads include
+   `GET /adv/v1/promotion/count`, `GET /api/advert/v3/adverts`, `GET /api/advert/v4/fullstats`,
    `POST /api/advert/v1/bids/min`, `GET /api/advert/v0/bids/recommendations`, and
-   `POST /adv/v0/normquery/get-bids`; the other 14 existing listing/reporting records remain
-   enumerated in `crates/mcp-wb-client/src/wb/policy.rs` and regression-tested in
+   `POST /adv/v0/normquery/get-bids`; other reviewed routes are defined in
+   `crates/mcp-wb-client/src/wb/policy.rs` and the adjacent policy modules and regression-tested in
    `crates/mcp-wb-client/src/wb/tests/allowlist.rs`. The read-only `POST` methods are allowed by
    exact host/method/path records, never by a generic verb or path prefix. Every WB record also
    fixes its host and quota class.
@@ -303,7 +303,7 @@ bytes traverse only the dedicated internal proxy network; Control itself has no 
   claims must never select an actor. Verify POST, GET and DELETE cannot use another subject's MCP
   session ID and return the same 404 as an unknown session. Saturate and time out readiness probes,
   confirm only one dependency probe runs, and confirm `/livez` plus MCP traffic remain responsive.
-- Verify the Analytics MCP tool list for this release contains exactly 143 stable tools, no preview tools,
+- Verify the Analytics MCP tool list for this release contains exactly 138 stable tools, no preview tools,
   and every tool advertises `destructiveHint=false` and the expected OAuth/noauth policy.
   `ofk_request_ozon_sales_refresh`, `ofk_request_marketplace_sales_refresh` and
   `wb_advertising_history_sync` have

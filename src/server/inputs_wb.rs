@@ -163,28 +163,6 @@ pub struct WbSellerWarehouseStocksInput {
     pub chrt_ids: Vec<u64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct WbStatisticsReportInput {
-    #[serde(default)]
-    #[schemars(
-        description = "Канонический account_id Wildberries из wb_stores_status",
-        length(min = 1, max = 128)
-    )]
-    pub account: Option<String>,
-    #[schemars(
-        description = "Дата изменения в формате YYYY-MM-DD или RFC3339",
-        length(min = 10, max = 64)
-    )]
-    pub date_from: String,
-    #[serde(default)]
-    #[schemars(
-        description = "0 — данные начиная с date_from; 1 — только данные за указанную дату изменения",
-        range(max = 1)
-    )]
-    pub flag: u8,
-}
-
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum WbLocale {

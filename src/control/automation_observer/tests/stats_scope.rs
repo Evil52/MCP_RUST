@@ -35,7 +35,7 @@ async fn inactive_fullstats_skus_are_excluded_from_bids_but_count_towards_daily_
         ]
     }]);
     let (base_url, _) = mock_http(vec![
-        (200, campaign_response().to_string()),
+        (200, campaign_wire().to_string()),
         (200, minimum_bids_response().to_string()),
         (
             200,

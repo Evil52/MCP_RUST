@@ -7622,7 +7622,7 @@
 					"response": []
 				},
 				{
-					"name": "/v1/finance/cash-flow-statement/list",
+					"name": "/v1/finance/balance",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -7639,7 +7639,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"date\": {\n    \"from\": \"2022-01-01T00:00:00.000Z\",\n    \"to\": \"2022-12-31T00:00:00.000Z\"\n  },\n  \"with_details\": true,\n  \"page\": 1,\n  \"page_size\": 1\n}",
+							"raw": "{\n  \"date_from\": \"2026-12-01\",\n  \"date_to\": \"2026-12-15\"\n}",
 							"options": {
 								"raw": {
 									"language": "json"
@@ -7647,7 +7647,7 @@
 							}
 						},
 						"url": {
-							"raw": "https://{{baseURL}}/v1/finance/cash-flow-statement/list",
+							"raw": "https://{{baseURL}}/v1/finance/balance",
 							"protocol": "https",
 							"host": [
 								"{{baseURL}}"
@@ -7655,8 +7655,7 @@
 							"path": [
 								"v1",
 								"finance",
-								"cash-flow-statement",
-								"list"
+								"balance"
 							]
 						}
 					},
@@ -7916,7 +7915,7 @@
 					"response": []
 				},
 				{
-					"name": "/v3/finance/transaction/list",
+					"name": "/v1/finance/accrual/by-day",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -7933,7 +7932,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n      \"filter\": {\n          \"date\": {\n              \"from\": \"2024-12-16T00:00:00.000Z\",\n              \"to\": \"2024-12-22T23:59:59.000Z\"\n          },\n          \"operation_type\": [],\n          \"posting_number\": \"\",\n          \"transaction_type\": \"all\"\n      },\n      \"page\": 1,\n      \"page_size\": 1000\n  }",
+							"raw": "{\n  \"date\": \"2026-12-01\",\n  \"last_id\": \"\"\n}",
 							"options": {
 								"raw": {
 									"language": "json"
@@ -7941,23 +7940,23 @@
 							}
 						},
 						"url": {
-							"raw": "https://{{baseURL}}/v3/finance/transaction/list",
+							"raw": "https://{{baseURL}}/v1/finance/accrual/by-day",
 							"protocol": "https",
 							"host": [
 								"{{baseURL}}"
 							],
 							"path": [
-								"v3",
+								"v1",
 								"finance",
-								"transaction",
-								"list"
+								"accrual",
+								"by-day"
 							]
 						}
 					},
 					"response": []
 				},
 				{
-					"name": "/v3/finance/transaction/totals",
+					"name": "/v1/finance/accrual/postings",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -7974,7 +7973,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"date\": {\n    \"from\": \"2021-11-01T00:00:00.000Z\",\n    \"to\": \"2021-11-02T00:00:00.000Z\"\n  },\n  \"posting_number\": \"\",\n  \"transaction_type\": \"all\"\n}",
+							"raw": "{\n  \"posting_numbers\": [\n    \"{{posting_number}}\"\n  ]\n}",
 							"options": {
 								"raw": {
 									"language": "json"
@@ -7982,16 +7981,57 @@
 							}
 						},
 						"url": {
-							"raw": "https://{{baseURL}}/v3/finance/transaction/totals",
+							"raw": "https://{{baseURL}}/v1/finance/accrual/postings",
 							"protocol": "https",
 							"host": [
 								"{{baseURL}}"
 							],
 							"path": [
-								"v3",
+								"v1",
 								"finance",
-								"transaction",
-								"totals"
+								"accrual",
+								"postings"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "/v1/finance/accrual/types",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Client-Id",
+								"value": "{{clientID}}",
+								"type": "text"
+							},
+							{
+								"key": "Content-Type",
+								"value": "application/json",
+								"type": "text"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "https://{{baseURL}}/v1/finance/accrual/types",
+							"protocol": "https",
+							"host": [
+								"{{baseURL}}"
+							],
+							"path": [
+								"v1",
+								"finance",
+								"accrual",
+								"types"
 							]
 						}
 					},
@@ -10104,20 +10144,22 @@
 					"response": []
 				},
 				{
-					"name": "wb_orders — GET /api/v1/supplier/orders",
+					"name": "wb_order_feed — POST /api/analytics/v1/order-feed",
 					"request": {
-						"method": "GET",
-						"url": "https://statistics-api.wildberries.ru/api/v1/supplier/orders?dateFrom={{wbDateFrom}}&flag=0",
-						"description": "Read-only заказы, изменённые после dateFrom. Runtime: wb_orders."
-					},
-					"response": []
-				},
-				{
-					"name": "wb_sales — GET /api/v1/supplier/sales",
-					"request": {
-						"method": "GET",
-						"url": "https://statistics-api.wildberries.ru/api/v1/supplier/sales?dateFrom={{wbDateFrom}}&flag=0",
-						"description": "Read-only продажи и возвраты, изменённые после dateFrom. Runtime: wb_sales."
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json",
+								"type": "text"
+							}
+						],
+						"url": "https://seller-analytics-api.wildberries.ru/api/analytics/v1/order-feed",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"selectedPeriod\": {\n    \"start\": \"{{wbDateFrom}}T00:00:00+03:00\",\n    \"end\": \"{{wbDateTo}}T23:59:59+03:00\"\n  },\n  \"pagination\": {\n    \"limit\": 1000,\n    \"offset\": 0\n  },\n  \"nmIds\": [],\n  \"subjectIds\": [],\n  \"tagIds\": [],\n  \"brandNames\": []\n}"
+						},
+						"description": "Лента заказов за последние 31 день. Для следующих страниц сохраните snapshotTime и увеличьте offset."
 					},
 					"response": []
 				},
@@ -10200,19 +10242,19 @@
 					"response": []
 				},
 				{
-					"name": "wb_promotion_campaign_details — GET /api/advert/v2/adverts",
+					"name": "wb_promotion_campaign_details — GET /api/advert/v3/adverts",
 					"request": {
 						"method": "GET",
-						"url": "https://advert-api.wildberries.ru/api/advert/v2/adverts?ids={{wbCampaignIds}}",
+						"url": "https://advert-api.wildberries.ru/api/advert/v3/adverts?advertIds={{wbCampaignIds}}",
 						"description": "Read-only сведения о выбранных рекламных кампаниях. Runtime: wb_promotion_campaign_details."
 					},
 					"response": []
 				},
 				{
-					"name": "wb_promotion_stats — GET /adv/v3/fullstats",
+					"name": "wb_promotion_stats — GET /api/advert/v4/fullstats",
 					"request": {
 						"method": "GET",
-						"url": "https://advert-api.wildberries.ru/adv/v3/fullstats?ids={{wbCampaignIds}}&beginDate={{wbDateFrom}}&endDate={{wbDateTo}}",
+						"url": "https://advert-api.wildberries.ru/api/advert/v4/fullstats?advertIds={{wbCampaignIds}}&beginDate={{wbDateFrom}}&endDate={{wbDateTo}}",
 						"description": "Read-only статистика выбранных кампаний за период до 31 дня. Runtime: wb_promotion_stats."
 					},
 					"response": []

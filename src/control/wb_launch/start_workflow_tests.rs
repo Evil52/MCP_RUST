@@ -232,7 +232,7 @@ async fn installed_robot_revocation_during_final_read_prevents_start_and_attempt
     assert!(!journal.attempted("start"));
     assert!(!journal.has_receipt("start"));
     let sent = requests(&receiver, 6);
-    assert!(sent[5].starts_with("GET /api/advert/v2/adverts?"));
+    assert!(sent[5].starts_with("GET /api/advert/v3/adverts?"));
     assert!(
         sent.iter()
             .all(|request| !request.contains("/adv/v0/start"))

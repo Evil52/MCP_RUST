@@ -18,30 +18,11 @@ pub fn parse_promotion_stats(
     if response.is_null() {
         return Ok(Vec::new());
     }
-    let campaigns = array(response)?;
-    let mut totals = BTreeMap::<(NaiveDate, u64, u64), AdvertisingTotals>::new();
-    for campaign in campaigns {
-        let campaign = object(campaign)?;
-        let campaign_id = unsigned(
-            campaign
-                .get("advertId")
-                .or_else(|| campaign.get("advert_id"))
-                .ok_or(WbReportParseError::Shape)?,
-        )?;
-        ensure_positive(campaign_id)?;
-        if let Some(days) = campaign.get("days") {
-            for day in array(days)? {
-                parse_campaign_day(object(day)?, campaign_id, &mut totals)?;
-            }
-        } else if let Some(stats) = campaign.get("stats") {
-            for row in array(stats)? {
-                let row = object(row)?;
-                let sku = optional_unsigned(row.get("nm_id"))?.unwrap_or(0);
-                add_advertising_row(row, campaign_id, sku, &mut totals)?;
-            }
-        } else {
-            return Err(WbReportParseError::Shape);
-        }
+    let mut totals = BTreeMap::new();
+    if let Some(rows) = response.get("rows") {
+        parse_flat_rows(array(rows)?, &mut totals)?;
+    } else {
+        parse_archived_campaigns(array(response)?, &mut totals)?;
     }
     if totals.len() > MAX_ROWS {
         return Err(WbReportParseError::TooManyRows);
@@ -182,4 +163,81 @@ impl AdvertisingTotals {
         self.revenue_minor = checked_add(self.revenue_minor, value.revenue_minor)?;
         Ok(())
     }
+}
+
+type ProductTotals = BTreeMap<(NaiveDate, u64, u64), AdvertisingTotals>;
+
+/// Offline evidence and previously stored observations may contain nested days.
+/// This parser never makes a request to a retired API.
+fn parse_archived_campaigns(
+    campaigns: &[Value],
+    totals: &mut ProductTotals,
+) -> Result<(), WbReportParseError> {
+    for campaign in campaigns {
+        let campaign = object(campaign)?;
+        let campaign_id = unsigned(
+            campaign
+                .get("advertId")
+                .or_else(|| campaign.get("advert_id"))
+                .ok_or(WbReportParseError::Shape)?,
+        )?;
+        ensure_positive(campaign_id)?;
+        if let Some(days) = campaign.get("days") {
+            for day in array(days)? {
+                parse_campaign_day(object(day)?, campaign_id, totals)?;
+            }
+        } else if let Some(stats) = campaign.get("stats") {
+            for row in array(stats)? {
+                let row = object(row)?;
+                let sku = optional_unsigned(row.get("nm_id"))?.unwrap_or(0);
+                add_advertising_row(row, campaign_id, sku, totals)?;
+            }
+        } else {
+            return Err(WbReportParseError::Shape);
+        }
+    }
+    Ok(())
+}
+
+fn parse_flat_rows(rows: &[Value], totals: &mut ProductTotals) -> Result<(), WbReportParseError> {
+    use WbReportParseError::Value as Invalid;
+    if rows.len() > MAX_ROWS {
+        return Err(WbReportParseError::TooManyRows);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let row = object(row)?;
+        let campaign = unsigned(field(row, "advertId")?)?;
+        let sku = unsigned(field(row, "nmId")?)?;
+        ensure_positive(campaign)?;
+        ensure_positive(sku)?;
+        let day = field(row, "date")?;
+        let key = (date(day)?, campaign, sku);
+        let placement = field(row, "placement")?.as_str().ok_or(Invalid)?;
+        let conversion = field(row, "conversionType")?.as_str().ok_or(Invalid)?;
+        if field(row, "currency")? != "RUB"
+            || day.as_str().is_none_or(|s| s.len() != 10)
+            || placement.trim().is_empty()
+            || !seen.insert((key, placement, conversion))
+        {
+            return Err(Invalid);
+        }
+        let mut delta = AdvertisingTotals {
+            orders: unsigned(field(row, "orders")?)?,
+            revenue_minor: minor(field(row, "sumPrice")?)?,
+            ..Default::default()
+        };
+        match conversion {
+            "direct" => {
+                delta.impressions = unsigned(field(row, "views")?)?;
+                delta.clicks = unsigned(field(row, "clicks")?)?;
+                delta.spend_minor = minor(field(row, "sum")?)?;
+            }
+            // Indirect conversions contribute orders and revenue only.
+            "associated" | "multicard" => {}
+            _ => return Err(Invalid),
+        }
+        totals.entry(key).or_default().merge(&delta)?;
+    }
+    Ok(())
 }

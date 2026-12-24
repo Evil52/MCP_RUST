@@ -20,7 +20,8 @@ pub fn normalize_details(raw: &Value, ids: &[u64]) -> Result<Value> {
     let mut result = Vec::new();
     for row in rows {
         let id = row
-            .get("id")
+            .get("advertId")
+            .or_else(|| row.get("id")) // Persisted details from earlier imports.
             .and_then(Value::as_u64)
             .context("invalid detail identity")?;
         ensure!(
@@ -202,6 +203,21 @@ fn collect_statistics(
     if raw.is_null() {
         return Ok(statistics);
     }
+    if raw.get("rows").is_some() {
+        for fact in parse_promotion_stats(raw)? {
+            let key = (fact.campaign_id, fact.business_date);
+            ensure!(
+                scope.contains(&fact.campaign_id) && (from..=to).contains(&fact.business_date),
+                "flat statistics outside requested campaign or dates"
+            );
+            statistics.seen.insert(fact.campaign_id);
+            statistics.products.entry(key).or_default().push(fact);
+        }
+        for (&key, products) in &statistics.products {
+            statistics.totals.insert(key, day_total(products)?);
+        }
+        return Ok(statistics);
+    }
     for campaign in raw.as_array().context("invalid statistics envelope")? {
         collect_campaign_days(campaign, scope, from, to, &mut statistics)?;
     }
@@ -277,6 +293,30 @@ fn collect_campaign_days(
         );
     }
     Ok(())
+}
+
+/// Fullstats v4 has no separate campaign-day row. Sum each normalized SKU once.
+fn day_total(products: &[CollectedAdvertisingFact]) -> Result<CollectedAdvertisingFact> {
+    let (first, rest) = products.split_first().context("empty campaign day")?;
+    let mut total = first.clone();
+    total.sku = 0;
+    for fact in rest {
+        for (sum, value) in [
+            (&mut total.spend_minor, fact.spend_minor),
+            (
+                &mut total.attributed_revenue_minor,
+                fact.attributed_revenue_minor,
+            ),
+            (&mut total.attributed_orders, fact.attributed_orders),
+            (&mut total.clicks, fact.clicks),
+            (&mut total.impressions, fact.impressions),
+        ] {
+            *sum = sum
+                .checked_add(value)
+                .context("campaign-day total overflow")?;
+        }
+    }
+    Ok(total)
 }
 
 #[cfg(test)]

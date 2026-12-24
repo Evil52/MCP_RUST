@@ -42,7 +42,7 @@ async fn queued_background_stats_hold_no_permits_and_cancellation_sends_no_reque
         requests
             .recv()
             .unwrap()
-            .starts_with("GET /adv/v3/fullstats?")
+            .starts_with("GET /api/advert/v4/fullstats?")
     );
 
     let transport = WbClientReportTransport::new(client.clone(), "account".to_owned());
@@ -120,8 +120,12 @@ async fn background_report_collects_all_campaign_chunks_through_local_quota() {
             .nth(1)
             .unwrap();
         let url = Url::parse(&format!("http://localhost{path}")).unwrap();
-        assert_eq!(url.path(), "/adv/v3/fullstats");
-        let ids = url.query_pairs().find(|(key, _)| key == "ids").unwrap().1;
+        assert_eq!(url.path(), "/api/advert/v4/fullstats");
+        let ids = url
+            .query_pairs()
+            .find(|(key, _)| key == "advertIds")
+            .unwrap()
+            .1;
         let start = u64::try_from(index).unwrap() * 50 + 1;
         let expected = (start..=(start + 49).min(205))
             .map(|id| id.to_string())
@@ -175,6 +179,6 @@ async fn background_report_preserves_vendor_429_after_a_completed_chunk() {
         "no additional chunk or other source is requested"
     );
     assert!(requests[0].starts_with(b"GET /adv/v1/promotion/count "));
-    assert!(requests[1].starts_with(b"GET /adv/v3/fullstats?"));
-    assert!(requests[2].starts_with(b"GET /adv/v3/fullstats?"));
+    assert!(requests[1].starts_with(b"GET /api/advert/v4/fullstats?"));
+    assert!(requests[2].starts_with(b"GET /api/advert/v4/fullstats?"));
 }

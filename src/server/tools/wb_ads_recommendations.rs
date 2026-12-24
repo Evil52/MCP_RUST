@@ -169,14 +169,14 @@ impl OzonMcp {
         let sales = self
             .recommendation_snapshot(&account, SnapshotSource::Sales)
             .await?;
-        let endpoint = "promotion:/api/advert/v2/adverts";
+        let endpoint = "promotion:/api/advert/v3/adverts";
         let composition = self
             .wb_client
-            .promotion_campaign_details(&wb_account, input.campaign_ids.clone(), Vec::new(), None)
+            .promotion_campaign_snapshot(&wb_account, input.campaign_ids.clone())
             .await
             .map_err(|error| self.wb_error(&wb_account, endpoint, &error))?;
         let composition_observed_at = Utc::now();
-        let endpoint = "promotion:/adv/v3/fullstats";
+        let endpoint = "promotion:/api/advert/v4/fullstats";
         let statistics = self
             .wb_client
             .promotion_stats(

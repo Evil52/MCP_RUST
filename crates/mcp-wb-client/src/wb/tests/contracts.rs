@@ -8,8 +8,6 @@ async fn exact_read_only_requests_and_success_responses() {
         (200, "[]".to_owned()),
         (200, r#"{"data":[]}"#.to_owned()),
         (200, r#"{"items":[]}"#.to_owned()),
-        (200, "[]".to_owned()),
-        (200, "[]".to_owned()),
     ]);
     let client = client(&format!("{base_url}/"));
     assert!(client.is_configured("account"));
@@ -44,21 +42,6 @@ async fn exact_read_only_requests_and_success_responses() {
             .unwrap()["items"],
         json!([])
     );
-    assert_eq!(
-        client
-            .orders("account", "2026-08-01T00:00:00Z".to_owned(), 0)
-            .await
-            .unwrap(),
-        json!([])
-    );
-    assert_eq!(
-        client
-            .sales("account", "2026-08-01T00:00:00Z".to_owned(), 1)
-            .await
-            .unwrap(),
-        json!([])
-    );
-
     let ping = requests.recv().unwrap();
     assert!(ping.starts_with("GET /ping HTTP/1.1\r\n"));
     assert!(
@@ -86,14 +69,6 @@ async fn exact_read_only_requests_and_success_responses() {
             payload
         );
     }
-    let orders = requests.recv().unwrap();
-    assert!(orders.starts_with(
-        "GET /api/v1/supplier/orders?dateFrom=2026-08-01T00%3A00%3A00Z&flag=0 HTTP/1.1\r\n"
-    ));
-    let sales = requests.recv().unwrap();
-    assert!(sales.starts_with(
-        "GET /api/v1/supplier/sales?dateFrom=2026-08-01T00%3A00%3A00Z&flag=1 HTTP/1.1\r\n"
-    ));
 }
 
 #[tokio::test]
@@ -382,7 +357,6 @@ async fn every_request_class_targets_its_dedicated_fixed_host() {
         (200, r#"{"Status":"OK"}"#.to_owned()),
         (200, r#"{"data":{"products":[]}}"#.to_owned()),
     ]);
-    let (statistics, statistics_requests) = mock_http(vec![(200, "[]".to_owned())]);
     let (content, content_requests) = mock_http(vec![(200, r#"{"cards":[]}"#.to_owned())]);
     let (prices, prices_requests) =
         mock_http(vec![(200, r#"{"data":{"listGoods":[]}}"#.to_owned())]);
@@ -410,7 +384,6 @@ async fn every_request_class_targets_its_dedicated_fixed_host() {
             returns: "http://127.0.0.1:1".to_owned(),
             supplies: "http://127.0.0.1:1".to_owned(),
             analytics,
-            statistics,
             content,
             prices,
             common,
@@ -423,10 +396,6 @@ async fn every_request_class_targets_its_dedicated_fixed_host() {
     client.ping("account").await.unwrap();
     client
         .sales_funnel("account", json!({"limit": 1}))
-        .await
-        .unwrap();
-    client
-        .orders("account", "2026-08-01T00:00:00Z".to_owned(), 0)
         .await
         .unwrap();
     client
@@ -480,13 +449,6 @@ async fn every_request_class_targets_its_dedicated_fixed_host() {
     );
     assert!(analytics_requests.try_recv().is_err());
     assert!(
-        statistics_requests
-            .recv_timeout(Duration::from_secs(1))
-            .unwrap()
-            .starts_with("GET /api/v1/supplier/orders?dateFrom=")
-    );
-    assert!(statistics_requests.try_recv().is_err());
-    assert!(
         content_requests
             .recv_timeout(Duration::from_secs(1))
             .unwrap()
@@ -515,10 +477,10 @@ async fn every_request_class_targets_its_dedicated_fixed_host() {
     assert!(common_requests.try_recv().is_err());
     for expected in [
         "GET /adv/v1/promotion/count HTTP/1.1\r\n",
-        "GET /api/advert/v2/adverts?ids=12%2C34&statuses=9%2C11&payment_type=cpm HTTP/1.1\r\n",
-        "GET /api/advert/v2/adverts?ids=56 HTTP/1.1\r\n",
+        "GET /api/advert/v3/adverts?advertIds=12%2C34 HTTP/1.1\r\n",
+        "GET /api/advert/v3/adverts?advertIds=56 HTTP/1.1\r\n",
         "POST /api/advert/v2/budget HTTP/1.1\r\n",
-        "GET /adv/v3/fullstats?ids=12%2C34&beginDate=2026-08-01&endDate=2026-08-11 HTTP/1.1\r\n",
+        "GET /api/advert/v4/fullstats?advertIds=12%2C34&beginDate=2026-08-01&endDate=2026-08-11 HTTP/1.1\r\n",
     ] {
         let request = promotion_requests
             .recv_timeout(Duration::from_secs(1))
@@ -557,7 +519,6 @@ async fn search_reports_and_bid_reads_use_only_their_fixed_hosts() {
             returns: "http://127.0.0.1:1".to_owned(),
             supplies: "http://127.0.0.1:1".to_owned(),
             analytics,
-            statistics: unreachable.clone(),
             content: unreachable.clone(),
             prices: unreachable.clone(),
             marketplace: unreachable.clone(),

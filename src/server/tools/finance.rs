@@ -1,14 +1,13 @@
 //! Authorized finance MCP tools.
 
 use super::super::OzonMcp;
+use super::super::inputs_actions::OzonFinanceBalanceInput;
 use super::super::{
     FinanceAccrualByDayInput, FinanceAccrualPostingsInput, FinanceAccrualTypesInput,
-    FinanceCashFlowInput, FinanceInput, FinanceMutualSettlementInput, FinanceRealizationByDayInput,
-    FinanceTotalsInput, Json, MAX_ENUM_VALUE_CHARS, MAX_FINANCE_TRANSACTIONS_PERIOD_DAYS,
-    MAX_IDENTIFIER_CHARS, MAX_OPAQUE_TOKEN_CHARS, MAX_OPERATION_TYPES, MAX_PAGE,
+    FinanceMutualSettlementInput, FinanceRealizationByDayInput, Json,
+    MAX_FINANCE_BALANCE_PERIOD_DAYS, MAX_IDENTIFIER_CHARS, MAX_OPAQUE_TOKEN_CHARS,
     MAX_POSTING_NUMBERS, OzonResult, Parameters, RequestIdentity, StoreOnlyInput, json, parse_date,
-    tool, validate_and_expand_dates, validate_cash_flow_period, validate_limit, validate_max_chars,
-    validate_max_u32, validate_string_list, validate_year_month,
+    tool, validate_date_range, validate_max_chars, validate_string_list, validate_year_month,
 };
 use chrono::Datelike;
 use rmcp::tool_router;
@@ -18,99 +17,36 @@ pub(in crate::server) const FINANCE_ENDPOINTS: &[&str] = &[
     "/v1/finance/accrual/postings",
     "/v1/finance/accrual/types",
     "/v1/finance/balance",
-    "/v1/finance/cash-flow-statement/list",
     "/v1/finance/mutual-settlement",
     "/v1/finance/realization/by-day",
     "/v1/report/finance/realization/list",
-    "/v3/finance/transaction/list",
-    "/v3/finance/transaction/totals",
 ];
 
 #[tool_router(router = finance_router, vis = "pub(in crate::server)")]
 impl OzonMcp {
-    /// Legacy-контракт финансовых транзакций Ozon; объявлен отключённым с 2026-09-08. Для отчётов используйте `ozon_finance_accrual_by_day`, `ozon_finance_accrual_postings` и `ozon_finance_accrual_types`. Доступность старого маршрута не гарантируется.
+    /// Возвращает сводный баланс кабинета Ozon за период до 30 дней через
+    /// `POST /v1/finance/balance`. Доступно только ролям `finance` и `admin`.
     #[tool(
-        name = "ozon_finance_transactions",
-        annotations(title = "Финансовые транзакции Ozon", read_only_hint = true)
+        name = "ozon_finance_balance",
+        annotations(title = "Баланс кабинета Ozon", read_only_hint = true)
     )]
-    pub(in crate::server) async fn finance_transactions(
+    pub(in crate::server) async fn finance_balance(
         &self,
         identity: RequestIdentity,
-        Parameters(input): Parameters<FinanceInput>,
+        Parameters(input): Parameters<OzonFinanceBalanceInput>,
     ) -> Result<Json<OzonResult>, String> {
-        let (from, to) = validate_and_expand_dates(
+        validate_date_range(
             &input.date_from,
             &input.date_to,
-            MAX_FINANCE_TRANSACTIONS_PERIOD_DAYS,
-        )?;
-        validate_max_chars(
-            "posting_number",
-            &input.posting_number,
-            MAX_IDENTIFIER_CHARS,
-        )?;
-        validate_string_list(
-            "operation_types",
-            &input.operation_types,
-            MAX_OPERATION_TYPES,
-            MAX_ENUM_VALUE_CHARS,
-        )?;
-        validate_max_chars(
-            "transaction_type",
-            &input.transaction_type,
-            MAX_ENUM_VALUE_CHARS,
-        )?;
-        validate_limit(input.page_size, 1_000)?;
-        if input.page == 0 {
-            return Err("page должен быть не меньше 1".to_owned());
-        }
-        validate_max_u32("page", input.page, MAX_PAGE)?;
-        self.request(
-            &identity,
-            input.store,
-            "/v3/finance/transaction/list",
-            json!({
-                "filter": {
-                    "date": { "from": from, "to": to },
-                    "operation_type": input.operation_types,
-                    "posting_number": input.posting_number,
-                    "transaction_type": input.transaction_type,
-                },
-                "page": input.page,
-                "page_size": input.page_size,
-            }),
-        )
-        .await
-    }
-
-    /// Legacy-контракт финансовых итогов Ozon; объявлен отключённым с 2026-09-08. Для отчётов используйте `ozon_finance_accrual_by_day` и `ozon_finance_mutual_settlement`. Их метрики не эквивалентны старым totals. Доступность старого маршрута не гарантируется.
-    #[tool(
-        name = "ozon_finance_totals",
-        annotations(title = "Финансовые итоги Ozon", read_only_hint = true)
-    )]
-    pub(in crate::server) async fn finance_totals(
-        &self,
-        identity: RequestIdentity,
-        Parameters(input): Parameters<FinanceTotalsInput>,
-    ) -> Result<Json<OzonResult>, String> {
-        let (from, to) = validate_and_expand_dates(&input.date_from, &input.date_to, 366)?;
-        validate_max_chars(
-            "posting_number",
-            &input.posting_number,
-            MAX_IDENTIFIER_CHARS,
-        )?;
-        validate_max_chars(
-            "transaction_type",
-            &input.transaction_type,
-            MAX_ENUM_VALUE_CHARS,
+            MAX_FINANCE_BALANCE_PERIOD_DAYS,
         )?;
         self.request(
             &identity,
             input.store,
-            "/v3/finance/transaction/totals",
+            "/v1/finance/balance",
             json!({
-                "date": { "from": from, "to": to },
-                "posting_number": input.posting_number,
-                "transaction_type": input.transaction_type,
+                "date_from": input.date_from,
+                "date_to": input.date_to,
             }),
         )
         .await
@@ -231,36 +167,6 @@ impl OzonMcp {
             input.store,
             "/v1/report/finance/realization/list",
             json!({}),
-        )
-        .await
-    }
-
-    /// Получает детальный отчёт о движении денежных средств за расчётный период Ozon.
-    #[tool(
-        name = "ozon_finance_cash_flow",
-        annotations(title = "Движение денежных средств Ozon", read_only_hint = true)
-    )]
-    pub(in crate::server) async fn finance_cash_flow(
-        &self,
-        identity: RequestIdentity,
-        Parameters(input): Parameters<FinanceCashFlowInput>,
-    ) -> Result<Json<OzonResult>, String> {
-        let (from, to) = validate_cash_flow_period(&input.date_from, &input.date_to)?;
-        if input.page == 0 {
-            return Err("page должен быть не меньше 1".to_owned());
-        }
-        validate_max_u32("page", input.page, MAX_PAGE)?;
-        validate_limit(input.page_size, 1_000)?;
-        self.request(
-            &identity,
-            input.store,
-            "/v1/finance/cash-flow-statement/list",
-            json!({
-                "date": { "from": from, "to": to },
-                "page": input.page,
-                "page_size": input.page_size,
-                "with_details": input.with_details,
-            }),
         )
         .await
     }

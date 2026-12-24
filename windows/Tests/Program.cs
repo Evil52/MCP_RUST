@@ -114,8 +114,16 @@ internal static class Program
                   !start.Environment.ContainsKey("MCP_HTTP_BIND"), "Isolated child process");
             Check(start.Environment.ContainsKey("SHOP_WB_TOKEN") == (profile.WbToken.Length > 0) &&
                   start.Environment.ContainsKey("SHOP_OZON_KEY") == (profile.OzonKey.Length > 0), "Per-store selection");
-            int count = await Server.Probe(start);
-            Console.WriteLine($"{profile.Groups()} => {count} MCP tools");
+            var tools = await Server.Probe(start);
+            foreach (var retired in new[] { "wb_orders", "wb_sales", "ozon_finance_transactions",
+                                             "ozon_finance_totals", "ozon_finance_cash_flow" })
+                Check(!tools.Contains(retired), $"Retired tool {retired} exposed");
+            foreach (var wb in new[] { "wb_order_feed", "wb_promotion_campaign_details", "wb_promotion_stats" })
+                Check(tools.Contains(wb) == (profile.WbToken.Length > 0), $"Wrong WB selection for {wb}");
+            foreach (var finance in new[] { "ozon_finance_balance", "ozon_finance_accrual_by_day",
+                                            "ozon_finance_accrual_postings", "ozon_finance_accrual_types" })
+                Check(tools.Contains(finance) == profile.Finance, $"Wrong finance selection for {finance}");
+            Console.WriteLine($"{profile.Groups()} => {tools.Count} MCP tools");
             profile.ServerHash = "changed";
             Reject(() => Server.StartInfo(dir, profile));
         }

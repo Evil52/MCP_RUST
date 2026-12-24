@@ -60,7 +60,7 @@ pub struct WbReportDownloadInput {
     pub download_id: String,
 }
 
-#[tool_router(router = recent_reads_router, vis = "pub(in crate::server)")]
+#[tool_router(router = order_feed_router, vis = "pub(in crate::server)")]
 impl OzonMcp {
     /// Лента заказов WB за последние 31 день, по времени текущего статуса.
     /// Одна единица товара на заказ; created, buyout, cancel, return,
@@ -83,7 +83,10 @@ impl OzonMcp {
             .map_err(|e| self.wb_error(&account, endpoint, &e))?;
         Ok(Self::wb_result(account, endpoint, data))
     }
+}
 
+#[tool_router(router = recent_reads_router, vis = "pub(in crate::server)")]
+impl OzonMcp {
     /// Расхождения заявленного и принятого количества поставки FBW.
     /// Только ID фактической поставки, не предварительного заказа. Чтение не
     /// подтверждает акт и не изменяет поставку. Категория токена «Поставки».
