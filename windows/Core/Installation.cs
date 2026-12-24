@@ -146,10 +146,10 @@ internal sealed class Installation(string dir, Client[] clients)
         files.Put(Settings, profile.Encrypt());
         var start = Server.Piped(Launcher);
         start.ArgumentList.Add("--stdio");
-        int count = await Server.Probe(start);
+        var tools = await Server.Probe(start);
         Register(files, edits);
         files.Commit();
-        return count;
+        return tools.Count;
     }
 
     public void Remove()
