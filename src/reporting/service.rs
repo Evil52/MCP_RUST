@@ -94,7 +94,7 @@ impl ReportWorkerConfig {
         let snapshot = registry
             .load()
             .context("MCP_ACCESS_CONFIG cannot be loaded")?;
-        let policy = DailyReportPolicy::from_slice(&policy_bytes, &snapshot)
+        let policy = DailyReportPolicy::from_slice(&policy_bytes, snapshot.as_ref())
             .context("DAILY_REPORT_POLICY is invalid")?;
         let artifact_root =
             lookup(ARTIFACT_ROOT_ENV).context("REPORT_ARTIFACT_ROOT is required")?;
@@ -191,7 +191,7 @@ impl ReportWorkerConfig {
 
     /// Performs the credential-free source preflight used by health checks.
     pub fn collection_plan(&self) -> Result<Vec<CollectionTarget>, CollectionPlanError> {
-        build_collection_plan(&self.policy, &self.registry)
+        build_collection_plan(&self.policy, self.registry.as_ref())
     }
 
     /// Resolves one manager preview exclusively through the validated policy.

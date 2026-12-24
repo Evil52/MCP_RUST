@@ -1,6 +1,6 @@
 # ADR 0002: Incremental Rust workspace boundaries
 
-- Status: accepted, with storage, marketplace types, optimizer, transport and API clients extracted
+- Status: accepted, with storage, marketplace types, optimizer, transport, API clients and reporting extracted
 - Date: 2026-09-09
 - Scope: source organization, build/test coverage; no deployment change
 
@@ -41,9 +41,9 @@ the observation time. The crate has no database, async runtime, marketplace
 client or Control dependency. Run `cargo test --locked -p mcp-ads-optimizer`
 to check the engine independently.
 
-`mcp_ozon::reporting::ads_optimizer` re-exports the engine. Snapshot
-preparation, published data, WB reports, the journal and CLI remain in
-the application. Dependencies point from the application to the engine.
+`mcp_ozon::reporting::ads_optimizer` re-exports the engine. The reporting
+crate owns snapshot preparation, published data, WB reports and the journal.
+The application owns the CLI.
 
 ### Shared transport
 
@@ -58,9 +58,9 @@ Loopback HTTP fixtures are enabled by dev-dependencies only.
 
 `mcp-ozon-client` owns the read-only Seller and Performance clients. Client
 errors, allowlists, throttling, token refresh and bounded checkpoint attempts
-travel with their tests. The application still owns the posting-sales fallback,
-report collectors and guarded writes. Its `ozon` and `ozon_performance` modules
-re-export the client APIs. Control can share the Performance pacing gate
+travel with their tests. Reports own posting-sales aggregation and the
+application owns guarded writes. The application re-exports the client APIs
+through `ozon` and `ozon_performance`. Control can share the Performance pacing gate
 without giving the read client an API for mutations.
 
 ### Wildberries API client
@@ -76,9 +76,38 @@ Client tests exercise vendor contracts in each crate. Tests that coordinate
 a client with an application report stay with the collector. The application
 enables synthetic clients through the `test-support` dev-dependency feature.
 
+### Reporting
+
+`mcp-reporting` owns the calendar and schedule, source adapters, checkpoints,
+snapshot validation and publication, financial reconciliation, KPI calculations,
+MCP read models, HTML/XLSX rendering, outbox and mail delivery. It uses both
+marketplace clients, shared transport, storage and the optimizer. It builds
+independently of the application, the MCP SDK and Control.
+
+`ReportRegistry` exposes the manager role, a borrowed account owner and the
+presence of marketplace bindings. The application implements it for the
+validated access registry. The collection planner sorts and deduplicates
+borrowed account IDs before allocating an owned ID for each output target.
+`mcp-marketplace-types::identifiers` supplies the same identifier grammar to
+registry validation and reporting.
+
+`mcp_ozon::reporting` preserves the old imports. The application still loads
+registry files and marketplace credentials, authorizes cost imports, configures
+workers and dispatches source and advertising history jobs. The HTTP readiness
+test stays with the application and uses a preconnected test database session.
+The test-only claim constructors and readiness fixture require `test-support`
+in downstream crates. The application enables this through a dev-dependency.
+
+Run the full reporting suite against a temporary PostgreSQL database with
+
+```sh
+./scripts/with-position-test-db.sh cargo test --locked -p mcp-reporting --lib \
+  --features allocation-profiling -- --include-ignored --test-threads=1
+```
+
 ## Remaining application boundaries
 
-Authentication, reporting, Control and the MCP server still share application
+Authentication, runtime configuration, Control and the MCP server share application
 interfaces. Extract further crates as their inputs and outputs become explicit.
 Keep dependencies one-way and verify each boundary with its own contract tests.
 Preserve existing type paths, tool names, schemas, access checks and the
