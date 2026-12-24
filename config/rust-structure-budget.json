@@ -20,7 +20,7 @@
     "src/control/wb/tests.rs": 1323,
     "src/http.rs": 2404,
     "src/server.rs": 1181,
-    "src/server/tests.rs": 10789,
+    "src/server/tests.rs": 10676,
     "tests/http_router.rs": 1111,
     "tests/reporting_postgres_outbox.rs": 1227,
     "tests/wb_automation_postgres.rs": 1929

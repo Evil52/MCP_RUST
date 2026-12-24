@@ -5,12 +5,11 @@ use super::super::{
     Json, MAX_ENUM_VALUE_CHARS, MAX_OFFSET, MAX_PRODUCT_FILTER_ITEMS, Parameters, RequestIdentity,
     WbAcceptanceCoefficientsInput, WbAccountInput, WbProductCardsInput, WbProductPricesInput,
     WbResult, WbSalesFunnelGroupedHistoryInput, WbSalesFunnelHistoryInput, WbSalesFunnelInput,
-    WbSellerWarehouseStocksInput, WbSellerWarehouseStocksResult, WbStatisticsReportInput,
-    WbTariffCommissionsInput, WbTariffDateInput, WbWarehouseStocksInput, json, parse_date, tool,
-    validate_count, validate_date_range, validate_flag, validate_limit, validate_max_u32,
-    validate_positive_ids, validate_string_list, validate_unique_positive_ids,
-    validate_unique_wb_signed_ids, validate_wb_change_date, wb_missing_stock_ids,
-    wb_product_cards_payload,
+    WbSellerWarehouseStocksInput, WbSellerWarehouseStocksResult, WbTariffCommissionsInput,
+    WbTariffDateInput, WbWarehouseStocksInput, json, parse_date, tool, validate_count,
+    validate_date_range, validate_limit, validate_max_u32, validate_positive_ids,
+    validate_string_list, validate_unique_positive_ids, validate_unique_wb_signed_ids,
+    wb_missing_stock_ids, wb_product_cards_payload,
 };
 use rmcp::tool_router;
 
@@ -266,50 +265,6 @@ impl OzonMcp {
             requested_chrt_ids: input.chrt_ids,
             missing_chrt_ids,
         }))
-    }
-
-    /// Получает read-only список заказов Wildberries, изменённых после `date_from`.
-    #[tool(
-        name = "wb_orders",
-        annotations(title = "Заказы Wildberries", read_only_hint = true)
-    )]
-    pub(in crate::server) async fn wb_orders(
-        &self,
-        identity: RequestIdentity,
-        Parameters(input): Parameters<WbStatisticsReportInput>,
-    ) -> Result<Json<WbResult>, String> {
-        validate_wb_change_date(&input.date_from)?;
-        validate_flag(input.flag)?;
-        let account = self.resolve_wb_account(&identity, input.account.as_deref())?;
-        let endpoint = "statistics:/api/v1/supplier/orders";
-        let data = self
-            .wb_client
-            .orders(&account, input.date_from, input.flag)
-            .await
-            .map_err(|error| self.wb_error(&account, endpoint, &error))?;
-        Ok(Self::wb_result(account, endpoint, data))
-    }
-
-    /// Получает read-only список продаж и возвратов Wildberries, изменённых после `date_from`.
-    #[tool(
-        name = "wb_sales",
-        annotations(title = "Продажи и возвраты Wildberries", read_only_hint = true)
-    )]
-    pub(in crate::server) async fn wb_sales(
-        &self,
-        identity: RequestIdentity,
-        Parameters(input): Parameters<WbStatisticsReportInput>,
-    ) -> Result<Json<WbResult>, String> {
-        validate_wb_change_date(&input.date_from)?;
-        validate_flag(input.flag)?;
-        let account = self.resolve_wb_account(&identity, input.account.as_deref())?;
-        let endpoint = "statistics:/api/v1/supplier/sales";
-        let data = self
-            .wb_client
-            .sales(&account, input.date_from, input.flag)
-            .await
-            .map_err(|error| self.wb_error(&account, endpoint, &error))?;
-        Ok(Self::wb_result(account, endpoint, data))
     }
 
     /// Получает read-only список карточек товаров Wildberries с безопасными фильтрами и курсором.

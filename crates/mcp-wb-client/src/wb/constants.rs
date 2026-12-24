@@ -2,7 +2,6 @@
 use std::time::Duration;
 
 pub const ANALYTICS_API_BASE_URL: &str = "https://seller-analytics-api.wildberries.ru";
-pub const STATISTICS_API_BASE_URL: &str = "https://statistics-api.wildberries.ru";
 pub const CONTENT_API_BASE_URL: &str = "https://content-api.wildberries.ru";
 pub const PRICES_API_BASE_URL: &str = "https://discounts-prices-api.wildberries.ru";
 pub const COMMON_API_BASE_URL: &str = "https://common-api.wildberries.ru";
@@ -21,8 +20,6 @@ pub const SELLER_WAREHOUSES_PATH: &str = "/api/v3/warehouses";
 pub const SELLER_STOCKS_PATH: &str = "/api/v3/stocks/{warehouseId}";
 pub const SELLER_INVENTORY_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(250);
 pub const MAX_SELLER_STOCK_CHRT_IDS: usize = 1_000;
-pub const ORDERS_PATH: &str = "/api/v1/supplier/orders";
-pub const SALES_PATH: &str = "/api/v1/supplier/sales";
 pub const PRODUCT_CARDS_PATH: &str = "/content/v2/get/cards/list";
 pub const PRODUCT_PRICES_PATH: &str = "/api/v2/list/goods/filter";
 pub const TARIFF_COMMISSIONS_PATH: &str = "/api/v1/tariffs/commission";
@@ -49,7 +46,6 @@ pub const MAX_GLOBAL_IN_FLIGHT_REQUESTS: usize = 8;
 pub const MAX_REQUEST_ID_BYTES: usize = 128;
 pub const PING_MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(10);
 pub const ANALYTICS_MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(20);
-pub const STATISTICS_MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(60);
 pub const CONTENT_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(600);
 pub const PRICES_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(600);
 pub const COMMISSION_MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(60);

@@ -662,8 +662,6 @@ async fn chatgpt_oauth_contract_is_request_scoped_on_the_mcp_wire() {
         "wb_seller_warehouses",
         "wb_seller_warehouse_stocks",
         "wb_seller_warehouses_stock_report",
-        "wb_orders",
-        "wb_sales",
         "wb_stores_status",
     ]);
     let actual_names = tools

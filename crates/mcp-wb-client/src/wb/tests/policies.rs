@@ -12,10 +12,6 @@ fn production_policy_is_endpoint_specific_and_has_a_total_deadline() {
         Duration::from_secs(20)
     );
     assert_eq!(
-        policy.interval(RequestClass::StatisticsReport),
-        Duration::from_secs(60)
-    );
-    assert_eq!(
         policy.interval(RequestClass::ContentReport),
         Duration::from_millis(600)
     );
@@ -76,11 +72,7 @@ fn production_policy_is_endpoint_specific_and_has_a_total_deadline() {
     ] {
         assert!(request_class.allows_automatic_retry());
     }
-    for request_class in [
-        RequestClass::StatisticsReport,
-        RequestClass::CommissionTariff,
-        RequestClass::SearchReport,
-    ] {
+    for request_class in [RequestClass::CommissionTariff, RequestClass::SearchReport] {
         assert!(!request_class.allows_automatic_retry());
     }
     assert_eq!(
@@ -94,10 +86,6 @@ fn production_policy_is_endpoint_specific_and_has_a_total_deadline() {
     assert_eq!(
         RequestClass::for_request(&Method::POST, SALES_FUNNEL_PATH),
         Some(RequestClass::AnalyticsReport)
-    );
-    assert_eq!(
-        RequestClass::for_request(&Method::GET, ORDERS_PATH),
-        Some(RequestClass::StatisticsReport)
     );
     assert_eq!(
         RequestClass::for_request(&Method::POST, PRODUCT_CARDS_PATH),
@@ -156,7 +144,6 @@ fn production_policy_is_endpoint_specific_and_has_a_total_deadline() {
 
     let urls = BaseUrls::production();
     assert_eq!(urls.base_url(ApiHost::Analytics), ANALYTICS_API_BASE_URL);
-    assert_eq!(urls.base_url(ApiHost::Statistics), STATISTICS_API_BASE_URL);
     assert_eq!(urls.base_url(ApiHost::Content), CONTENT_API_BASE_URL);
     assert_eq!(urls.base_url(ApiHost::Prices), PRICES_API_BASE_URL);
     assert_eq!(urls.base_url(ApiHost::Common), COMMON_API_BASE_URL);
@@ -274,20 +261,6 @@ fn endpoint_policy_table_matches_the_immutable_security_snapshot() {
             "analytics:/api/analytics/v1/stocks-report/wb-warehouses",
             ApiHost::Analytics,
             RequestClass::AnalyticsReport,
-        ),
-        (
-            Method::GET,
-            ORDERS_PATH,
-            "statistics:/api/v1/supplier/orders",
-            ApiHost::Statistics,
-            RequestClass::StatisticsReport,
-        ),
-        (
-            Method::GET,
-            SALES_PATH,
-            "statistics:/api/v1/supplier/sales",
-            ApiHost::Statistics,
-            RequestClass::StatisticsReport,
         ),
         (
             Method::POST,

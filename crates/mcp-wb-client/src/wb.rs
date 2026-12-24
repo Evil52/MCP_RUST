@@ -35,7 +35,7 @@ use constants::{
     MAX_REQUEST_ID_BYTES, MAX_RESPONSE_BODY_BYTES, MAX_RETRY_DELAY, MAX_SEARCH_ORDERS_PERIOD_DAYS,
     MAX_SEARCH_PRODUCT_PERIOD_DAYS, MAX_SEARCH_REPORT_LIMIT, MAX_SEARCH_REPORT_NM_IDS,
     MAX_SEARCH_REPORT_TEXTS, MAX_SEARCH_TEXT_BYTES, MAX_SELLER_STOCK_CHRT_IDS, MAX_WB_SIGNED_ID,
-    ORDERS_PATH, PING_MIN_REQUEST_INTERVAL, PING_PATH, POOL_IDLE_TIMEOUT, PRICES_API_BASE_URL,
+    PING_MIN_REQUEST_INTERVAL, PING_PATH, POOL_IDLE_TIMEOUT, PRICES_API_BASE_URL,
     PRICES_MIN_REQUEST_INTERVAL, PRODUCT_CARDS_PATH, PRODUCT_PRICES_PATH, PROMOTION_API_BASE_URL,
     PROMOTION_BALANCE_PATH, PROMOTION_BUDGET_PATH, PROMOTION_CAMPAIGN_MIN_REQUEST_INTERVAL,
     PROMOTION_CAMPAIGNS_PATH, PROMOTION_CLUSTER_BIDS_MIN_REQUEST_INTERVAL,
@@ -43,12 +43,11 @@ use constants::{
     PROMOTION_MINIMUM_BIDS_MIN_REQUEST_INTERVAL, PROMOTION_MINIMUM_BIDS_PATH,
     PROMOTION_RECOMMENDATIONS_MIN_REQUEST_INTERVAL, PROMOTION_RECOMMENDATIONS_PATH,
     PROMOTION_STATS_MIN_REQUEST_INTERVAL, PROMOTION_STATS_PATH, SALES_FUNNEL_GROUPED_HISTORY_PATH,
-    SALES_FUNNEL_HISTORY_PATH, SALES_FUNNEL_PATH, SALES_PATH, SEARCH_ORDERS_POSITIONS_PATH,
+    SALES_FUNNEL_HISTORY_PATH, SALES_FUNNEL_PATH, SEARCH_ORDERS_POSITIONS_PATH,
     SEARCH_PRODUCT_QUERIES_PATH, SEARCH_REPORT_MIN_REQUEST_INTERVAL,
     SELLER_INVENTORY_MIN_REQUEST_INTERVAL, SELLER_STOCKS_PATH, SELLER_WAREHOUSES_PATH,
-    STATISTICS_API_BASE_URL, STATISTICS_MIN_REQUEST_INTERVAL, TARIFF_BOXES_PATH,
-    TARIFF_COMMISSIONS_PATH, TARIFF_PALLETS_PATH, TARIFF_RETURNS_PATH, TCP_KEEPALIVE,
-    WAREHOUSE_STOCKS_PATH,
+    TARIFF_BOXES_PATH, TARIFF_COMMISSIONS_PATH, TARIFF_PALLETS_PATH, TARIFF_RETURNS_PATH,
+    TCP_KEEPALIVE, WAREHOUSE_STOCKS_PATH,
 };
 pub use finance::{WB_FINANCE_FIELDS, WbFinancePeriod};
 use finance_quota::FinanceAccess;
@@ -426,26 +425,6 @@ impl WbClient {
         .await
     }
 
-    pub async fn orders(
-        &self,
-        account: &str,
-        date_from: String,
-        flag: u8,
-    ) -> Result<Value, WbError> {
-        self.statistics_report(account, ORDERS_PATH, date_from, flag)
-            .await
-    }
-
-    pub async fn sales(
-        &self,
-        account: &str,
-        date_from: String,
-        flag: u8,
-    ) -> Result<Value, WbError> {
-        self.statistics_report(account, SALES_PATH, date_from, flag)
-            .await
-    }
-
     pub async fn product_cards(
         &self,
         account: &str,
@@ -794,23 +773,6 @@ impl WbClient {
     ) -> Result<Value, WbError> {
         self.request(account, Method::GET, path, Some(vec![("date", date)]), None)
             .await
-    }
-
-    async fn statistics_report(
-        &self,
-        account: &str,
-        path: &'static str,
-        date_from: String,
-        flag: u8,
-    ) -> Result<Value, WbError> {
-        self.request(
-            account,
-            Method::GET,
-            path,
-            Some(vec![("dateFrom", date_from), ("flag", flag.to_string())]),
-            None,
-        )
-        .await
     }
 
     /// Drives [`Self::request`] with an arbitrary method and path so the

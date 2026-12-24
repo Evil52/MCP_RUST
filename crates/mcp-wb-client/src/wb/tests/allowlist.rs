@@ -279,6 +279,8 @@ async fn only_allowlisted_read_only_wb_requests_can_reach_the_network() {
         (Method::GET, "/api/advert/v0/bids/recommendations/"),
         (Method::POST, "/adv/v0/normquery/get-bids/"),
         // Deprecated and neighboring read paths are not implicitly trusted.
+        (Method::GET, "/api/v1/supplier/orders"),
+        (Method::GET, "/api/v1/supplier/sales"),
         (Method::GET, "/api/advert/v2/adverts"),
         (Method::GET, "/adv/v3/fullstats"),
         (Method::POST, "/adv/v0/bids/min"),
@@ -327,12 +329,6 @@ async fn only_allowlisted_read_only_wb_requests_can_reach_the_network() {
         assert_eq!(
             RequestClass::for_request(&Method::POST, path),
             Some(RequestClass::AnalyticsReport)
-        );
-    }
-    for path in [ORDERS_PATH, SALES_PATH] {
-        assert_eq!(
-            RequestClass::for_request(&Method::GET, path),
-            Some(RequestClass::StatisticsReport)
         );
     }
     assert_eq!(

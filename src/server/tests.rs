@@ -2480,11 +2480,12 @@ async fn wildberries_payloads_are_redacted_before_reaching_the_model() {
         )
         .await,
     );
+    let now = Utc::now().to_rfc3339();
     let orders = result_text(
         &call_tool_over_http(
             server,
-            "wb_orders",
-            json!({"date_from": "2026-08-01", "flag": 0}),
+            "wb_order_feed",
+            json!({"query":{"date_from":now,"date_to":now}}),
         )
         .await,
     );
@@ -2761,7 +2762,7 @@ async fn wb_tools_apply_rbac_and_send_only_exact_read_only_contracts() {
         serde_json::from_str(text).unwrap()
     }
 
-    let (server, requests) = mock_wb_server_for("admin", 7);
+    let (server, requests) = mock_wb_server_for("admin", 6);
     let status = call_tool_over_http(server.clone(), "wb_stores_status", json!({})).await;
     let status = result_text(&status);
     assert_eq!(status["default_account"], json!("account_wb"));
@@ -2864,38 +2865,18 @@ async fn wb_tools_apply_rbac_and_send_only_exact_read_only_contracts() {
         json!("analytics:/api/analytics/v1/stocks-report/wb-warehouses")
     );
 
+    let now = Utc::now().to_rfc3339();
     let orders = result_text(
         &call_tool_over_http(
-            server.clone(),
-            "wb_orders",
-            json!({
-                "account": "account_wb",
-                "date_from": "2026-08-01T00:00:00Z",
-                "flag": 0
-            }),
+            server,
+            "wb_order_feed",
+            json!({"account":"account_wb","query":{"date_from":now,"date_to":now}}),
         )
         .await,
     );
     assert_eq!(
         orders["endpoint"],
-        json!("statistics:/api/v1/supplier/orders")
-    );
-
-    let sales = result_text(
-        &call_tool_over_http(
-            server,
-            "wb_sales",
-            json!({
-                "account": "account_wb",
-                "date_from": "2026-08-02",
-                "flag": 1
-            }),
-        )
-        .await,
-    );
-    assert_eq!(
-        sales["endpoint"],
-        json!("statistics:/api/v1/supplier/sales")
+        json!("analytics:/api/analytics/v1/order-feed")
     );
 
     let ping_request = requests.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -2955,14 +2936,9 @@ async fn wb_tools_apply_rbac_and_send_only_exact_read_only_contracts() {
         json!({"nmIds": [123_456], "chrtIds": [654_321], "limit": 100, "offset": 0})
     );
     let orders_request = requests.recv_timeout(Duration::from_secs(1)).unwrap();
-    assert!(orders_request.starts_with(
-        "GET /api/v1/supplier/orders?dateFrom=2026-08-01T00%3A00%3A00Z&flag=0 HTTP/1.1\r\n"
-    ));
-    let sales_request = requests.recv_timeout(Duration::from_secs(1)).unwrap();
-    assert!(
-        sales_request
-            .starts_with("GET /api/v1/supplier/sales?dateFrom=2026-08-02&flag=1 HTTP/1.1\r\n")
-    );
+    let (path, body) = request_path_and_body(&orders_request);
+    assert_eq!(path, "/api/analytics/v1/order-feed");
+    assert_eq!(body["selectedPeriod"], json!({"start":now,"end":now}));
     assert!(requests.try_recv().is_err());
 
     let (manager, denied_requests) = mock_wb_server_for("manager", 0);
@@ -2980,7 +2956,6 @@ async fn wb_tools_apply_rbac_and_send_only_exact_read_only_contracts() {
         vec![
             (401, "{}".to_owned()),
             (403, "{}".to_owned()),
-            (500, "{}".to_owned()),
             (500, "{}".to_owned()),
             (500, "{}".to_owned()),
             (500, "{}".to_owned()),
@@ -3030,20 +3005,13 @@ async fn wb_tools_apply_rbac_and_send_only_exact_read_only_contracts() {
     .await;
     assert!(stocks_error.contains("kind=upstream_http_error"));
     let orders_error = call_tool_over_http(
-        errors.clone(),
-        "wb_orders",
-        json!({"date_from": "2026-08-01", "flag": 0}),
+        errors,
+        "wb_order_feed",
+        json!({"query":{"date_from":now,"date_to":now}}),
     )
     .await;
     assert!(orders_error.contains("kind=upstream_http_error"));
-    let sales_error = call_tool_over_http(
-        errors,
-        "wb_sales",
-        json!({"date_from": "2026-08-01", "flag": 1}),
-    )
-    .await;
-    assert!(sales_error.contains("kind=upstream_http_error"));
-    for _ in 0..7 {
+    for _ in 0..6 {
         error_requests.recv_timeout(Duration::from_secs(1)).unwrap();
     }
     assert!(error_requests.try_recv().is_err());
@@ -4501,33 +4469,6 @@ async fn wb_extended_inputs_fail_closed_before_network() {
         .expect("oversized chrt_ids must be rejected");
     assert!(error.contains("chrt_ids"));
 
-    let report = WbStatisticsReportInput {
-        account: Some("account_wb".to_owned()),
-        date_from: "not-a-date".to_owned(),
-        flag: 0,
-    };
-    let error = server
-        .wb_orders(RequestIdentity::dev(), Parameters(report))
-        .await
-        .err()
-        .expect("malformed dateFrom must be rejected");
-    assert!(error.contains("RFC3339"));
-
-    let report = WbStatisticsReportInput {
-        account: Some("account_wb".to_owned()),
-        date_from: "2026-08-01T00:00:00".to_owned(),
-        flag: 2,
-    };
-    let error = server
-        .wb_sales(RequestIdentity::dev(), Parameters(report))
-        .await
-        .err()
-        .expect("flag outside 0..=1 must be rejected");
-    assert!(error.contains("0 или 1"));
-
-    assert!(validate_wb_change_date("2026-08-01").is_ok());
-    assert!(validate_wb_change_date("2026-08-01T00:00:00Z").is_ok());
-    assert!(validate_wb_change_date("2026-08-01T00:00:00").is_ok());
     assert!(requests.try_recv().is_err());
 }
 
@@ -4742,16 +4683,6 @@ async fn every_wildberries_tool_denies_a_foreign_account_before_any_network_call
         chrt_ids: vec![654_321],
         limit: 100,
         offset: 0,
-    });
-    assert_denied_before_network!(wb_orders, |account| WbStatisticsReportInput {
-        account,
-        date_from: "2026-08-01T00:00:00Z".to_owned(),
-        flag: 0,
-    });
-    assert_denied_before_network!(wb_sales, |account| WbStatisticsReportInput {
-        account,
-        date_from: "2026-08-02".to_owned(),
-        flag: 1,
     });
     assert_denied_before_network!(wb_product_cards, |account| WbProductCardsInput {
         account,
@@ -5368,50 +5299,6 @@ async fn every_bounded_wildberries_tool_input_is_rejected_before_any_network_cal
                 chrt_ids: Vec::new(),
                 limit,
                 offset,
-            },
-            expected,
-            why
-        );
-    }
-
-    // `flag` is a two-valued switch; `date_from` is bounded and non-blank.
-    assert_rejected!(
-        wb_orders,
-        WbStatisticsReportInput {
-            account: account(),
-            date_from: "2026-08-01".to_owned(),
-            flag: 2,
-        },
-        "flag",
-        "a flag outside 0..=1"
-    );
-    for (date_from, expected, why) in [
-        (String::new(), "не может быть пустым", "a blank date_from"),
-        (
-            " ".repeat(3),
-            "не может быть пустым",
-            "a whitespace-only date_from",
-        ),
-        // A *valid* RFC3339 timestamp padded with fractional digits past the
-        // 64-character bound. chrono parses it happily, so only the length
-        // bound stands between it and the upstream query string.
-        (
-            format!("2026-08-01T00:00:00.{}Z", "0".repeat(50)),
-            "не может быть длиннее 64",
-            "an over-long but well-formed date_from",
-        ),
-        (
-            "2026-13-01".to_owned(),
-            "YYYY-MM-DD или RFC3339",
-            "an impossible month",
-        ),
-    ] {
-        assert_rejected!(
-            wb_sales,
-            WbStatisticsReportInput {
-                account: account(),
-                date_from,
-                flag: 0,
             },
             expected,
             why

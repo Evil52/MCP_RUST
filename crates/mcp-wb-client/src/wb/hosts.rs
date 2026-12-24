@@ -3,13 +3,11 @@
 use super::{
     ANALYTICS_API_BASE_URL, ApiHost, COMMON_API_BASE_URL, CONTENT_API_BASE_URL,
     FINANCE_API_BASE_URL, MARKETPLACE_API_BASE_URL, PRICES_API_BASE_URL, PROMOTION_API_BASE_URL,
-    STATISTICS_API_BASE_URL,
 };
 
 #[derive(Debug, Clone)]
 pub(super) struct BaseUrls {
     pub(super) analytics: String,
-    pub(super) statistics: String,
     pub(super) content: String,
     pub(super) prices: String,
     pub(super) common: String,
@@ -25,7 +23,6 @@ impl BaseUrls {
     pub(super) fn production() -> Self {
         Self {
             analytics: ANALYTICS_API_BASE_URL.to_owned(),
-            statistics: STATISTICS_API_BASE_URL.to_owned(),
             content: CONTENT_API_BASE_URL.to_owned(),
             prices: PRICES_API_BASE_URL.to_owned(),
             common: COMMON_API_BASE_URL.to_owned(),
@@ -43,7 +40,6 @@ impl BaseUrls {
         let common = common_base_url.trim_end_matches('/').to_owned();
         Self {
             analytics: analytics_base_url.trim_end_matches('/').to_owned(),
-            statistics: common.clone(),
             content: common.clone(),
             prices: common.clone(),
             common: common.clone(),
@@ -59,7 +55,6 @@ impl BaseUrls {
     pub(super) fn base_url(&self, host: ApiHost) -> &str {
         match host {
             ApiHost::Analytics => &self.analytics,
-            ApiHost::Statistics => &self.statistics,
             ApiHost::Content => &self.content,
             ApiHost::Prices => &self.prices,
             ApiHost::Common => &self.common,

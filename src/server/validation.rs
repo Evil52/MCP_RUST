@@ -6,7 +6,7 @@ use super::{
     MAX_REPORTING_HISTORY_DAYS, MAX_SUPPLY_ORDER_DROPOFF_WAREHOUSES, MAX_SUPPLY_ORDER_STATES,
     MAX_WB_MINIMUM_BID_NM_IDS, MAX_WB_PROMOTION_PERIOD_DAYS, MAX_WB_SEARCH_CLUSTER_PAIRS,
     MAX_WB_SEARCH_NM_IDS, MAX_WB_SEARCH_ORDERS_PERIOD_DAYS, MAX_WB_SEARCH_REPORT_PERIOD_DAYS,
-    MAX_WB_SEARCH_TEXT_BYTES, MAX_WB_SEARCH_TEXTS, MAX_WB_SIGNED_API_ID, NaiveDate, NaiveDateTime,
+    MAX_WB_SEARCH_TEXT_BYTES, MAX_WB_SEARCH_TEXTS, MAX_WB_SIGNED_API_ID, NaiveDate,
     REPORTING_INVALID_REQUEST, SupplyOrderListInput, SupplyOrderTimeslotRangeInput, Utc, Value,
     WbProductCardsInput, WbPromotionMinimumBidsInput, WbPromotionSearchClusterPair,
     WbSearchOrdersPositionsInput, WbSearchProductQueriesInput, json,
@@ -678,25 +678,6 @@ pub(super) fn wb_product_cards_payload(input: &WbProductCardsInput) -> Result<Va
     }
     settings.insert("cursor".to_owned(), Value::Object(cursor));
     Ok(json!({ "settings": settings }))
-}
-
-pub(super) fn validate_wb_change_date(value: &str) -> Result<(), String> {
-    validate_non_blank("date_from", value)?;
-    validate_max_chars("date_from", value, 64)?;
-    if NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
-        || chrono::DateTime::parse_from_rfc3339(value).is_ok()
-        || NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
-    {
-        return Ok(());
-    }
-    Err("date_from должен иметь формат YYYY-MM-DD или RFC3339".to_owned())
-}
-
-pub(super) fn validate_flag(flag: u8) -> Result<(), String> {
-    if flag > 1 {
-        return Err("flag должен быть равен 0 или 1".to_owned());
-    }
-    Ok(())
 }
 
 pub(super) fn validate_max_u32(field: &str, value: u32, maximum: u32) -> Result<(), String> {

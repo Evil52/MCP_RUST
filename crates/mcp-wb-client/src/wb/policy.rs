@@ -6,25 +6,24 @@ use super::{
     ACCEPTANCE_COEFFICIENTS_PATH, ACCEPTANCE_MIN_REQUEST_INTERVAL, ANALYTICS_MIN_REQUEST_INTERVAL,
     BASE_RETRY_DELAY, COMMISSION_MIN_REQUEST_INTERVAL, CONTENT_MIN_REQUEST_INTERVAL, Duration,
     FINANCE_DETAILS_PATH, FINANCE_MIN_REQUEST_INTERVAL, LOGISTICS_TARIFF_MIN_REQUEST_INTERVAL,
-    MAX_ATTEMPTS, MAX_LOGICAL_REQUEST_DURATION, MAX_RETRY_DELAY, Method, ORDERS_PATH,
-    PING_MIN_REQUEST_INTERVAL, PING_PATH, PRICES_MIN_REQUEST_INTERVAL, PRODUCT_CARDS_PATH,
-    PRODUCT_PRICES_PATH, PROMOTION_BALANCE_PATH, PROMOTION_BUDGET_PATH,
-    PROMOTION_CAMPAIGN_MIN_REQUEST_INTERVAL, PROMOTION_CAMPAIGNS_PATH,
-    PROMOTION_CLUSTER_BIDS_MIN_REQUEST_INTERVAL, PROMOTION_CLUSTER_BIDS_PATH,
-    PROMOTION_DETAILS_PATH, PROMOTION_MINIMUM_BIDS_MIN_REQUEST_INTERVAL,
-    PROMOTION_MINIMUM_BIDS_PATH, PROMOTION_RECOMMENDATIONS_MIN_REQUEST_INTERVAL,
-    PROMOTION_RECOMMENDATIONS_PATH, PROMOTION_STATS_MIN_REQUEST_INTERVAL, PROMOTION_STATS_PATH,
-    RetryPolicy, SALES_FUNNEL_GROUPED_HISTORY_PATH, SALES_FUNNEL_HISTORY_PATH, SALES_FUNNEL_PATH,
-    SALES_PATH, SEARCH_ORDERS_POSITIONS_PATH, SEARCH_PRODUCT_QUERIES_PATH,
-    SEARCH_REPORT_MIN_REQUEST_INTERVAL, SELLER_INVENTORY_MIN_REQUEST_INTERVAL, SELLER_STOCKS_PATH,
-    SELLER_WAREHOUSES_PATH, STATISTICS_MIN_REQUEST_INTERVAL, TARIFF_BOXES_PATH,
-    TARIFF_COMMISSIONS_PATH, TARIFF_PALLETS_PATH, TARIFF_RETURNS_PATH, WAREHOUSE_STOCKS_PATH,
+    MAX_ATTEMPTS, MAX_LOGICAL_REQUEST_DURATION, MAX_RETRY_DELAY, Method, PING_MIN_REQUEST_INTERVAL,
+    PING_PATH, PRICES_MIN_REQUEST_INTERVAL, PRODUCT_CARDS_PATH, PRODUCT_PRICES_PATH,
+    PROMOTION_BALANCE_PATH, PROMOTION_BUDGET_PATH, PROMOTION_CAMPAIGN_MIN_REQUEST_INTERVAL,
+    PROMOTION_CAMPAIGNS_PATH, PROMOTION_CLUSTER_BIDS_MIN_REQUEST_INTERVAL,
+    PROMOTION_CLUSTER_BIDS_PATH, PROMOTION_DETAILS_PATH,
+    PROMOTION_MINIMUM_BIDS_MIN_REQUEST_INTERVAL, PROMOTION_MINIMUM_BIDS_PATH,
+    PROMOTION_RECOMMENDATIONS_MIN_REQUEST_INTERVAL, PROMOTION_RECOMMENDATIONS_PATH,
+    PROMOTION_STATS_MIN_REQUEST_INTERVAL, PROMOTION_STATS_PATH, RetryPolicy,
+    SALES_FUNNEL_GROUPED_HISTORY_PATH, SALES_FUNNEL_HISTORY_PATH, SALES_FUNNEL_PATH,
+    SEARCH_ORDERS_POSITIONS_PATH, SEARCH_PRODUCT_QUERIES_PATH, SEARCH_REPORT_MIN_REQUEST_INTERVAL,
+    SELLER_INVENTORY_MIN_REQUEST_INTERVAL, SELLER_STOCKS_PATH, SELLER_WAREHOUSES_PATH,
+    TARIFF_BOXES_PATH, TARIFF_COMMISSIONS_PATH, TARIFF_PALLETS_PATH, TARIFF_RETURNS_PATH,
+    WAREHOUSE_STOCKS_PATH,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ApiHost {
     Analytics,
-    Statistics,
     Content,
     Prices,
     Common,
@@ -40,7 +39,6 @@ pub(super) enum ApiHost {
 pub(super) enum RequestClass {
     AnalyticsPing,
     AnalyticsReport,
-    StatisticsReport,
     ContentReport,
     PricesReport,
     CommissionTariff,
@@ -166,20 +164,6 @@ pub(super) const READ_ONLY_ENDPOINT_ALLOWLIST: &[EndpointPolicy] = &[
         label: "analytics:/api/analytics/v1/stocks-report/wb-warehouses",
         host: ApiHost::Analytics,
         request_class: RequestClass::AnalyticsReport,
-    },
-    EndpointPolicy {
-        method: Method::GET,
-        path: ORDERS_PATH,
-        label: "statistics:/api/v1/supplier/orders",
-        host: ApiHost::Statistics,
-        request_class: RequestClass::StatisticsReport,
-    },
-    EndpointPolicy {
-        method: Method::GET,
-        path: SALES_PATH,
-        label: "statistics:/api/v1/supplier/sales",
-        host: ApiHost::Statistics,
-        request_class: RequestClass::StatisticsReport,
     },
     EndpointPolicy {
         method: Method::POST,
@@ -356,7 +340,6 @@ impl RequestClass {
                 | Self::AnalyticsDownloadStatus
                 | Self::AnalyticsDownloadFile
                 | Self::AnalyticsDownloads
-                | Self::StatisticsReport
                 | Self::FbsOrders
                 | Self::PromotionCosts
                 | Self::PromotionPayments
@@ -381,7 +364,6 @@ impl RequestClass {
 pub(super) struct ClientPolicy {
     pub(super) ping_interval: Duration,
     pub(super) analytics_interval: Duration,
-    pub(super) statistics_interval: Duration,
     pub(super) content_interval: Duration,
     pub(super) prices_interval: Duration,
     pub(super) commission_interval: Duration,
@@ -432,7 +414,6 @@ impl ClientPolicy {
         Self {
             ping_interval: PING_MIN_REQUEST_INTERVAL,
             analytics_interval: ANALYTICS_MIN_REQUEST_INTERVAL,
-            statistics_interval: STATISTICS_MIN_REQUEST_INTERVAL,
             content_interval: CONTENT_MIN_REQUEST_INTERVAL,
             prices_interval: PRICES_MIN_REQUEST_INTERVAL,
             commission_interval: COMMISSION_MIN_REQUEST_INTERVAL,
@@ -476,7 +457,6 @@ impl ClientPolicy {
         Self {
             ping_interval: Duration::ZERO,
             analytics_interval: Duration::ZERO,
-            statistics_interval: Duration::ZERO,
             content_interval: Duration::ZERO,
             prices_interval: Duration::ZERO,
             commission_interval: Duration::ZERO,
@@ -522,7 +502,6 @@ impl ClientPolicy {
             RequestClass::AnalyticsDownloadFile => self.analytics_download_file_interval,
             RequestClass::AnalyticsPing => self.ping_interval,
             RequestClass::AnalyticsReport => self.analytics_interval,
-            RequestClass::StatisticsReport => self.statistics_interval,
             RequestClass::ContentReport => self.content_interval,
             RequestClass::PricesReport => self.prices_interval,
             RequestClass::CommissionTariff => self.commission_interval,

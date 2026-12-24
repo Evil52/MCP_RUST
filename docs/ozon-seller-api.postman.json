@@ -10144,20 +10144,22 @@
 					"response": []
 				},
 				{
-					"name": "wb_orders — GET /api/v1/supplier/orders",
+					"name": "wb_order_feed — POST /api/analytics/v1/order-feed",
 					"request": {
-						"method": "GET",
-						"url": "https://statistics-api.wildberries.ru/api/v1/supplier/orders?dateFrom={{wbDateFrom}}&flag=0",
-						"description": "Read-only заказы, изменённые после dateFrom. Runtime: wb_orders."
-					},
-					"response": []
-				},
-				{
-					"name": "wb_sales — GET /api/v1/supplier/sales",
-					"request": {
-						"method": "GET",
-						"url": "https://statistics-api.wildberries.ru/api/v1/supplier/sales?dateFrom={{wbDateFrom}}&flag=0",
-						"description": "Read-only продажи и возвраты, изменённые после dateFrom. Runtime: wb_sales."
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json",
+								"type": "text"
+							}
+						],
+						"url": "https://seller-analytics-api.wildberries.ru/api/analytics/v1/order-feed",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"selectedPeriod\": {\n    \"start\": \"{{wbDateFrom}}T00:00:00+03:00\",\n    \"end\": \"{{wbDateTo}}T23:59:59+03:00\"\n  },\n  \"pagination\": {\n    \"limit\": 1000,\n    \"offset\": 0\n  },\n  \"nmIds\": [],\n  \"subjectIds\": [],\n  \"tagIds\": [],\n  \"brandNames\": []\n}"
+						},
+						"description": "Лента заказов за последние 31 день. Для следующих страниц сохраните snapshotTime и увеличьте offset."
 					},
 					"response": []
 				},
