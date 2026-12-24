@@ -157,6 +157,46 @@ fn mode_parses_only_the_documented_values() {
 }
 
 #[test]
+fn flattened_wb_results_move_the_original_tree_and_match_rmcp() {
+    fn check<T: Serialize + JsonSchema + 'static>(wrap: impl Fn(WbResult) -> T) {
+        let data = catalog(4);
+        let original = data["items"].as_array().unwrap().as_ptr();
+        let actual = ours(wrap(wb(data)));
+        assert_eq!(actual, theirs(wrap(wb(catalog(4)))));
+        let structured = actual.structured_content.unwrap();
+        assert_eq!(
+            structured["data"]["items"].as_array().unwrap().as_ptr(),
+            original
+        );
+    }
+
+    check(|source| FbsOrdersPage {
+        source,
+        next_cursor: Some(5),
+        page_is_last: false,
+        date_from: 1,
+        date_to: 2,
+    });
+    check(|source| FbsStatusesResult {
+        source,
+        missing_order_ids: vec![5],
+        complete_for_requested_ids: false,
+    });
+    check(|source| WbSellerStockReportResult {
+        source,
+        inventory_scope: "seller",
+        observation_kind: "current",
+        upstream_refresh_interval_seconds: 3600,
+        limit: 10,
+        offset: 0,
+        returned_rows: 4,
+        next_offset: None,
+        page_is_last: true,
+        missing_rows_mean_zero: false,
+    });
+}
+
+#[test]
 fn json_mode_matches_rmcp_json_for_moved_and_copied_results() {
     assert_eq!(ours(ozon(catalog(40))), theirs(ozon(catalog(40))));
     assert_eq!(ours(wb(catalog(40))), theirs(wb(catalog(40))));

@@ -1328,7 +1328,7 @@ fn validate_facts(facts: &CollectedFacts) -> Result<(), PostgresCollectorError> 
         CollectedFacts::PostingMovement(facts) => replenishment::validate_postings(facts),
         CollectedFacts::Stocks(facts) => ensure_unique(
             facts,
-            |fact| (fact.sku, fact.warehouse_id.clone()),
+            |fact| (fact.sku, fact.warehouse_id.as_str()),
             |fact| {
                 fact.sku > 0
                     && fits_i64(fact.sku)
@@ -1377,9 +1377,9 @@ fn validate_advertising_expenses(
     )
 }
 
-fn ensure_unique<T, K: Ord>(
-    facts: &[T],
-    key: impl Fn(&T) -> K,
+fn ensure_unique<'a, T, K: Ord>(
+    facts: &'a [T],
+    key: impl Fn(&'a T) -> K,
     valid: impl Fn(&T) -> bool,
 ) -> Result<(), PostgresCollectorError> {
     let mut seen = BTreeSet::new();

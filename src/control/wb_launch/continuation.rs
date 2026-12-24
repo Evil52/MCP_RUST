@@ -39,7 +39,7 @@ impl Approval {
 }
 
 pub(super) fn validate(directory: &Path, value: &Value) -> Result<()> {
-    let manifest: Manifest = serde_json::from_value(value.clone())?;
+    let manifest = Manifest::deserialize(value)?;
     let approval = manifest
         .continue_created
         .as_ref()
@@ -61,8 +61,8 @@ pub(super) fn validate(directory: &Path, value: &Value) -> Result<()> {
     }
     // Keep the original failed attempt linked too, not just the successful one.
     super::journal::validate_recreate(directory, &records[0])?;
-    let previous: Manifest = serde_json::from_value(records[0].clone())?;
-    let attempted_at: DateTime<Utc> = serde_json::from_value(records[1]["attempted_at"].clone())?;
+    let previous = Manifest::deserialize(&records[0])?;
+    let attempted_at: DateTime<Utc> = Deserialize::deserialize(&records[1]["attempted_at"])?;
     ensure!(
         previous.continue_created.is_none()
             && previous.scope == LaunchScope::CreateOnly

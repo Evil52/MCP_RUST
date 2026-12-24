@@ -6,7 +6,7 @@ use super::{
 /// Retain existing eligible baselines first, then share available headroom
 /// proportionally to bounded test increments. No causal profit forecast is
 /// implied by this deterministic allocation.
-pub(super) fn allocate(
+pub fn allocate(
     policy: &OptimizerPolicy,
     rows: &mut [ProductRecommendation],
 ) -> Result<(), OptimizerError> {

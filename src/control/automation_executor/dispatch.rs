@@ -11,9 +11,8 @@ impl WbAutomationExecutor {
         &self,
         pending: &PendingAction,
     ) -> Result<PostgresWriteResult> {
-        let expected = pending.clone();
         let state_path = self.state_directory.join("execution-state.json");
-        let permit = move || async move { verify_pending_permit(&state_path, &expected) };
+        let permit = move || async move { verify_pending_permit(&state_path, pending) };
         let result = match &pending.kind {
             PendingActionKind::ChangeBids { changes } => {
                 let prepared = changes

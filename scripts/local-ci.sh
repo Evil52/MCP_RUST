@@ -34,6 +34,8 @@ cargo test --locked --workspace --all-targets --all-features -- --test-threads=1
 
 echo "==> Clippy"
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+# Distinguish shared handles from data copies in production targets.
+cargo clippy --locked --workspace --lib --bins --all-features -- -D clippy::clone_on_ref_ptr
 
 echo "==> Documentation"
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features

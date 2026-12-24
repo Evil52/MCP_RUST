@@ -192,11 +192,11 @@ impl OzonReportTransport for OzonClientReportTransport {
             retry_local_overload(path, || async {
                 let result = if self.durable_retry {
                     self.client
-                        .post_checkpoint_page(&self.store, path, request.payload.clone())
+                        .post_checkpoint_page(&self.store, path, &request.payload)
                         .await
                 } else {
                     self.client
-                        .post_queued(&self.store, path, request.payload.clone())
+                        .post_queued(&self.store, path, &request.payload)
                         .await
                 };
                 result

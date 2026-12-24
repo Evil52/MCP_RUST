@@ -4,7 +4,7 @@ pub(super) mod ads_analysis;
 pub(super) mod advertising_history;
 mod directory;
 pub(super) mod finance;
-mod operational_reads;
+pub(super) mod operational_reads;
 pub(super) mod orders;
 mod ozon_actions;
 mod ozon_advertising;
@@ -18,7 +18,7 @@ mod wb_advertising;
 mod wb_catalog;
 mod wb_read_coverage;
 mod wb_report;
-mod wb_stock_report;
+pub(super) mod wb_stock_report;
 
 use std::collections::BTreeSet;
 

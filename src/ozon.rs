@@ -548,7 +548,7 @@ impl OzonClient {
         path: &'static str,
         payload: Value,
     ) -> Result<Value, OzonError> {
-        self.post_with_analytics_pacing(store, path, payload, AnalyticsPacingMode::FailFast)
+        self.post_with_analytics_pacing(store, path, &payload, AnalyticsPacingMode::FailFast)
             .await
     }
 
@@ -561,9 +561,9 @@ impl OzonClient {
         &self,
         store: &StoreId,
         path: &'static str,
-        payload: Value,
+        payload: impl std::borrow::Borrow<Value>,
     ) -> Result<Value, OzonError> {
-        self.post_with_analytics_pacing(store, path, payload, AnalyticsPacingMode::Queue)
+        self.post_with_analytics_pacing(store, path, payload.borrow(), AnalyticsPacingMode::Queue)
             .await
     }
 
@@ -571,7 +571,7 @@ impl OzonClient {
         &self,
         store: &StoreId,
         path: &'static str,
-        payload: Value,
+        payload: &Value,
         pacing_mode: AnalyticsPacingMode,
     ) -> Result<Value, OzonError> {
         // Enforced here, at the only point where a request can leave the
@@ -591,7 +591,7 @@ impl OzonClient {
         };
         let deadline = TokioInstant::now() + self.request_deadline.saturating_add(pacing_allowance);
         let pending = if path == ANALYTICS_DATA_PATH {
-            let key = analytics_cache::key(store, &payload);
+            let key = analytics_cache::key(store, payload);
             let lookup = timeout_at(deadline, self.analytics_cache.lookup(&key))
                 .await
                 .map_err(|_| OzonError::DeadlineExceeded)?;
@@ -603,11 +603,11 @@ impl OzonClient {
             None
         };
         let value = self
-            .request_within_deadline(store, path, Some(&payload), deadline, pacing_mode)
+            .request_within_deadline(store, path, Some(payload), deadline, pacing_mode)
             .await?;
         if let Some((key, _guard)) = pending {
             // A delayed cache write must not turn a successful response into a timeout.
-            let _ = timeout_at(deadline, self.analytics_cache.insert(key, value.clone())).await;
+            let _ = timeout_at(deadline, self.analytics_cache.insert(key, &value)).await;
         }
         Ok(value)
     }
@@ -1665,7 +1665,7 @@ mod tests {
             let store = StoreId::from("ofk");
             assert!(matches!(
                 client
-                    .post_checkpoint_page(&store, "/v1/product/import", serde_json::json!({}))
+                    .post_checkpoint_page(&store, "/v1/product/import", &serde_json::json!({}))
                     .await,
                 Err(OzonError::EndpointNotAllowed(_))
             ));
@@ -1674,14 +1674,14 @@ mod tests {
                     .post_checkpoint_page(
                         &StoreId::from("unknown"),
                         "/v1/rating/summary",
-                        serde_json::json!({})
+                        &serde_json::json!({})
                     )
                     .await,
                 Err(OzonError::MissingCredentials(_))
             ));
             let result = tokio::time::timeout(
                 Duration::from_secs(2),
-                client.post_checkpoint_page(&store, "/v1/rating/summary", serde_json::json!({})),
+                client.post_checkpoint_page(&store, "/v1/rating/summary", &serde_json::json!({})),
             )
             .await
             .expect("durable owner must receive the vendor pause immediately");
@@ -2263,8 +2263,8 @@ mod tests {
         let payload = serde_json::json!({"limit": 10, "offset": 0});
         let store = StoreId::from("ofk");
 
-        let first = client.post_queued(&store, ANALYTICS_DATA_PATH, payload.clone());
-        let second = client.post_queued(&store, ANALYTICS_DATA_PATH, payload.clone());
+        let first = client.post_queued(&store, ANALYTICS_DATA_PATH, &payload);
+        let second = client.post_queued(&store, ANALYTICS_DATA_PATH, &payload);
         let (first, second) = tokio::join!(first, second);
 
         assert_eq!(first.unwrap(), second.unwrap());

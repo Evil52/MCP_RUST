@@ -491,7 +491,7 @@ async fn generate_batch(
         config.artifact_store(),
         outbox,
         candidate.batch_id,
-        &report.bundle,
+        report.bundle,
     )
     .await?;
     tracing::info!(

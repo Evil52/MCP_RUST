@@ -20,7 +20,8 @@ impl OzonMcp {
         identity: RequestIdentity,
         Parameters(_input): Parameters<EmptyInput>,
     ) -> Result<Json<StoresResult>, String> {
-        let (registry, actor) = self.access_context(&identity)?;
+        let registry = self.access_registry(&identity)?;
+        let actor = self.request_actor(&identity, &registry)?;
         let accessible_stores: Vec<_> = registry
             .accounts
             .iter()
@@ -28,7 +29,7 @@ impl OzonMcp {
             .filter(|(account, _)| actor.can_access_account(account))
             .collect();
         Ok(Json(StoresResult {
-            actor: Self::actor_status(&actor),
+            actor: Self::actor_status(actor),
             default_store: (accessible_stores.len() == 1)
                 .then(|| accessible_stores[0].1.store_id.clone()),
             access_mode: "server-side RBAC, read-only allowlist",
@@ -65,14 +66,15 @@ impl OzonMcp {
         identity: RequestIdentity,
         Parameters(_input): Parameters<EmptyInput>,
     ) -> Result<Json<WbStoresResult>, String> {
-        let (registry, actor) = self.access_context(&identity)?;
+        let registry = self.access_registry(&identity)?;
+        let actor = self.request_actor(&identity, &registry)?;
         let accessible_accounts: Vec<_> = registry
             .accounts
             .iter()
             .filter(|account| account.wildberries.is_some() && actor.can_access_account(account))
             .collect();
         Ok(Json(WbStoresResult {
-            actor: Self::actor_status(&actor),
+            actor: Self::actor_status(actor),
             default_account: (accessible_accounts.len() == 1)
                 .then(|| accessible_accounts[0].id.clone()),
             access_mode: "server-side RBAC, explicit read-only WB methods",
@@ -104,9 +106,10 @@ impl OzonMcp {
         identity: RequestIdentity,
         Parameters(_input): Parameters<EmptyInput>,
     ) -> Result<Json<AccountsResult>, String> {
-        let (registry, actor) = self.access_context(&identity)?;
+        let registry = self.access_registry(&identity)?;
+        let actor = self.request_actor(&identity, &registry)?;
         Ok(Json(AccountsResult {
-            actor: Self::actor_status(&actor),
+            actor: Self::actor_status(actor),
             accounts: registry
                 .accounts
                 .iter()
@@ -166,7 +169,8 @@ impl OzonMcp {
         identity: RequestIdentity,
         Parameters(_input): Parameters<EmptyInput>,
     ) -> Result<Json<MembersResult>, String> {
-        let (registry, actor) = self.access_context(&identity)?;
+        let registry = self.access_registry(&identity)?;
+        let actor = self.request_actor(&identity, &registry)?;
         let members = registry
             .actors
             .iter()
@@ -201,7 +205,7 @@ impl OzonMcp {
             })
             .collect();
         Ok(Json(MembersResult {
-            actor: Self::actor_status(&actor),
+            actor: Self::actor_status(actor),
             members,
         }))
     }

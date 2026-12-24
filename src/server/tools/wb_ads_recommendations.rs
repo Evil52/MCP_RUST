@@ -87,7 +87,8 @@ impl OzonMcp {
         if snapshot.rows.len() as u64 != snapshot.total_rows {
             return Err("WB_RECOMMENDATIONS_INVALID_SNAPSHOT".into());
         }
-        serde_json::to_value(snapshot).map_err(|_| "WB_RECOMMENDATIONS_SERIALIZATION".into())
+        super::super::tool_output::into_structured_value(snapshot)
+            .map_err(|_| "WB_RECOMMENDATIONS_SERIALIZATION".into())
     }
 }
 

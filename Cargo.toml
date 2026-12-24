@@ -8,14 +8,16 @@ default-run = "mcp-ozon"
 autobins = false
 
 [workspace]
-members = [".", "crates/mcp-storage", "crates/mcp-marketplace-types"]
-default-members = [".", "crates/mcp-storage", "crates/mcp-marketplace-types"]
+members = [".", "crates/mcp-storage", "crates/mcp-marketplace-types", "crates/mcp-ads-optimizer"]
+default-members = [".", "crates/mcp-storage", "crates/mcp-marketplace-types", "crates/mcp-ads-optimizer"]
 exclude = ["vendor/rmcp", "vendor/rust_xlsxwriter"]
 resolver = "3"
 
 [features]
 default = ["runtime-binaries"]
 runtime-binaries = []
+# Only the unit-test executable can replace mimalloc with the measuring allocator.
+allocation-profiling = []
 
 [[bin]]
 name = "mcp-ozon"
@@ -117,11 +119,13 @@ dbg_macro = "deny"
 mem_forget = "deny"
 missing_const_for_fn = "deny"
 redundant_clone = "deny"
+rc_buffer = "deny"
 significant_drop_in_scrutinee = "deny"
 todo = "deny"
 unimplemented = "deny"
 
 [dependencies]
+mcp-ads-optimizer = { version = "=0.1.0", path = "crates/mcp-ads-optimizer" }
 mcp-marketplace-types = { version = "=0.1.0", path = "crates/mcp-marketplace-types" }
 mcp-storage = { version = "=0.1.0", path = "crates/mcp-storage" }
 anyhow = "1"
@@ -158,6 +162,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+allocation-counter = "0.8.1"
 flate2 = "1"
 # Paused/advanced clocks exist only for tests; production builds keep tokio's
 # plain clock path.

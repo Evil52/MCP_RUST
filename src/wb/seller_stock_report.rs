@@ -76,24 +76,42 @@ impl WbClient {
         if count > limit {
             return Err(invalid_page());
         }
-        let mut seen = BTreeSet::new();
-        for item in items {
-            let row: StockRow = serde_json::from_value(item.clone()).map_err(|_| invalid_page())?;
-            if [row.nm_id, row.chrt_id, row.warehouse_id]
-                .iter()
-                .any(|id| *id == 0 || *id > MAX_WB_SIGNED_ID)
-                || row.quantity > MAX_WB_SIGNED_ID
-                || !seen.insert((row.chrt_id, row.warehouse_id))
-                || (!nm_ids.is_empty() && !nm_ids.contains(&row.nm_id))
-                || (!chrt_ids.is_empty() && !chrt_ids.contains(&row.chrt_id))
-            {
-                return Err(invalid_page());
-            }
-        }
+        validate_items(items, nm_ids, chrt_ids)?;
         Ok(SellerStockReportPage {
             data,
             returned_rows: count,
             next_offset: (count == limit).then_some(offset + count),
         })
     }
+}
+
+fn validate_items(items: &[Value], nm_ids: &[u64], chrt_ids: &[u64]) -> Result<(), WbError> {
+    let mut seen = BTreeSet::new();
+    for item in items {
+        let row = StockRow::deserialize(item).map_err(|_| invalid_page())?;
+        if [row.nm_id, row.chrt_id, row.warehouse_id]
+            .iter()
+            .any(|id| *id == 0 || *id > MAX_WB_SIGNED_ID)
+            || row.quantity > MAX_WB_SIGNED_ID
+            || !seen.insert((row.chrt_id, row.warehouse_id))
+            || (!nm_ids.is_empty() && !nm_ids.contains(&row.nm_id))
+            || (!chrt_ids.is_empty() && !chrt_ids.contains(&row.chrt_id))
+        {
+            return Err(invalid_page());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "allocation-profiling"))]
+#[test]
+fn ownership_profile_stock_page() {
+    let rows = (1..=SELLER_STOCK_REPORT_PAGE_LIMIT)
+        .map(|id| json!({"nmId":id, "chrtId":id, "warehouseId":42, "quantity":100}))
+        .collect::<Vec<_>>();
+    let stats = crate::test_support::profile("WB 1000 items", || {
+        validate_items(std::hint::black_box(&rows), &[], &[]).unwrap();
+    });
+    // The uniqueness index allocates nodes. Cloning even one JSON field per row exceeds this budget.
+    assert!(stats.count_total < 500, "{stats:?}");
 }

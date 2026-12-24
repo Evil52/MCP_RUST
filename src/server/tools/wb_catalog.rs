@@ -253,7 +253,7 @@ impl OzonMcp {
         let endpoint = "marketplace:/api/v3/stocks/{warehouseId}";
         let data = self
             .wb_client
-            .seller_warehouse_stocks(&account, input.warehouse_id, input.chrt_ids.clone())
+            .seller_warehouse_stocks(&account, input.warehouse_id, &input.chrt_ids)
             .await
             .map_err(|error| self.wb_error(&account, endpoint, &error))?;
         let missing_chrt_ids = wb_missing_stock_ids(&data, &input.chrt_ids)?;

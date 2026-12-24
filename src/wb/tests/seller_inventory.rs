@@ -30,7 +30,7 @@ async fn seller_inventory_uses_only_marketplace_host_and_current_chrt_id_contrac
         0
     );
     client
-        .seller_warehouse_stocks("account", 13, (1..=1_000).collect())
+        .seller_warehouse_stocks("account", 13, (1..=1_000).collect::<Vec<_>>())
         .await
         .unwrap();
     assert!(

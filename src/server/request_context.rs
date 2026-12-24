@@ -1,5 +1,8 @@
 //! Verified identity and registry attached to an MCP request.
-use super::{AccessRegistry, Arc, AuthenticatedActor, RequestContext, RequestRegistry, RoleServer};
+use super::{
+    AccessRegistry, Actor, Arc, AuthenticatedActor, OzonMcp, RequestContext, RequestIdentity,
+    RequestRegistry, RoleServer, config_error,
+};
 
 pub(super) fn authenticated_actor(
     context: &RequestContext<RoleServer>,
@@ -31,4 +34,32 @@ pub(super) fn request_headers(context: &RequestContext<RoleServer>) -> axum::htt
         .extensions
         .get::<axum::http::request::Parts>()
         .map_or_default(|parts| parts.headers.clone())
+}
+
+impl OzonMcp {
+    pub(super) fn access_registry(
+        &self,
+        identity: &RequestIdentity,
+    ) -> Result<Arc<AccessRegistry>, String> {
+        match identity.registry.as_ref() {
+            Some(RequestRegistry::Loaded(registry)) => Ok(Arc::clone(registry)),
+            Some(RequestRegistry::Failed(error)) => Err(error.clone()),
+            None => self.registry_without_request_snapshot(),
+        }
+    }
+
+    pub(super) fn request_actor<'a>(
+        &self,
+        identity: &RequestIdentity,
+        registry: &'a AccessRegistry,
+    ) -> Result<&'a Actor, String> {
+        let actor_id = identity
+            .actor_id
+            .as_deref()
+            .or(self.default_actor_id.as_deref())
+            .ok_or_else(|| "ACCESS_DENIED: отсутствует проверенная идентичность".to_owned())?;
+        registry
+            .actor(actor_id)
+            .map_err(|error| config_error(&error))
+    }
 }

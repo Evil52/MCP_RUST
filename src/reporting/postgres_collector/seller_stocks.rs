@@ -75,7 +75,7 @@ pub(super) async fn insert_fbw(
     let skus = collect_i64(facts.iter().map(|fact| fact.sku))?;
     let warehouse_ids = facts
         .iter()
-        .map(|fact| fact.warehouse_id.clone())
+        .map(|fact| fact.warehouse_id.as_str())
         .collect::<Vec<_>>();
     let sellable_units = facts
         .iter()

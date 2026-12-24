@@ -1579,11 +1579,11 @@ pub(super) fn plan_from_row(row: &Row) -> Result<WbControlPlan, PlanStoreError> 
         },
         status: WbPlanStatus::from_db(row.get::<_, &str>(12))?,
         approval,
-        requested: serde_json::from_str::<Vec<WbBidChange>>(&row.get::<_, String>(13))
+        requested: serde_json::from_str::<Vec<WbBidChange>>(row.get::<_, &str>(13))
             .map_err(|_| PlanStoreError::Unavailable)?,
-        changes: serde_json::from_str::<Vec<WbPreparedBidChange>>(&row.get::<_, String>(14))
+        changes: serde_json::from_str::<Vec<WbPreparedBidChange>>(row.get::<_, &str>(14))
             .map_err(|_| PlanStoreError::Unavailable)?,
-        before: serde_json::from_str::<WbCampaignBidSnapshot>(&row.get::<_, String>(15))
+        before: serde_json::from_str::<WbCampaignBidSnapshot>(row.get::<_, &str>(15))
             .map_err(|_| PlanStoreError::Unavailable)?,
         created_at: row.get(16),
         expires_at: row.get(17),

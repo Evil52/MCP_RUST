@@ -75,14 +75,13 @@ pub async fn persist_and_mark_ready(
     store: &LocalArtifactStore,
     outbox: &PostgresOutboxRepository,
     batch_id: i64,
-    bundle: &ReportBundle,
+    bundle: ReportBundle,
 ) -> Result<PersistedArtifactReceipt, ArtifactPublicationError> {
     outbox
         .verify_generation_artifact(batch_id, &bundle.artifact)
         .await
         .map_err(map_outbox)?;
     let store = store.clone();
-    let bundle = bundle.clone();
     let receipt = tokio::task::spawn_blocking(move || store.persist(&bundle))
         .await
         .map_err(|_| ArtifactPublicationError::Storage)?

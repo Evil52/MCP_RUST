@@ -1,6 +1,6 @@
 # ADR 0002: Incremental Rust workspace boundaries
 
-- Status: accepted; storage and marketplace value types extracted
+- Status: accepted, with storage, marketplace value types and the optimizer core extracted
 - Date: 2026-09-09
 - Scope: source organization, build/test coverage; no deployment change
 
@@ -14,7 +14,7 @@ Repositories retain their SQL, role checks and transaction ownership. This is
 not a generic storage repository crate or a pool migration.
 
 Workspace lints are inherited by all internal crates. Default members and explicit
-`--workspace` quality/coverage commands include both. Docker builders copy the
+`--workspace` quality/coverage commands include every crate. Docker builders copy the
 new crate, development watchers observe it and Sonar receives its sources.
 No third-party version is upgraded by this extraction.
 
@@ -31,8 +31,20 @@ the same types, preserving callers and wire contracts.
 Credential loading/validation, registry authorization and secret lifetime are
 unchanged. These containers redact `Debug` but do not claim zeroization or
 cryptographic storage. Tests check serialization, schema shape and redaction.
-All three crates inherit the workspace quality policy. Extraction of full
+All crates inherit the workspace quality policy. Extraction of full
 marketplace clients, auth and reporting/control is still separate work.
+
+### Third boundary — deterministic recommendations
+
+`mcp-ads-optimizer` owns the Ozon evidence model, validation, evaluation,
+integer budget allocation and the associated contract tests. Its inputs supply
+the observation time. The crate has no database, async runtime, marketplace
+client or Control dependency. Run `cargo test --locked -p mcp-ads-optimizer`
+to check the engine independently.
+
+`mcp_ozon::reporting::ads_optimizer` re-exports the engine. Snapshot
+preparation, published data, WB reports, the journal and CLI remain in
+the application. Dependencies point from the application to the engine.
 
 Within the application crate, split production responsibilities first:
 

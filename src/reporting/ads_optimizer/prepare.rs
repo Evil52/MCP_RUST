@@ -108,7 +108,7 @@ pub fn prepare_input(bytes: &[u8]) -> Result<ShadowInput, PrepareError> {
 
 /// Build optimizer evidence without changing observation times or adding
 /// zero-activity dates. Old frozen history remains old at recommendation time.
-pub fn prepare(bundle: PreparationBundle) -> Result<ShadowInput, PrepareError> {
+pub fn prepare(mut bundle: PreparationBundle) -> Result<ShadowInput, PrepareError> {
     let days = (bundle.window_end - bundle.window_start).num_days() + 1;
     if bundle.version != 1 || days <= 0 {
         return Err(PrepareError::InvalidBundle);
@@ -130,11 +130,15 @@ pub fn prepare(bundle: PreparationBundle) -> Result<ShadowInput, PrepareError> {
                 output
             });
     let mut refs = BTreeSet::from([format!("prepare-bundle-sha256:{digest}")]);
-    let advertising = complete_snapshots(&bundle.advertising_pages, &bundle, "advertising")?;
+    let advertising = complete_snapshots(
+        std::mem::take(&mut bundle.advertising_pages),
+        &bundle,
+        "advertising",
+    )?;
     if advertising.is_empty() {
         return Err(PrepareError::IncompleteSnapshot);
     }
-    let stocks = complete_snapshots(&bundle.stock_pages, &bundle, "stocks")?;
+    let stocks = complete_snapshots(std::mem::take(&mut bundle.stock_pages), &bundle, "stocks")?;
     if stocks.len() > 1 || stocks.keys().any(|id| advertising.contains_key(id)) {
         return Err(PrepareError::InvalidSnapshot);
     }
@@ -151,16 +155,16 @@ pub fn prepare(bundle: PreparationBundle) -> Result<ShadowInput, PrepareError> {
         mut ad_facts,
         global_observed_at,
     } = advertising_evidence(&advertising, &bundle, &selected, &mut refs)?;
-    let stock_by_sku = stock_evidence(&stocks, &selected, &mut refs)?;
+    let mut stock_by_sku = stock_evidence(&stocks, &selected, &mut refs)?;
     for snapshot in stocks.values() {
         refs.insert(snapshot.reference());
     }
     let mut coverage_complete =
         observed_dates.len() == usize::try_from(days).map_err(|_| PrepareError::InvalidBundle)?;
     let mut products = Vec::with_capacity(bundle.products.len());
-    for product in &bundle.products {
-        let scope = confirmed_scope(product, &bundle)?;
-        refs.insert(product.cpc_scope.source_ref.clone());
+    for product in std::mem::take(&mut bundle.products) {
+        let scope = confirmed_scope(&product, &bundle)?;
+        refs.insert(product.cpc_scope.source_ref);
         coverage_complete &= product.cpc_scope.all_campaigns_confirmed;
         let facts = ad_facts.remove(&product.sku).unwrap_or_default();
         let mut daily = aggregate_cpc_days(&facts, &scope, bundle.window_start, bundle.window_end)?;
@@ -185,10 +189,10 @@ pub fn prepare(bundle: PreparationBundle) -> Result<ShadowInput, PrepareError> {
             sku: product.sku,
             current_daily_budget_minor: product.current_daily_budget_minor,
             max_daily_budget_minor: product.max_daily_budget_minor,
-            budget_constraint: product.budget_constraint.clone(),
-            economics: product.economics.clone(),
+            budget_constraint: product.budget_constraint,
+            economics: product.economics,
             daily,
-            stock: stock_by_sku.get(&product.sku).cloned(),
+            stock: stock_by_sku.remove(&product.sku),
         });
     }
     let input = ShadowInput {
@@ -207,7 +211,7 @@ pub fn prepare(bundle: PreparationBundle) -> Result<ShadowInput, PrepareError> {
         policy: bundle.policy,
         products,
     };
-    super::validation::validate(&input)?;
+    super::validate(&input)?;
     if serde_json::to_vec(&input)
         .map_err(|_| PrepareError::InvalidBundle)?
         .len()
@@ -275,17 +279,16 @@ fn add_advertising_rows(
     selected: &BTreeSet<u64>,
     ad_facts: &mut BTreeMap<u64, Vec<PublishedAdvertisingFact>>,
 ) -> Result<(), PrepareError> {
-    let end = snapshot.period_dates()?.1;
+    let (start, end) = snapshot.period_dates()?;
     let mut keys = BTreeSet::new();
     for value in &snapshot.rows {
-        let row: AdvertisingRow =
-            serde_json::from_value(value.clone()).map_err(|_| PrepareError::InvalidSnapshot)?;
+        let row = AdvertisingRow::deserialize(value).map_err(|_| PrepareError::InvalidSnapshot)?;
         snapshot.validate_fact(&row.provenance)?;
         if row.currency != "RUB"
             || row.clicks > row.impressions
             || !positive_id(row.campaign_id)
             || row.sku > i64::MAX.cast_unsigned()
-            || row.business_date < snapshot.period_dates()?.0
+            || row.business_date < start
             || row.business_date > end
             || !keys.insert((row.business_date, row.campaign_id, row.sku))
         {
@@ -390,7 +393,7 @@ impl CompleteSnapshot {
         ))
     }
 
-    fn validate_fact(&self, row: &FactProvenance) -> Result<(), PrepareError> {
+    fn validate_fact(&self, row: &FactProvenance<'_>) -> Result<(), PrepareError> {
         let envelope = &self.envelope;
         if row.snapshot_id != self.snapshot_id
             || row.account_id != envelope.account_id
@@ -408,7 +411,7 @@ impl CompleteSnapshot {
 }
 
 fn complete_snapshots(
-    pages: &[SnapshotPage],
+    pages: Vec<SnapshotPage>,
     bundle: &PreparationBundle,
     source: &str,
 ) -> Result<BTreeMap<i64, CompleteSnapshot>, PrepareError> {
@@ -417,11 +420,12 @@ fn complete_snapshots(
     }
     let mut groups = BTreeMap::<i64, BTreeMap<u32, SnapshotEnvelope>>::new();
     for page in pages {
+        let offset = page.offset;
         let (id, envelope) = decode_snapshot_page(page, bundle, source)?;
         if groups
             .entry(id)
             .or_default()
-            .insert(page.offset, envelope)
+            .insert(offset, envelope)
             .is_some()
         {
             return Err(PrepareError::IncompleteSnapshot);
@@ -447,12 +451,7 @@ fn assemble_snapshot(
     id: i64,
     pages: BTreeMap<u32, SnapshotEnvelope>,
 ) -> Result<CompleteSnapshot, PrepareError> {
-    let mut base = pages
-        .get(&0)
-        .cloned()
-        .ok_or(PrepareError::IncompleteSnapshot)?;
-    base.rows.clear();
-    base.next_offset = None;
+    let mut base: Option<SnapshotEnvelope> = None;
     let mut expected_offset = 0u32;
     let mut rows = Vec::new();
     for (offset, mut page) in pages {
@@ -471,12 +470,17 @@ fn assemble_snapshot(
         page.next_offset = None;
         // Freshness state can change while all pinned pages are fetched;
         // it is not part of immutable snapshot identity.
-        page.state.clone_from(&base.state);
-        page.quality.clone_from(&base.quality);
-        if page != base {
-            return Err(PrepareError::InvalidSnapshot);
+        if let Some(first) = &base {
+            page.state.clone_from(&first.state);
+            page.quality.clone_from(&first.quality);
+            if &page != first {
+                return Err(PrepareError::InvalidSnapshot);
+            }
+        } else {
+            base = Some(page);
         }
     }
+    let base = base.ok_or(PrepareError::IncompleteSnapshot)?;
     if rows.len() as u64 != base.total_rows {
         return Err(PrepareError::IncompleteSnapshot);
     }
@@ -489,12 +493,12 @@ fn assemble_snapshot(
 
 /// Validates one untrusted page before inserting it into an immutable snapshot group.
 fn decode_snapshot_page(
-    page: &SnapshotPage,
+    page: SnapshotPage,
     bundle: &PreparationBundle,
     source: &str,
 ) -> Result<(i64, SnapshotEnvelope), PrepareError> {
     let envelope: SnapshotEnvelope =
-        serde_json::from_value(page.response.clone()).map_err(|_| PrepareError::InvalidSnapshot)?;
+        serde_json::from_value(page.response).map_err(|_| PrepareError::InvalidSnapshot)?;
     let id = envelope
         .snapshot_id
         .parse::<i64>()
@@ -546,25 +550,25 @@ fn decode_snapshot_page(
 }
 
 #[derive(Debug, Deserialize)]
-struct FactProvenance {
-    account_id: String,
-    marketplace: String,
-    source: String,
+struct FactProvenance<'a> {
+    account_id: &'a str,
+    marketplace: &'a str,
+    source: &'a str,
     snapshot_id: i64,
     cutoff_at: DateTime<Utc>,
     source_as_of: DateTime<Utc>,
-    snapshot_status: String,
+    snapshot_status: &'a str,
     pagination_complete: bool,
 }
 
 #[derive(Debug, Deserialize)]
-struct AdvertisingRow {
-    #[serde(flatten)]
-    provenance: FactProvenance,
+struct AdvertisingRow<'a> {
+    #[serde(flatten, borrow)]
+    provenance: FactProvenance<'a>,
     business_date: NaiveDate,
     campaign_id: u64,
     sku: u64,
-    currency: String,
+    currency: &'a str,
     impressions: u64,
     clicks: u64,
     spend_minor: u64,
@@ -579,10 +583,10 @@ struct AdvertisingRow {
     cpl_minor: Option<u64>,
 }
 
-impl AdvertisingRow {
+impl AdvertisingRow<'_> {
     fn into_fact(self) -> PublishedAdvertisingFact {
         PublishedAdvertisingFact {
-            account_id: self.provenance.account_id,
+            account_id: self.provenance.account_id.to_owned(),
             business_date: self.business_date,
             campaign_id: self.campaign_id,
             sku: self.sku,
@@ -603,11 +607,11 @@ impl AdvertisingRow {
 }
 
 #[derive(Debug, Deserialize)]
-struct StockRow {
-    #[serde(flatten)]
-    provenance: FactProvenance,
+struct StockRow<'a> {
+    #[serde(flatten, borrow)]
+    provenance: FactProvenance<'a>,
     sku: u64,
-    warehouse_id: String,
+    warehouse_id: &'a str,
     sellable_units: u64,
 }
 
@@ -621,15 +625,15 @@ fn stock_evidence(
         let Some(verified_rows) = verified_stock_rows(snapshot, refs)? else {
             continue;
         };
-        for row in verified_rows {
-            if selected.contains(&row.sku) {
-                let stock = stocks.entry(row.sku).or_insert_with(|| StockEvidence {
+        for (sku, units) in verified_rows {
+            if selected.contains(&sku) {
+                let stock = stocks.entry(sku).or_insert_with(|| StockEvidence {
                     sellable_units: 0,
                     observed_at: snapshot.envelope.first_observed(),
                 });
                 stock.sellable_units = stock
                     .sellable_units
-                    .checked_add(row.sellable_units)
+                    .checked_add(units)
                     .ok_or(PrepareError::Optimizer(OptimizerError::Overflow))?;
             }
         }
@@ -641,7 +645,7 @@ fn stock_evidence(
 fn verified_stock_rows(
     snapshot: &CompleteSnapshot,
     refs: &mut BTreeSet<String>,
-) -> Result<Option<Vec<StockRow>>, PrepareError> {
+) -> Result<Option<Vec<(u64, u64)>>, PrepareError> {
     if snapshot.envelope.period_start != snapshot.envelope.source_as_of
         || snapshot.envelope.period_end != snapshot.envelope.source_as_of
     {
@@ -653,35 +657,26 @@ fn verified_stock_rows(
     let mut warehouse = BTreeSet::new();
     let mut legacy = false;
     for value in &snapshot.rows {
-        let row: StockRow =
-            serde_json::from_value(value.clone()).map_err(|_| PrepareError::InvalidSnapshot)?;
+        let row = StockRow::deserialize(value).map_err(|_| PrepareError::InvalidSnapshot)?;
         snapshot.validate_fact(&row.provenance)?;
-        if !positive_id(row.sku) || !keys.insert((row.sku, row.warehouse_id.clone())) {
+        if !positive_id(row.sku) || !keys.insert((row.sku, row.warehouse_id)) {
             return Err(PrepareError::InvalidSnapshot);
         }
-        match stock_dimension(&row.warehouse_id)? {
+        match stock_dimension(row.warehouse_id)? {
             StockDimension::Legacy => legacy = true,
             StockDimension::Fulfillment => {
                 fulfillment.insert((
                     row.sku,
-                    row.warehouse_id
-                        .rsplit(':')
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned(),
+                    row.warehouse_id.rsplit(':').next().unwrap_or_default(),
                 ));
-                verified_rows.push(row);
+                verified_rows.push((row.sku, row.sellable_units));
             }
             StockDimension::Warehouse => {
                 warehouse.insert((
                     row.sku,
-                    row.warehouse_id
-                        .split(':')
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned(),
+                    row.warehouse_id.split(':').next().unwrap_or_default(),
                 ));
-                verified_rows.push(row);
+                verified_rows.push((row.sku, row.sellable_units));
             }
         }
     }

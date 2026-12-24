@@ -9,6 +9,10 @@ use rmcp::{
 use serde::Serialize;
 use serde_json::Value;
 
+use super::tools::{
+    operational_reads::{FbsOrdersPage, FbsStatusesResult},
+    wb_stock_report::WbSellerStockReportResult,
+};
 use super::{OzonMcp, OzonResult, WbResult, WbSellerWarehouseStocksResult};
 use crate::{reporting::mcp_read::SourceSnapshotResult, tool_telemetry::ToolCallOutcome};
 
@@ -84,12 +88,8 @@ pub struct Json<T>(pub T);
 
 impl<T: Serialize + 'static> IntoCallToolResult for Json<T> {
     fn into_call_tool_result(self) -> Result<CallToolResponse, rmcp::ErrorData> {
-        let mut inner = self.0;
-        let structured_bytes = serialized_len(&inner, MAX_STRUCTURED_CONTENT_BYTES)?;
-        let moved = take_owned_trees(&mut inner);
-        let value = with_moved_fields(serde_json::to_value(&inner), moved)
-            .map_err(|_| serialization_error(false))?;
-        drop(inner);
+        let structured_bytes = serialized_len(&self.0, MAX_STRUCTURED_CONTENT_BYTES)?;
+        let value = into_structured_value(self.0).map_err(|_| serialization_error(false))?;
         let mirror = ToolTextContent::current() == ToolTextContent::Json
             || structured_bytes <= STRUCTURED_CONTENT_POINTER.len();
         let text = if mirror {
@@ -108,6 +108,13 @@ impl<T: Serialize + 'static> IntoCallToolResult for Json<T> {
     }
 }
 
+pub(super) fn into_structured_value<T: Serialize + 'static>(
+    mut inner: T,
+) -> serde_json::Result<Value> {
+    let moved = take_owned_trees(&mut inner);
+    with_moved_fields(serde_json::to_value(&inner), moved)
+}
+
 /// Takes the marketplace and snapshot `Value` trees out of the results that
 /// own one, so they are moved into `structuredContent` rather than copied.
 /// Every other result is small and typed, and is copied by `to_value`.
@@ -120,6 +127,15 @@ fn take_owned_trees(result: &mut dyn Any) -> Vec<(&'static str, Option<Value>)> 
     }
     if let Some(result) = result.downcast_mut::<WbSellerWarehouseStocksResult>() {
         return vec![("data", Some(std::mem::take(&mut result.source.data)))];
+    }
+    if let Some(result) = result.downcast_mut::<WbSellerStockReportResult>() {
+        return vec![("data", Some(result.source.data.take()))];
+    }
+    if let Some(result) = result.downcast_mut::<FbsStatusesResult>() {
+        return vec![("data", Some(result.source.data.take()))];
+    }
+    if let Some(result) = result.downcast_mut::<FbsOrdersPage>() {
+        return vec![("data", Some(result.source.data.take()))];
     }
     if let Some(result) = result.downcast_mut::<SourceSnapshotResult>() {
         return vec![

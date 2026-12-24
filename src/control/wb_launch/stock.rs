@@ -111,7 +111,7 @@ pub(in crate::control) async fn add_live_fbs_stocks(
     for (warehouse, sizes) in identities {
         for chunk in sizes.keys().copied().collect::<Vec<_>>().chunks(1_000) {
             let response = reader
-                .seller_warehouse_stocks(account_id, warehouse, chunk.to_vec())
+                .seller_warehouse_stocks(account_id, warehouse, chunk)
                 .await
                 .context("live FBS stock unavailable for launch preflight")?;
             add_live_stock_response(&response, &sizes, chunk, totals)?;

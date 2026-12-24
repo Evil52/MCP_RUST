@@ -60,3 +60,29 @@ rules:
     paths:
       include: ["/src/**", "/crates/**"]
       exclude: ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]
+  - id: rust-from-value-clone
+    languages: [rust]
+    severity: ERROR
+    paths:
+      include: ["/src/**", "/crates/**"]
+      exclude: ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]
+    message: Deserialize from a borrowed JSON value or move it into from_value.
+    pattern: serde_json::from_value($X.clone())
+  - id: rust-postgres-text-clone
+    languages: [rust]
+    severity: ERROR
+    paths:
+      include: ["/src/**", "/crates/**"]
+      exclude: ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]
+    message: Borrow JSON text from the database row with get::<_, &str>.
+    pattern-either:
+      - pattern: serde_json::from_str(&$ROW.get::<_, String>($N))
+      - pattern: serde_json::from_str::<$T>(&$ROW.get::<_, String>($N))
+  - id: rust-http-slice-copy
+    languages: [rust]
+    severity: ERROR
+    paths:
+      include: ["/src/**", "/crates/**"]
+      exclude: ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]
+    message: Pass an owned buffer to the HTTP body or document why an independent copy is required.
+    pattern: $REQ.body($BUF.to_vec())

@@ -39,7 +39,8 @@ impl OzonMcp {
         validate_count("dimensions", input.dimensions.len(), 1, 2)?;
         validate_limit(input.limit, 1_000)?;
         validate_max_u32("offset", input.offset, MAX_OFFSET)?;
-        let (_, actor) = self.access_context(&identity)?;
+        let registry = self.access_registry(&identity)?;
+        let actor = self.request_actor(&identity, &registry)?;
         Self::authorize_live_analytics_for_role(actor.role)?;
 
         let mut sort = Vec::new();
@@ -427,7 +428,7 @@ impl OzonMcp {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let store = catalog.store.clone();
+        let store = catalog.store;
 
         if product_ids.is_empty() {
             return Ok(Json(OzonProductContentDiagnosticsResult {
@@ -449,7 +450,7 @@ impl OzonMcp {
                 &identity,
                 Some(store.clone()),
                 "/v3/product/info/list",
-                json!({"offer_id": [], "product_id": product_ids.clone(), "sku": []}),
+                json!({"offer_id": [], "product_id": product_ids, "sku": []}),
             )
             .await?
             .0;

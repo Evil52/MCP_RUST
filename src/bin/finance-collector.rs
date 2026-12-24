@@ -153,7 +153,7 @@ async fn execute(arguments: &Arguments) -> Result<Value> {
                 identity: &scoped.identity,
                 journal: &journal,
             };
-            let checkpoints: Checkpoints = Some(journal.clone());
+            let checkpoints: Checkpoints = Some(Arc::<LocalJournal>::clone(&journal));
             let batch = match WbFinanceBatch::collect(
                 &transport,
                 arguments.account.clone(),

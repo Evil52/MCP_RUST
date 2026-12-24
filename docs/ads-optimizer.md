@@ -57,7 +57,7 @@ cargo run --locked --bin ads-optimizer -- recommend evidence.json > recommendati
 
 ## Контракт evidence v1
 
-Точные типы определены в [model.rs](../src/reporting/ads_optimizer/model.rs).
+Точные типы определены в [model.rs](../crates/mcp-ads-optimizer/src/model.rs).
 Неизвестные поля отклоняются. Денежные поля с суффиксом `_minor` — целые
 **копейки RUB**, без плавающей точки. Например, `100000` — 1 000 ₽.
 Доли с суффиксом `_bps` — базисные пункты: `1000` — 10%, `2000` — 20%.

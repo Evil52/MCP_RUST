@@ -180,6 +180,48 @@ fn mixed_placements_cpm_paused_or_removed_products_never_get_bid_proposals() {
 }
 
 #[test]
+fn fresh_snapshot_without_ids_cannot_influence_a_recommendation() {
+    let mut input = evidence();
+    for snapshot in [&mut input.stocks, &mut input.sales] {
+        snapshot.as_object_mut().unwrap().remove("snapshot_id");
+        for row in snapshot["rows"].as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("snapshot_id");
+        }
+    }
+    assert!(matches!(
+        recommend(input),
+        Err(OptimizerError::InvalidInput)
+    ));
+}
+
+#[test]
+fn fresh_snapshot_requires_canonical_positive_id_and_matching_numeric_rows() {
+    for source in ["sales", "stocks"] {
+        for (header, row) in [
+            (Value::Null, Value::Null),
+            (json!(101), json!("101")),
+            (json!("0"), json!(0)),
+            (json!("-1"), json!(-1)),
+            (json!("0101"), json!(101)),
+            (json!("101"), Value::Null),
+        ] {
+            let mut input = evidence();
+            let snapshot = if source == "stocks" {
+                &mut input.stocks
+            } else {
+                &mut input.sales
+            };
+            snapshot["snapshot_id"] = header;
+            snapshot["rows"][0]["snapshot_id"] = row;
+            assert!(matches!(
+                recommend(input),
+                Err(OptimizerError::InvalidInput)
+            ));
+        }
+    }
+}
+
+#[test]
 fn foreign_rows_partial_pages_and_duplicate_warehouses_are_rejected() {
     for case in 0..4 {
         let mut input = evidence();

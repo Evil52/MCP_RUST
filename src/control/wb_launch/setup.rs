@@ -120,7 +120,7 @@ pub fn prepare_wb_campaign(profile_path: &Path, request_path: &Path) -> Result<V
 
 /// Prepare from a structured MCP request without accepting an arbitrary file path.
 pub fn prepare_wb_campaign_from_request(profile_path: &Path, request: &Value) -> Result<Value> {
-    let request: Request = serde_json::from_value(request.clone())?;
+    let request = Request::deserialize(request)?;
     prepare_wb_campaign_inner(profile_path, request)
 }
 
@@ -366,7 +366,7 @@ pub fn enroll_wb_campaign(
     );
     let exported = control_document(&manifest, &source, &sid, id)?;
     let target: crate::control::policy::WbPromotionBidTargetPolicy =
-        serde_json::from_value(exported["actors"][0]["wb_promotion_bid_targets"][0].clone())?;
+        Deserialize::deserialize(&exported["actors"][0]["wb_promotion_bid_targets"][0])?;
     let registry = RegistrySource::new(&manifest.registry)?.load()?;
     let mut policy = ControlPolicy::load(current_policy, &registry)?;
     let actor = policy

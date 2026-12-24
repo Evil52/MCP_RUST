@@ -100,8 +100,8 @@ struct SnapshotSpec {
 }
 
 impl SnapshotSpec {
-    const fn for_source(source: &str) -> Self {
-        if source.len() == 6 && source.as_bytes()[1] == b't' {
+    fn for_source(source: &str) -> Self {
+        if source == "stocks" {
             Self {
                 source: "stocks",
                 identity_field: "warehouse_id",
@@ -160,7 +160,7 @@ fn snapshot_is_complete_and_fresh(
 
 fn accumulate_snapshot_row<'a>(
     row: &'a Value,
-    snapshot: &Value,
+    snapshot_id: i64,
     input: &RecommendationEvidence,
     spec: &SnapshotSpec,
     keys: &mut BTreeSet<(u64, &'a str)>,
@@ -168,8 +168,7 @@ fn accumulate_snapshot_row<'a>(
 ) -> Result<(), OptimizerError> {
     if row["account_id"].as_str() != Some(&input.account_id)
         || row["marketplace"].as_str() != Some("wildberries")
-        || row["snapshot_id"].as_i64().map(|id| id.to_string())
-            != snapshot["snapshot_id"].as_str().map(str::to_owned)
+        || row["snapshot_id"].as_i64() != Some(snapshot_id)
     {
         return Err(OptimizerError::InvalidInput);
     }
@@ -200,10 +199,20 @@ pub(super) fn snapshot_totals(
     if !snapshot_is_complete_and_fresh(snapshot, input, &spec) {
         return Ok(BTreeMap::new());
     }
+    // The exported header is canonical decimal text. Each fact carries a number.
+    let id = snapshot["snapshot_id"]
+        .as_str()
+        .ok_or(OptimizerError::InvalidInput)?;
+    let snapshot_id = id
+        .parse::<i64>()
+        .map_err(|_| OptimizerError::InvalidInput)?;
+    if snapshot_id <= 0 || snapshot_id.to_string() != id {
+        return Err(OptimizerError::InvalidInput);
+    }
     let mut sums = BTreeMap::<u64, u64>::new();
     let mut keys = BTreeSet::new();
     for row in rows {
-        accumulate_snapshot_row(row, snapshot, input, &spec, &mut keys, &mut sums)?;
+        accumulate_snapshot_row(row, snapshot_id, input, &spec, &mut keys, &mut sums)?;
     }
     Ok(sums)
 }

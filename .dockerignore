@@ -9,6 +9,10 @@
 !src/**
 
 !crates/
+!crates/mcp-ads-optimizer/
+!crates/mcp-ads-optimizer/Cargo.toml
+!crates/mcp-ads-optimizer/src/
+!crates/mcp-ads-optimizer/src/**
 !crates/mcp-storage/
 !crates/mcp-storage/Cargo.toml
 !crates/mcp-storage/src/

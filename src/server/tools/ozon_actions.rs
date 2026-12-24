@@ -35,9 +35,10 @@ impl OzonMcp {
             validate_non_blank("store", &store.0)?;
             validate_max_chars("store", &store.0, MAX_STORE_SELECTOR_CHARS)?;
         }
-        let (registry, actor) = self.access_context(identity)?;
+        let registry = self.access_registry(identity)?;
+        let actor = self.request_actor(identity, &registry)?;
         Self::authorize_endpoint_for_role(actor.role, endpoint)?;
-        let store = Self::resolve_store_for_actor(&registry, &actor, store.as_ref())?;
+        let store = Self::resolve_store_for_actor(&registry, actor, store.as_ref())?;
         let mut data = self
             .client
             .get(&store, endpoint)
