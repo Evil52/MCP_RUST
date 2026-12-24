@@ -21,6 +21,7 @@ pub enum BoundedBodyError {
 
 impl BoundedBodyError {
     /// The declared or received size that exceeded the limit.
+    #[must_use]
     pub const fn exceeded_bytes(&self) -> Option<u64> {
         match self {
             Self::DeclaredTooLarge(bytes) | Self::ReceivedTooLarge(bytes) => Some(*bytes),
