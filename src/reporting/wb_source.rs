@@ -475,6 +475,7 @@ mod tests {
         wb::WbErrorKind,
     };
     mod admission;
+    mod client_admission;
     mod sales;
     mod stocks;
 

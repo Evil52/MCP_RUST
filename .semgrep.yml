@@ -43,6 +43,7 @@ rules:
     paths:
       include:
         - /crates/mcp-transport/src/**
+        - /crates/mcp-wb-client/src/**
         - /crates/mcp-ozon-client/src/**
         - /src/ozon*.rs
         - /src/ozon*/**

@@ -1,4 +1,9 @@
 use super::*;
+use crate::wb::test_support::{
+    StatsPolicy, all_permits_available, client, defer_stats, raw_http, raw_response, stats_client,
+};
+use reqwest::Url;
+use std::time::Instant;
 
 #[tokio::test]
 async fn background_stats_reject_a_local_cooldown_beyond_the_admission_budget() {
@@ -7,11 +12,7 @@ async fn background_stats_reject_a_local_cooldown_beyond_the_admission_budget() 
     };
 
     let client = client("http://127.0.0.1:1");
-    *client.limiters["account"]
-        .promotion_stats
-        .next_allowed
-        .lock()
-        .await = Instant::now() + Duration::from_secs(120);
+    defer_stats(&client, Duration::from_secs(120)).await;
     let transport = WbClientReportTransport::new(client, "account".to_owned());
     let date = NaiveDate::from_ymd_opt(2026, 8, 17).unwrap();
     let started = Instant::now();
@@ -27,13 +28,10 @@ async fn queued_background_stats_hold_no_permits_and_cancellation_sends_no_reque
     use crate::reporting::wb_source::{WbClientReportTransport, WbReportTransport};
 
     let (base_url, requests) = mock_http(vec![(200, "[]".to_owned())]);
-    let mut policy = ClientPolicy::immediate_single_attempt(Duration::from_secs(2));
-    policy.promotion_stats_interval = PROMOTION_STATS_MIN_REQUEST_INTERVAL;
-    let client = WbClient::new_for_test_with_policy(
-        Duration::from_secs(2),
-        credentials(),
+    let client = stats_client(
         &base_url,
-        policy,
+        Duration::from_secs(20),
+        StatsPolicy::SingleAttempt,
     );
     let date = NaiveDate::from_ymd_opt(2026, 8, 17).unwrap();
     client
@@ -55,14 +53,7 @@ async fn queued_background_stats_hold_no_permits_and_cancellation_sends_no_reque
         !background.is_finished(),
         "background collection must wait for its local slot"
     );
-    assert_eq!(
-        client.global_in_flight.available_permits(),
-        MAX_GLOBAL_IN_FLIGHT_REQUESTS
-    );
-    assert_eq!(
-        client.limiters["account"].in_flight.available_permits(),
-        MAX_IN_FLIGHT_REQUESTS_PER_TOKEN
-    );
+    assert!(all_permits_available(&client));
     assert!(
         matches!(
             client
@@ -103,16 +94,7 @@ async fn background_report_collects_all_campaign_chunks_through_local_quota() {
     ]);
     let (base_url, requests) = mock_http(responses);
     let interval = Duration::from_millis(100);
-    let mut policy = ClientPolicy::immediate_single_attempt(Duration::from_secs(2));
-    // Exercise the real client admission path with a scaled interval. The
-    // production-policy test separately locks the documented 20s quota.
-    policy.promotion_stats_interval = interval;
-    let client = WbClient::new_for_test_with_policy(
-        Duration::from_secs(2),
-        credentials(),
-        &base_url,
-        policy,
-    );
+    let client = stats_client(&base_url, interval, StatsPolicy::SingleAttempt);
     let source = WbReportSource::new(WbClientReportTransport::new(client, "account".to_owned()));
     let started = Instant::now();
     let facts = tokio::time::timeout(
@@ -138,7 +120,7 @@ async fn background_report_collects_all_campaign_chunks_through_local_quota() {
             .nth(1)
             .unwrap();
         let url = Url::parse(&format!("http://localhost{path}")).unwrap();
-        assert_eq!(url.path(), PROMOTION_STATS_PATH);
+        assert_eq!(url.path(), "/adv/v3/fullstats");
         let ids = url.query_pairs().find(|(key, _)| key == "ids").unwrap().1;
         let start = u64::try_from(index).unwrap() * 50 + 1;
         let expected = (start..=(start + 49).min(205))
@@ -172,13 +154,10 @@ async fn background_report_preserves_vendor_429_after_a_completed_chunk() {
         // terminal. The reporting adapter must not start a fresh request.
         raw_response(429, "Retry-After: 120\r\n", b"{}"),
     ]);
-    let mut policy = ClientPolicy::production(Duration::from_secs(2));
-    policy.promotion_stats_interval = Duration::from_millis(100);
-    let client = WbClient::new_for_test_with_policy(
-        Duration::from_secs(2),
-        credentials(),
+    let client = stats_client(
         &base_url,
-        policy,
+        Duration::from_millis(100),
+        StatsPolicy::Production,
     );
     let source = WbReportSource::new(WbClientReportTransport::new(client, "account".to_owned()));
     assert_eq!(

@@ -7,7 +7,7 @@ use reqwest::{StatusCode, header::HeaderMap};
 
 use super::response::{is_retriable, parse_retry_delay};
 use super::{AttemptContext, WbError, policy::RequestClass};
-use crate::marketplace_quota::{QuotaError, QuotaKey};
+use mcp_transport::marketplace_quota::{QuotaError, QuotaKey};
 
 const PROMOTION_CAMPAIGN_BUCKET: &str = "promotion_campaign";
 const PROMOTION_BALANCE_BUCKET: &str = "promotion_balance";
@@ -62,6 +62,7 @@ pub(super) const fn read_quota_error(error: QuotaError) -> WbError {
     }
 }
 
+#[must_use]
 pub fn vendor_quota_cooldown(headers: &HeaderMap, status: StatusCode) -> Option<Duration> {
     let exhausted = headers
         .get("x-ratelimit-remaining")
@@ -109,10 +110,8 @@ mod tests {
     };
 
     use super::*;
-    use crate::{
-        marketplace_quota::SharedQuota,
-        wb::{WbClient, WbCredentials},
-    };
+    use crate::wb::{WbClient, WbCredentials};
+    use mcp_transport::marketplace_quota::SharedQuota;
 
     fn token() -> String {
         format!(

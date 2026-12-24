@@ -11,15 +11,12 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub mod auth;
-use mcp_transport::{bounded_body, retry};
 pub mod business_calendar;
 pub mod config;
 #[cfg(unix)]
 pub mod control;
 pub mod http;
 mod identifiers;
-pub use mcp_ozon_client::{ozon, ozon_performance};
-pub use mcp_transport::marketplace_quota;
 pub mod ozon_posting_sales;
 pub mod position_collector;
 pub mod postgres;
@@ -28,7 +25,13 @@ pub mod runtime;
 pub mod server;
 pub mod tool_groups;
 pub mod tool_telemetry;
-pub mod wb;
+
+use mcp_transport::bounded_body;
+
+// Keep the application paths used by existing callers.
+pub use mcp_ozon_client::{ozon, ozon_performance};
+pub use mcp_transport::marketplace_quota;
+pub use mcp_wb_client::wb;
 
 #[cfg(test)]
 pub(crate) mod test_support;

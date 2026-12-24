@@ -1135,6 +1135,7 @@ dependencies = [
  "mcp-ozon-client",
  "mcp-storage",
  "mcp-transport",
+ "mcp-wb-client",
  "mimalloc",
  "reqwest",
  "rmcp",
@@ -1196,6 +1197,26 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tracing",
+]
+
+[[package]]
+name = "mcp-wb-client"
+version = "0.2.1"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "jsonwebtoken",
+ "mcp-marketplace-types",
+ "mcp-transport",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zip",
 ]
 
 [[package]]

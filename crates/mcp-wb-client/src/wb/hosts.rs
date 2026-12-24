@@ -38,7 +38,7 @@ impl BaseUrls {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn for_test(common_base_url: &str, analytics_base_url: &str) -> Self {
         let common = common_base_url.trim_end_matches('/').to_owned();
         Self {

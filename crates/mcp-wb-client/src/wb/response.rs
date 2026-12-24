@@ -8,8 +8,8 @@ use super::{
     RequestClass, Response, StatusCode, Utc, Value, WAREHOUSE_STOCKS_PATH, WbClient, WbError,
     WbErrorKind, classify_http_status, info, warn,
 };
-use crate::bounded_body::{BoundedBodyError, read_bounded};
-use crate::marketplace_quota::QuotaKey;
+use mcp_transport::bounded_body::{BoundedBodyError, read_bounded};
+use mcp_transport::marketplace_quota::QuotaKey;
 
 pub(super) fn classify_transport_error(
     error: reqwest::Error,
@@ -234,7 +234,7 @@ pub(super) fn trace_response(
 /// bounded token.
 ///
 /// The value is echoed back to the model inside tool error text, so it is held
-/// to the same strict charset as [`crate::ozon`]'s: no whitespace, quotes or
+/// to the same strict charset as the Ozon client's: no whitespace, quotes or
 /// punctuation an upstream could use to smuggle instructions into a message
 /// that otherwise reads as trusted server output.
 pub(super) fn extract_request_id(headers: &reqwest::header::HeaderMap) -> Option<String> {

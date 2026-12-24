@@ -39,39 +39,7 @@ const MAX_SIGNED_ID: u64 = u64::MAX >> 1;
 const FIRST_SUPPORTED_DATE: NaiveDate =
     NaiveDate::from_ymd_opt(2024, 1, 29).expect("valid constant date");
 
-/// The only requested fields. No customer identifiers, contact details,
-/// supplier tax identifiers, office addresses, report links or raw documents.
-pub const WB_FINANCE_FIELDS: &[&str] = &[
-    "reportId",
-    "rrdId",
-    "rrDate",
-    "nmId",
-    "currency",
-    "docTypeName",
-    "sellerOperName",
-    "quantity",
-    "retailPrice",
-    "retailAmount",
-    "retailPriceWithDisc",
-    "ppvzSalesCommission",
-    "forPay",
-    "ppvzReward",
-    "acquiringFee",
-    "vw",
-    "vwNds",
-    "deliveryService",
-    "penalty",
-    "additionalPayment",
-    "rebillLogisticCost",
-    "paidStorage",
-    "deduction",
-    "paidAcceptance",
-    "installmentCofinancingAmount",
-    "cashbackAmount",
-    "cashbackDiscount",
-    "cashbackCommissionChange",
-    "paymentSchedule",
-];
+pub use crate::wb::WB_FINANCE_FIELDS;
 
 const AMOUNT_FIELDS: &[&str] = &[
     "retailPrice",

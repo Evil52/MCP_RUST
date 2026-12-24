@@ -2,7 +2,7 @@
 use super::{WbClient, WbError, coverage_policy as ep};
 use chrono::{DateTime, NaiveDate};
 use reqwest::Method;
-use rmcp::schemars::JsonSchema;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

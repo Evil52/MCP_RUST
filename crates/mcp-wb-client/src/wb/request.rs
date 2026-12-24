@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::marketplace_quota::{QuotaError, QuotaKey};
+use mcp_transport::marketplace_quota::{QuotaError, QuotaKey};
 
 use super::{
     AUTHORIZATION, AttemptContext, AttemptOutcome, ClientPolicy, EndpointPolicy, Instant, Method,
