@@ -19,8 +19,6 @@
     "src/control/server/tests.rs": 2832,
     "src/control/wb/tests.rs": 1323,
     "src/http.rs": 2404,
-    "src/ozon_performance.rs": 2264,
-    "src/ozon.rs": 3417,
     "src/reporting/mcp_read.rs": 3206,
     "src/reporting/ozon_adapter.rs": 1226,
     "src/reporting/ozon_source.rs": 1713,

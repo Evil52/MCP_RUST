@@ -55,6 +55,15 @@ hosts and paths, request pacing and vendor-specific retry budgets stay with
 the clients. The application preserves `mcp_ozon::marketplace_quota` for callers.
 Loopback HTTP fixtures are enabled by dev-dependencies only.
 
+### Ozon API clients
+
+`mcp-ozon-client` owns the read-only Seller and Performance clients. Client
+errors, allowlists, throttling, token refresh and bounded checkpoint attempts
+travel with their tests. The application still owns the posting-sales fallback,
+report collectors and guarded writes. Its `ozon` and `ozon_performance` modules
+re-export the client APIs. Control can share the Performance pacing gate
+without giving the read client an API for mutations.
+
 Within the application crate, split production responsibilities first:
 
 - `server`: input/output contracts, normalization, validation and eight tool

@@ -1132,6 +1132,7 @@ dependencies = [
  "jsonwebtoken",
  "mcp-ads-optimizer",
  "mcp-marketplace-types",
+ "mcp-ozon-client",
  "mcp-storage",
  "mcp-transport",
  "mimalloc",
@@ -1150,6 +1151,24 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zip",
+]
+
+[[package]]
+name = "mcp-ozon-client"
+version = "0.2.1"
+dependencies = [
+ "axum",
+ "chrono",
+ "flate2",
+ "mcp-marketplace-types",
+ "mcp-transport",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -29,7 +29,7 @@ impl PerformanceClient {
     /// configured credential. Guard runtimes currently bind exactly one
     /// account, so sharing one arbiter is both exact and fail-closed if that
     /// invariant ever broadens.
-    pub(crate) fn new_with_https_proxy_and_pacer(
+    pub fn new_with_https_proxy_and_pacer(
         timeout: Duration,
         credentials: BTreeMap<StoreId, PerformanceCredentials>,
         proxy_url: &str,

@@ -1,5 +1,37 @@
 use super::*;
 
+#[tokio::test]
+async fn durable_analytics_maps_the_existing_local_cooldown_without_sending_again() {
+    let (url, requests) = crate::test_support::mock_http(vec![(429, "{}".to_owned())]);
+    let store = StoreId::from("checkpoint");
+    let client = OzonClient::new(
+        url,
+        std::time::Duration::from_secs(2),
+        BTreeMap::from([(
+            store.clone(),
+            StoreCredentials {
+                client_id: "test-client".to_owned(),
+                api_key: "test-key".to_owned(),
+            },
+        )]),
+    )
+    .unwrap();
+    let date = NaiveDate::from_ymd_opt(2026, 8, 17).unwrap();
+    let transport = OzonClientReportTransport::new(client, store).with_durable_retry();
+    for _ in 0..2 {
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            transport.post(sales_request(date, date, 0).unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(error, OzonReportSourceError::RetryAfter { seconds: 120 });
+        assert_eq!(error.failure().retry_after, Some(120));
+    }
+    assert_eq!(requests.try_iter().count(), 1);
+}
+
 fn page(rows: &[(u64, &str)]) -> Value {
     json!({"result":{"data":rows.iter().map(|(sku, date)| json!({
         "dimensions":[{"id":sku.to_string()},{"id":date}],"metrics":["1.25",2]

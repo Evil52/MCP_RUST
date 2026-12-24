@@ -5,7 +5,7 @@ use reqwest::StatusCode;
 use super::{
     ANALYTICS_DATA_PATH, ANALYTICS_REQUEST_INTERVAL, OzonClient, OzonError, SHARED_REQUEST_INTERVAL,
 };
-use crate::marketplace_quota::{QuotaKey, SharedQuota};
+use mcp_transport::marketplace_quota::{QuotaKey, SharedQuota};
 
 pub(super) fn response_cooldown(
     status: StatusCode,
