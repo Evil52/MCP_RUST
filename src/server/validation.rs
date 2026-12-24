@@ -1,7 +1,5 @@
 //! Bounded marketplace and reporting input validation.
 
-use chrono::Datelike;
-
 use super::{
     BTreeSet, DateTime, MAX_ENUM_VALUE_CHARS, MAX_IDENTIFIER_CHARS, MAX_OPAQUE_TOKEN_CHARS,
     MAX_OZON_SIGNED_API_ID, MAX_PERFORMANCE_CAMPAIGNS, MAX_PRODUCT_FILTER_ITEMS,
@@ -13,6 +11,7 @@ use super::{
     WbProductCardsInput, WbPromotionMinimumBidsInput, WbPromotionSearchClusterPair,
     WbSearchOrdersPositionsInput, WbSearchProductQueriesInput, json,
 };
+use chrono::Datelike;
 
 pub(super) fn parse_date(value: &str, field: &str) -> Result<NaiveDate, String> {
     NaiveDate::parse_from_str(value, "%Y-%m-%d")
@@ -126,26 +125,6 @@ pub(super) fn validate_and_expand_dates(
     max_days: i64,
 ) -> Result<(String, String), String> {
     validate_date_range(date_from, date_to, max_days)?;
-    Ok((
-        format!("{date_from}T00:00:00.000Z"),
-        format!("{date_to}T23:59:59.999Z"),
-    ))
-}
-
-pub(super) fn validate_cash_flow_period(
-    date_from: &str,
-    date_to: &str,
-) -> Result<(String, String), String> {
-    let from = parse_date(date_from, "date_from")?;
-    let to = parse_date(date_to, "date_to")?;
-    let first_half = from.day() == 1 && to.day() == 15;
-    let second_half = from.day() == 16 && to.succ_opt().is_some_and(|next_day| next_day.day() == 1);
-    if from.year() != to.year() || from.month() != to.month() || (!first_half && !second_half) {
-        return Err(
-            "период cash-flow должен быть одним расчётным интервалом Ozon: 01–15 или 16–последний день одного месяца"
-                .to_owned(),
-        );
-    }
     Ok((
         format!("{date_from}T00:00:00.000Z"),
         format!("{date_to}T23:59:59.999Z"),

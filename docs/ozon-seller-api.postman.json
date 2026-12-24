@@ -7622,7 +7622,7 @@
 					"response": []
 				},
 				{
-					"name": "/v1/finance/cash-flow-statement/list",
+					"name": "/v1/finance/balance",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -7639,7 +7639,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"date\": {\n    \"from\": \"2022-01-01T00:00:00.000Z\",\n    \"to\": \"2022-12-31T00:00:00.000Z\"\n  },\n  \"with_details\": true,\n  \"page\": 1,\n  \"page_size\": 1\n}",
+							"raw": "{\n  \"date_from\": \"2026-12-01\",\n  \"date_to\": \"2026-12-15\"\n}",
 							"options": {
 								"raw": {
 									"language": "json"
@@ -7647,7 +7647,7 @@
 							}
 						},
 						"url": {
-							"raw": "https://{{baseURL}}/v1/finance/cash-flow-statement/list",
+							"raw": "https://{{baseURL}}/v1/finance/balance",
 							"protocol": "https",
 							"host": [
 								"{{baseURL}}"
@@ -7655,8 +7655,7 @@
 							"path": [
 								"v1",
 								"finance",
-								"cash-flow-statement",
-								"list"
+								"balance"
 							]
 						}
 					},
@@ -7916,7 +7915,7 @@
 					"response": []
 				},
 				{
-					"name": "/v3/finance/transaction/list",
+					"name": "/v1/finance/accrual/by-day",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -7933,7 +7932,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n      \"filter\": {\n          \"date\": {\n              \"from\": \"2024-12-16T00:00:00.000Z\",\n              \"to\": \"2024-12-22T23:59:59.000Z\"\n          },\n          \"operation_type\": [],\n          \"posting_number\": \"\",\n          \"transaction_type\": \"all\"\n      },\n      \"page\": 1,\n      \"page_size\": 1000\n  }",
+							"raw": "{\n  \"date\": \"2026-12-01\",\n  \"last_id\": \"\"\n}",
 							"options": {
 								"raw": {
 									"language": "json"
@@ -7941,23 +7940,23 @@
 							}
 						},
 						"url": {
-							"raw": "https://{{baseURL}}/v3/finance/transaction/list",
+							"raw": "https://{{baseURL}}/v1/finance/accrual/by-day",
 							"protocol": "https",
 							"host": [
 								"{{baseURL}}"
 							],
 							"path": [
-								"v3",
+								"v1",
 								"finance",
-								"transaction",
-								"list"
+								"accrual",
+								"by-day"
 							]
 						}
 					},
 					"response": []
 				},
 				{
-					"name": "/v3/finance/transaction/totals",
+					"name": "/v1/finance/accrual/postings",
 					"request": {
 						"method": "POST",
 						"header": [
@@ -7974,7 +7973,7 @@
 						],
 						"body": {
 							"mode": "raw",
-							"raw": "{\n  \"date\": {\n    \"from\": \"2021-11-01T00:00:00.000Z\",\n    \"to\": \"2021-11-02T00:00:00.000Z\"\n  },\n  \"posting_number\": \"\",\n  \"transaction_type\": \"all\"\n}",
+							"raw": "{\n  \"posting_numbers\": [\n    \"{{posting_number}}\"\n  ]\n}",
 							"options": {
 								"raw": {
 									"language": "json"
@@ -7982,16 +7981,57 @@
 							}
 						},
 						"url": {
-							"raw": "https://{{baseURL}}/v3/finance/transaction/totals",
+							"raw": "https://{{baseURL}}/v1/finance/accrual/postings",
 							"protocol": "https",
 							"host": [
 								"{{baseURL}}"
 							],
 							"path": [
-								"v3",
+								"v1",
 								"finance",
-								"transaction",
-								"totals"
+								"accrual",
+								"postings"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "/v1/finance/accrual/types",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Client-Id",
+								"value": "{{clientID}}",
+								"type": "text"
+							},
+							{
+								"key": "Content-Type",
+								"value": "application/json",
+								"type": "text"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "https://{{baseURL}}/v1/finance/accrual/types",
+							"protocol": "https",
+							"host": [
+								"{{baseURL}}"
+							],
+							"path": [
+								"v1",
+								"finance",
+								"accrual",
+								"types"
 							]
 						}
 					},

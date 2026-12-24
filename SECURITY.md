@@ -26,7 +26,7 @@ The following properties are treated as release gates:
    path. Redirects and ambient HTTP proxies are disabled. The separately inventoried Control MCP
    has its own narrower write invariant below; its one reviewed PATCH must never be added to an
    Analytics client or to the 84-tool Analytics registry.
-2. Production Ozon Seller egress uses 35 stable reporting/list/info paths, including the three
+2. Production Ozon Seller egress allows 50 POST routes and one GET route, including the three
    finance-accrual reads promoted after canary validation. Posting lists use only
    `POST /v3/posting/fbo/list` and `POST /v4/posting/fbs/list`; the superseded
    `/v2/posting/fbo/list` and `/v3/posting/fbs/list` are denied. Reviews use only
@@ -303,7 +303,7 @@ bytes traverse only the dedicated internal proxy network; Control itself has no 
   claims must never select an actor. Verify POST, GET and DELETE cannot use another subject's MCP
   session ID and return the same 404 as an unknown session. Saturate and time out readiness probes,
   confirm only one dependency probe runs, and confirm `/livez` plus MCP traffic remain responsive.
-- Verify the Analytics MCP tool list for this release contains exactly 143 stable tools, no preview tools,
+- Verify the Analytics MCP tool list for this release contains exactly 140 stable tools, no preview tools,
   and every tool advertises `destructiveHint=false` and the expected OAuth/noauth policy.
   `ofk_request_ozon_sales_refresh`, `ofk_request_marketplace_sales_refresh` and
   `wb_advertising_history_sync` have

@@ -4,6 +4,8 @@ The background finance collector already calls the accrual endpoints. This
 change fixes two classification errors and adds regression coverage; it is
 not evidence of complete financial detail or verified account permissions.
 
+> December 2026 update. The MCP catalog now excludes both transaction methods. See the [API migration](api-method-update-20261224.md).
+
 ## Upstream evidence
 
 Ozon announced 2026-09-08 as the shutdown date for

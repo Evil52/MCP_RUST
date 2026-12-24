@@ -6,15 +6,14 @@
 
 use super::super::OzonMcp;
 use super::super::inputs_actions::{
-    OzonActionProductsInput, OzonDiscountRequestsInput, OzonFinanceBalanceInput,
-    OzonProductDescriptionInput, OzonProductRatingBySkuInput,
+    OzonActionProductsInput, OzonDiscountRequestsInput, OzonProductDescriptionInput,
+    OzonProductRatingBySkuInput,
 };
 use super::super::{
-    Json, MAX_FINANCE_TRANSACTIONS_PERIOD_DAYS, MAX_IDENTIFIER_CHARS, MAX_OPAQUE_TOKEN_CHARS,
-    MAX_STORE_SELECTOR_CHARS, OzonResult, Parameters, READ_ONLY_ENDPOINT_DENIED, RequestIdentity,
-    StoreId, StoreOnlyInput, UNTRUSTED_DATA_CLASSIFICATION, Utc, json, redact_marketplace_pii,
-    tool, validate_count, validate_date_range, validate_limit, validate_max_chars,
-    validate_non_blank, validate_ozon_id,
+    Json, MAX_IDENTIFIER_CHARS, MAX_OPAQUE_TOKEN_CHARS, MAX_STORE_SELECTOR_CHARS, OzonResult,
+    Parameters, READ_ONLY_ENDPOINT_DENIED, RequestIdentity, StoreId, StoreOnlyInput,
+    UNTRUSTED_DATA_CLASSIFICATION, Utc, json, redact_marketplace_pii, tool, validate_count,
+    validate_limit, validate_max_chars, validate_non_blank, validate_ozon_id,
 };
 use rmcp::tool_router;
 use std::collections::BTreeSet;
@@ -219,34 +218,6 @@ impl OzonMcp {
             input.store,
             "/v1/product/info/description",
             serde_json::Value::Object(payload),
-        )
-        .await
-    }
-
-    /// Возвращает сводный баланс кабинета Ozon за период до 30 дней через
-    /// `POST /v1/finance/balance`. Доступно только ролям `finance` и `admin`.
-    #[tool(
-        name = "ozon_finance_balance",
-        annotations(title = "Баланс кабинета Ozon", read_only_hint = true)
-    )]
-    pub(in crate::server) async fn finance_balance(
-        &self,
-        identity: RequestIdentity,
-        Parameters(input): Parameters<OzonFinanceBalanceInput>,
-    ) -> Result<Json<OzonResult>, String> {
-        validate_date_range(
-            &input.date_from,
-            &input.date_to,
-            MAX_FINANCE_TRANSACTIONS_PERIOD_DAYS,
-        )?;
-        self.request(
-            &identity,
-            input.store,
-            "/v1/finance/balance",
-            json!({
-                "date_from": input.date_from,
-                "date_to": input.date_to,
-            }),
         )
         .await
     }

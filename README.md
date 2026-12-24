@@ -188,6 +188,8 @@ allowlist явным коммитом: забытая проверка в сло
 дополнительно запрещают HTTP-редиректы и ambient proxy, так что ответ upstream или окружение
 не могут увести запрос с закреплённого домена.
 
+[Переход на действующие методы Ozon и WB](docs/api-method-update-20261224.md)
+
 Текущий production allowlist Ozon Seller дополнительно включает следующие точные read-only
 контракты:
 
@@ -195,7 +197,7 @@ allowlist явным коммитом: забытая проверка в сло
   `POST /v1/finance/accrual/postings`, `POST /v1/finance/accrual/types`,
   `POST /v1/finance/realization/by-day`,
   `POST /v1/report/finance/realization/list`,
-  `POST /v1/finance/cash-flow-statement/list` и
+  `POST /v1/finance/balance` и
   `POST /v1/finance/mutual-settlement`;
 - акции: `GET /v1/actions`, `POST /v2/actions/candidates` и
   `POST /v2/actions/products` (только чтение, без изменения участия товаров);
@@ -546,13 +548,11 @@ MCP_TRANSPORT=stdio cargo run --release
 - `ozon_fbs_cancel_reasons`
 - `ozon_returns`
 - `ozon_rfbs_returns`
-- `ozon_finance_transactions`
-- `ozon_finance_totals`
+- `ozon_finance_balance`
 - `ozon_finance_accrual_postings`
 - `ozon_finance_accrual_types`
 - `ozon_finance_accrual_by_day`
 - `ozon_finance_realization_by_day`
-- `ozon_finance_cash_flow`
 - `ozon_finance_mutual_settlement`
 - `ozon_performance_campaigns`
 - `ozon_performance_daily`

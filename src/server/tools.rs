@@ -144,7 +144,15 @@ mod tool_group_tests {
             .collect();
         assert!(selected.contains("ozon_fbo_postings"));
         assert!(selected.contains("ozon_fbs_postings"));
-        assert!(selected.contains("ozon_finance_transactions"));
+        assert!(selected.contains("ozon_finance_accrual_by_day"));
+        assert!(selected.contains("ozon_finance_balance"));
+        for retired in [
+            "ozon_finance_transactions",
+            "ozon_finance_totals",
+            "ozon_finance_cash_flow",
+        ] {
+            assert!(!OzonMcp::build_tool_router().map.contains_key(retired));
+        }
         assert!(selected.contains("ozon_stores_status"));
         assert!(!selected.contains("wb_orders"));
         assert!(selected.len() < all_count / 4);
@@ -183,7 +191,7 @@ mod tool_group_tests {
             narrowed
                 .tool_router
                 .map
-                .contains_key("ozon_finance_transactions")
+                .contains_key("ozon_finance_accrual_by_day")
         );
         assert!(!narrowed.tool_router.map.contains_key("wb_orders"));
 
