@@ -161,10 +161,11 @@ impl ReportCollectorConfig {
         let registry = registry
             .load()
             .context("MCP_ACCESS_CONFIG cannot be loaded")?;
-        let policy = CollectionPolicy::from_slice(&policy_bytes, &registry)
+        let policy = CollectionPolicy::from_slice(&policy_bytes, registry.as_ref())
             .context("collection policy is invalid")?;
-        let collection_plan = build_collection_plan_for_accounts(&policy.account_ids, &registry)
-            .context("daily report collection plan is invalid")?;
+        let collection_plan =
+            build_collection_plan_for_accounts(&policy.account_ids, registry.as_ref())
+                .context("daily report collection plan is invalid")?;
         let credential_directory = lookup(CREDENTIAL_DIRECTORY_ENV)
             .map(CredentialDirectory::open)
             .transpose()?;

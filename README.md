@@ -734,7 +734,7 @@ SonarQube получает результаты проверок и показы
 Для повторяемого замера двух операций запустите в корне проекта
 
 ```bash
-CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --locked -p mcp-ozon --lib \
+CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --locked -p mcp-reporting --lib \
   --features allocation-profiling ownership_profile -- --nocapture --test-threads=1
 ```
 

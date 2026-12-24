@@ -24,6 +24,6 @@ deliberately deferred together with that migration.
 
 The shared quality contract is in
 `skills/ozon-daily-manager-report/references/data-quality.md`. Its server-side
-counterparts are `src/reporting/mcp_read.rs`, `src/server.rs` and the collector
+counterparts are `crates/mcp-reporting/src/reporting/mcp_read.rs`, `src/server.rs` and the collector
 lease/publication tests. The scenario set in `evals/scenarios.json` is for
 behavioral acceptance; static validation alone does not prove model behavior.

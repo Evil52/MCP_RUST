@@ -3,6 +3,8 @@
 //! These are value types, not a credential loader or authorization boundary.
 //! Registry validation, environment access and HTTP clients belong to consumers.
 
+pub mod identifiers;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;

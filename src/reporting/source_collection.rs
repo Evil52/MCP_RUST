@@ -17,19 +17,7 @@ use super::{
     wb_source::{WbClientReportTransport, WbReportSource},
 };
 
-#[derive(Debug, Clone, Copy)]
-pub struct SourceFailure {
-    pub code: &'static str,
-    pub retry_after: Option<u64>,
-}
-impl From<&'static str> for SourceFailure {
-    fn from(code: &'static str) -> Self {
-        Self {
-            code,
-            retry_after: None,
-        }
-    }
-}
+pub use mcp_reporting::SourceFailure;
 
 /// Reconstruct only occurrences within the existing truthful 24-hour recovery
 /// contract. First/last observation times remain actual collection times.

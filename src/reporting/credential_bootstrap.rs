@@ -45,7 +45,7 @@ pub fn bootstrap_report_credentials(
         .load()
         .context("access registry cannot be loaded")?;
     let policy_bytes = read_bounded(policy_path)?;
-    let policy = CollectionPolicy::from_slice(&policy_bytes, &registry)
+    let policy = CollectionPolicy::from_slice(&policy_bytes, registry.as_ref())
         .context("daily report policy is invalid")?;
     ensure!(
         policy.enabled,

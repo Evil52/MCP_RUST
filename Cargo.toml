@@ -15,6 +15,7 @@ members = [
     "crates/mcp-transport",
     "crates/mcp-ozon-client",
     "crates/mcp-wb-client",
+    "crates/mcp-reporting",
     "crates/mcp-ads-optimizer",
 ]
 default-members = [
@@ -24,6 +25,7 @@ default-members = [
     "crates/mcp-transport",
     "crates/mcp-ozon-client",
     "crates/mcp-wb-client",
+    "crates/mcp-reporting",
     "crates/mcp-ads-optimizer",
 ]
 exclude = ["vendor/rmcp", "vendor/rust_xlsxwriter"]
@@ -32,8 +34,6 @@ resolver = "3"
 [features]
 default = ["runtime-binaries"]
 runtime-binaries = []
-# Only the unit-test executable can replace mimalloc with the measuring allocator.
-allocation-profiling = []
 
 [[bin]]
 name = "mcp-ozon"
@@ -144,7 +144,7 @@ unimplemented = "deny"
 mcp-wb-client = { version = "=0.2.1", path = "crates/mcp-wb-client" }
 mcp-ozon-client = { version = "=0.2.1", path = "crates/mcp-ozon-client" }
 mcp-transport = { version = "=0.1.0", path = "crates/mcp-transport" }
-mcp-ads-optimizer = { version = "=0.1.0", path = "crates/mcp-ads-optimizer" }
+mcp-reporting = { version = "=0.2.1", path = "crates/mcp-reporting" }
 mcp-marketplace-types = { version = "=0.1.0", path = "crates/mcp-marketplace-types" }
 mcp-storage = { version = "=0.1.0", path = "crates/mcp-storage" }
 anyhow = "1"
@@ -167,7 +167,6 @@ reqwest = { version = "0.13", default-features = false, features = [
     "rustls",
 ] }
 rmcp = { version = "=3.5.1", features = ["transport-io", "transport-streamable-http-server"] }
-rust_xlsxwriter = { version = "0.99.0", default-features = false }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -184,7 +183,7 @@ zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 mcp-wb-client = { version = "=0.2.1", path = "crates/mcp-wb-client", features = ["test-support"] }
 mcp-ozon-client = { version = "=0.2.1", path = "crates/mcp-ozon-client", features = ["test-support"] }
 mcp-transport = { version = "=0.1.0", path = "crates/mcp-transport", features = ["test-support"] }
-allocation-counter = "0.8.1"
+mcp-reporting = { version = "=0.2.1", path = "crates/mcp-reporting", features = ["test-support"] }
 flate2 = "1"
 # Paused/advanced clocks exist only for tests; production builds keep tokio's
 # plain clock path.

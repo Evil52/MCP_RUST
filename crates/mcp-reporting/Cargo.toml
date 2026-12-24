@@ -1,0 +1,55 @@
+[package]
+name = "mcp-reporting"
+version = "0.2.1"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+test-support = []
+allocation-profiling = []
+
+[dependencies]
+mcp-wb-client = { version = "=0.2.1", path = "../mcp-wb-client" }
+mcp-ozon-client = { version = "=0.2.1", path = "../mcp-ozon-client" }
+mcp-transport = { version = "=0.1.0", path = "../mcp-transport" }
+mcp-ads-optimizer = { version = "=0.1.0", path = "../mcp-ads-optimizer" }
+mcp-marketplace-types = { version = "=0.1.0", path = "../mcp-marketplace-types" }
+mcp-storage = { version = "=0.1.0", path = "../mcp-storage" }
+anyhow = "1"
+base64 = "0.23"
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.13", default-features = false, features = [
+    "brotli",
+    "form",
+    "gzip",
+    "http2",
+    "json",
+    "query",
+    "rustls",
+] }
+rust_xlsxwriter = { version = "0.99.0", default-features = false }
+schemars = { version = "1", features = ["chrono04"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "sync", "time"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+mcp-wb-client = { version = "=0.2.1", path = "../mcp-wb-client", features = ["test-support"] }
+mcp-ozon-client = { version = "=0.2.1", path = "../mcp-ozon-client", features = ["test-support"] }
+mcp-transport = { version = "=0.1.0", path = "../mcp-transport", features = ["test-support"] }
+allocation-counter = "0.8.1"
+flate2 = "1"
+# Paused/advanced clocks exist only for tests; production builds keep tokio's
+# plain clock path.
+tokio = { version = "1", features = ["test-util", "net", "rt-multi-thread"] }
+axum = "0.8"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

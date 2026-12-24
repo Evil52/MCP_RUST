@@ -272,7 +272,7 @@ UTC-границей при подготовке адаптера. Положи�
 Существующий collector выбирает кампании с `advObjectType=SKU`, но не
 фильтрует их по CPC/CPO. Поэтому его общий снимок нельзя автоматически
 считать входом CPC-оптимизатора. Адаптер
-[`published::CpcCampaignScope`](../src/reporting/ads_optimizer/published.rs)
+[`published::CpcCampaignScope`](../crates/mcp-reporting/src/reporting/ads_optimizer/published.rs)
 требует явно подтверждённого списка CPC-кампаний с источником проверки.
 Отсутствие 1С не мешает рекламному анализу; согласованность этих данных
 остаётся обязательной в обоих режимах.
