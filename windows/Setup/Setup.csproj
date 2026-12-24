@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>MarketplaceMCP-Setup</AssemblyName>
+    <Product>Marketplace MCP · Ozon и Wildberries</Product>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ServerExe Condition="'$(ServerExe)' == ''">$(MSBuildProjectDirectory)/../../target/release/mcp-ozon.exe</ServerExe>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(ServerExe)" LogicalName="mcp-ozon.exe" />
+  </ItemGroup>
+  <Target Name="CheckServer" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(ServerExe)')" Text="Build the Windows mcp-ozon.exe first." />
+  </Target>
+</Project>

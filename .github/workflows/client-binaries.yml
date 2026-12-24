@@ -17,7 +17,7 @@ jobs:
   build:
     name: Build mcp-ozon (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -60,8 +60,28 @@ jobs:
         shell: bash
         env:
           RUST_TARGET: ${{ matrix.target }}
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           cargo +1.100.1 build --locked --release --bin mcp-ozon --target "$RUST_TARGET"
+
+      - name: Install pinned .NET SDK
+        if: matrix.label == 'windows-x86_64'
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: windows/global.json
+
+      - name: Publish and test the Windows installer
+        if: matrix.label == 'windows-x86_64'
+        shell: pwsh
+        run: ./windows/build.ps1
+
+      - name: Upload verified Windows installer
+        if: matrix.label == 'windows-x86_64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-ozon-setup-windows-x86_64
+          path: windows/dist/mcp-ozon-setup-windows-x86_64.exe
+          if-no-files-found: error
 
       - name: Package binary and example config
         shell: bash
