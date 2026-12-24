@@ -11,6 +11,7 @@ HTTP/stdio адаптер принимает MCP, реестр ограничи�
 [Развёртывание HTTPS и Redis](docs/deployment.md) · [Эксплуатация](docs/operations-runbook.md) ·
 [Готовность к production](docs/production-readiness.md) · [Изменения](CHANGELOG.md)
 
+[Установщик для Windows 11 x64 без Docker](windows/README.md) ·
 [Клиентская Docker-установка и автообновление](deploy/customer/README.md)
 
 ## Ubuntu и передача проекта
@@ -772,7 +773,9 @@ RustSec, cargo-deny и fuzz входят в общий граф PR.
 [Production Readiness Gate](docs/production-readiness.md) требует успеха всех заданий.
 После слияния `Release CD` сверяет дерево и результаты PR, подписывает проверенные
 digest и готовит продвижение по средам.
-`Client Binaries` собирает клиент для macOS, Linux и Windows.
+`Client Binaries` собирает клиент для macOS, Linux и Windows и отдельный
+[установщик для Windows 11 x64](windows/README.md). При изменениях мастера
+`Windows setup` проверяет его запуск и обмен MCP на Windows.
 
 Версии Actions закреплены полными SHA коммитов, базовые Docker-образы закреплены по digest.
 Dependabot еженедельно предлагает обновления Cargo, Actions и Docker.
