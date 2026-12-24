@@ -515,10 +515,10 @@ async fn every_request_class_targets_its_dedicated_fixed_host() {
     assert!(common_requests.try_recv().is_err());
     for expected in [
         "GET /adv/v1/promotion/count HTTP/1.1\r\n",
-        "GET /api/advert/v2/adverts?ids=12%2C34&statuses=9%2C11&payment_type=cpm HTTP/1.1\r\n",
-        "GET /api/advert/v2/adverts?ids=56 HTTP/1.1\r\n",
+        "GET /api/advert/v3/adverts?advertIds=12%2C34 HTTP/1.1\r\n",
+        "GET /api/advert/v3/adverts?advertIds=56 HTTP/1.1\r\n",
         "POST /api/advert/v2/budget HTTP/1.1\r\n",
-        "GET /adv/v3/fullstats?ids=12%2C34&beginDate=2026-08-01&endDate=2026-08-11 HTTP/1.1\r\n",
+        "GET /api/advert/v4/fullstats?advertIds=12%2C34&beginDate=2026-08-01&endDate=2026-08-11 HTTP/1.1\r\n",
     ] {
         let request = promotion_requests
             .recv_timeout(Duration::from_secs(1))

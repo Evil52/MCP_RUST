@@ -3520,8 +3520,8 @@ async fn wb_promotion_tools_send_only_exact_bounded_read_only_contracts() {
 
     for (result, endpoint) in [
         (campaigns, "promotion:/adv/v1/promotion/count"),
-        (details, "promotion:/api/advert/v2/adverts"),
-        (stats, "promotion:/adv/v3/fullstats"),
+        (details, "promotion:/api/advert/v3/adverts"),
+        (stats, "promotion:/api/advert/v4/fullstats"),
     ] {
         assert_eq!(result.account_id, "account_wb");
         assert_eq!(result.endpoint, endpoint);
@@ -3536,15 +3536,13 @@ async fn wb_promotion_tools_send_only_exact_bounded_read_only_contracts() {
     );
     let details_request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!(
-            details_request.starts_with(
-                "GET /api/advert/v2/adverts?ids=101%2C202&statuses=-1%2C4%2C7%2C8%2C9%2C11&payment_type=cpc HTTP/1.1\r\n"
-            ),
-            "{details_request}"
-        );
+        details_request.starts_with("GET /api/advert/v3/adverts?advertIds=101%2C202 HTTP/1.1\r\n"),
+        "{details_request}"
+    );
     let stats_request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!(
             stats_request.starts_with(&format!(
-                "GET /adv/v3/fullstats?ids=101%2C202&beginDate={begin_date}&endDate={end_date} HTTP/1.1\r\n"
+                "GET /api/advert/v4/fullstats?advertIds=101%2C202&beginDate={begin_date}&endDate={end_date} HTTP/1.1\r\n"
             )),
             "{stats_request}"
         );
@@ -4316,8 +4314,8 @@ async fn wb_promotion_handlers_preserve_structured_upstream_errors() {
 
     for (error, endpoint) in [
         (campaigns, "promotion:/adv/v1/promotion/count"),
-        (details, "promotion:/api/advert/v2/adverts"),
-        (stats, "promotion:/adv/v3/fullstats"),
+        (details, "promotion:/api/advert/v3/adverts"),
+        (stats, "promotion:/api/advert/v4/fullstats"),
     ] {
         assert!(error.contains(WB_TOOL_FAILURE), "{error}");
         assert!(error.contains("kind=upstream_http_error"), "{error}");

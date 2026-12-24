@@ -10240,19 +10240,19 @@
 					"response": []
 				},
 				{
-					"name": "wb_promotion_campaign_details — GET /api/advert/v2/adverts",
+					"name": "wb_promotion_campaign_details — GET /api/advert/v3/adverts",
 					"request": {
 						"method": "GET",
-						"url": "https://advert-api.wildberries.ru/api/advert/v2/adverts?ids={{wbCampaignIds}}",
+						"url": "https://advert-api.wildberries.ru/api/advert/v3/adverts?advertIds={{wbCampaignIds}}",
 						"description": "Read-only сведения о выбранных рекламных кампаниях. Runtime: wb_promotion_campaign_details."
 					},
 					"response": []
 				},
 				{
-					"name": "wb_promotion_stats — GET /adv/v3/fullstats",
+					"name": "wb_promotion_stats — GET /api/advert/v4/fullstats",
 					"request": {
 						"method": "GET",
-						"url": "https://advert-api.wildberries.ru/adv/v3/fullstats?ids={{wbCampaignIds}}&beginDate={{wbDateFrom}}&endDate={{wbDateTo}}",
+						"url": "https://advert-api.wildberries.ru/api/advert/v4/fullstats?advertIds={{wbCampaignIds}}&beginDate={{wbDateFrom}}&endDate={{wbDateTo}}",
 						"description": "Read-only статистика выбранных кампаний за период до 31 дня. Runtime: wb_promotion_stats."
 					},
 					"response": []

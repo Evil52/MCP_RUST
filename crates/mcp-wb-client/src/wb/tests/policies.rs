@@ -348,7 +348,7 @@ fn endpoint_policy_table_matches_the_immutable_security_snapshot() {
         (
             Method::GET,
             PROMOTION_DETAILS_PATH,
-            "promotion:/api/advert/v2/adverts",
+            "promotion:/api/advert/v3/adverts",
             ApiHost::Promotion,
             RequestClass::PromotionCampaign,
         ),
@@ -369,7 +369,7 @@ fn endpoint_policy_table_matches_the_immutable_security_snapshot() {
         (
             Method::GET,
             PROMOTION_STATS_PATH,
-            "promotion:/adv/v3/fullstats",
+            "promotion:/api/advert/v4/fullstats",
             ApiHost::Promotion,
             RequestClass::PromotionStats,
         ),

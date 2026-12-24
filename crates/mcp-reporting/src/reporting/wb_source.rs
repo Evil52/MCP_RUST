@@ -411,8 +411,8 @@ impl WbReportSource {
         for chunk in ids.chunks(CAMPAIGNS_PER_REQUEST) {
             let rows: Vec<CollectedAdvertisingFact> = checkpointed(
                 &self.checkpoints,
-                // v3 nms rows must never reuse campaign-only checkpoints.
-                json!(["wb_stats_v4_reconciled_day", date, chunk]),
+                // Never reuse nested fullstats observations for the flat response.
+                json!(["wb_fullstats_v4_flat_day", date, chunk]),
                 || async {
                     let response = self
                         .transport
@@ -823,8 +823,8 @@ mod tests {
                 .starts_with("GET /adv/v1/promotion/count HTTP/1.1")
         );
         let stats = other_requests.recv().unwrap();
-        assert!(stats.starts_with("GET /adv/v3/fullstats?"));
-        assert!(stats.contains("ids=7"));
+        assert!(stats.starts_with("GET /api/advert/v4/fullstats?"));
+        assert!(stats.contains("advertIds=7"));
         assert!(stats.contains("beginDate=2026-08-17"));
         assert!(stats.contains("endDate=2026-08-17"));
     }

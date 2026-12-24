@@ -10,6 +10,7 @@ mod limiter;
 mod operational_policy;
 mod operator_reads;
 mod policy;
+mod promotion_details;
 pub mod promotion_money;
 pub mod quota;
 pub mod read_coverage;
@@ -551,21 +552,30 @@ impl WbClient {
         validate_promotion_statuses(&statuses)?;
         validate_payment_type(payment_type.as_deref())?;
 
-        let mut query = vec![("ids", comma_separated(ids))];
-        if !statuses.is_empty() {
-            query.push(("statuses", comma_separated(statuses)));
-        }
-        if let Some(payment_type) = payment_type {
-            query.push(("payment_type", payment_type));
-        }
-        self.request(
-            account,
-            Method::GET,
-            PROMOTION_DETAILS_PATH,
-            Some(query),
-            None,
-        )
-        .await
+        // WB v3 forbids combining advertIds with filters or pagination.
+        let data = self
+            .request(
+                account,
+                Method::GET,
+                PROMOTION_DETAILS_PATH,
+                Some(vec![("advertIds", comma_separated(&ids))]),
+                None,
+            )
+            .await?;
+        promotion_details::select(data, &ids, &statuses, payment_type.as_deref())
+    }
+
+    /// Convert v3 details to the stable internal composition used for bid checks.
+    pub async fn promotion_campaign_snapshot(
+        &self,
+        account: &str,
+        ids: Vec<u64>,
+    ) -> Result<Value, WbError> {
+        let expected = ids.len();
+        let data = self
+            .promotion_campaign_details(account, ids, Vec::new(), None)
+            .await?;
+        promotion_details::snapshot(data, expected)
     }
 
     /// Returns campaign statistics for an inclusive period of at most 31 days.
@@ -583,7 +593,7 @@ impl WbClient {
             Method::GET,
             PROMOTION_STATS_PATH,
             Some(vec![
-                ("ids", comma_separated(ids)),
+                ("advertIds", comma_separated(ids)),
                 ("beginDate", begin_date),
                 ("endDate", end_date),
             ]),

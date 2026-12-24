@@ -240,7 +240,7 @@ pub(super) const READ_ONLY_ENDPOINT_ALLOWLIST: &[EndpointPolicy] = &[
     EndpointPolicy {
         method: Method::GET,
         path: PROMOTION_DETAILS_PATH,
-        label: "promotion:/api/advert/v2/adverts",
+        label: "promotion:/api/advert/v3/adverts",
         host: ApiHost::Promotion,
         request_class: RequestClass::PromotionCampaign,
     },
@@ -261,7 +261,7 @@ pub(super) const READ_ONLY_ENDPOINT_ALLOWLIST: &[EndpointPolicy] = &[
     EndpointPolicy {
         method: Method::GET,
         path: PROMOTION_STATS_PATH,
-        label: "promotion:/adv/v3/fullstats",
+        label: "promotion:/api/advert/v4/fullstats",
         host: ApiHost::Promotion,
         request_class: RequestClass::PromotionStats,
     },

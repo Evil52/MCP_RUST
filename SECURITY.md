@@ -45,7 +45,7 @@ The following properties are treated as release gates:
    operations. Its Search Report subset is
    `POST /api/v2/search-report/product/search-texts` and
    `POST /api/v2/search-report/product/orders`. Its Promotion subset is exactly
-   `GET /adv/v1/promotion/count`, `GET /api/advert/v2/adverts`, `GET /adv/v3/fullstats`,
+   `GET /adv/v1/promotion/count`, `GET /api/advert/v3/adverts`, `GET /api/advert/v4/fullstats`,
    `POST /api/advert/v1/bids/min`, `GET /api/advert/v0/bids/recommendations`, and
    `POST /adv/v0/normquery/get-bids`; the other 14 existing listing/reporting records remain
    enumerated in `crates/mcp-wb-client/src/wb/policy.rs` and regression-tested in
