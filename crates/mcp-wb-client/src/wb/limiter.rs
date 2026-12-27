@@ -9,7 +9,6 @@ pub(super) struct TokenLimiter {
     pub(super) in_flight: Semaphore,
     pub(super) analytics_ping: PacingGate,
     analytics_reports: PacingGate,
-    pub(super) statistics_reports: PacingGate,
     content_reports: PacingGate,
     prices_reports: PacingGate,
     commission_tariffs: PacingGate,
@@ -47,7 +46,6 @@ impl TokenLimiter {
             in_flight: Semaphore::new(MAX_IN_FLIGHT_REQUESTS_PER_TOKEN),
             analytics_ping: PacingGate::new(),
             analytics_reports: PacingGate::new(),
-            statistics_reports: PacingGate::new(),
             content_reports: PacingGate::new(),
             prices_reports: PacingGate::new(),
             commission_tariffs: PacingGate::new(),
@@ -91,7 +89,6 @@ impl TokenLimiter {
             RequestClass::AnalyticsDownloadFile => &self.analytics_download_file,
             RequestClass::AnalyticsPing => &self.analytics_ping,
             RequestClass::AnalyticsReport => &self.analytics_reports,
-            RequestClass::StatisticsReport => &self.statistics_reports,
             RequestClass::ContentReport => &self.content_reports,
             RequestClass::PricesReport => &self.prices_reports,
             RequestClass::CommissionTariff => &self.commission_tariffs,
@@ -125,9 +122,7 @@ impl TokenLimiter {
         let gate = self.gate(request_class);
         // Classes whose quota slot is minute-scale are never queued for: a
         // caller that missed the slot is told when to come back instead of
-        // parking on it. `StatisticsReport` paces at a full 60s — the same as
-        // `CommissionTariff` — but was absent here, so its callers queued for
-        // an entire interval only to expire against the 60s logical timeout.
+        // parking on it.
         if !retry
             && matches!(
                 request_class,
@@ -140,7 +135,6 @@ impl TokenLimiter {
                     | RequestClass::PromotionCosts
                     | RequestClass::PromotionPayments
                     | RequestClass::CommissionTariff
-                    | RequestClass::StatisticsReport
                     | RequestClass::PromotionStats
                     | RequestClass::SearchReport
             )
@@ -150,13 +144,7 @@ impl TokenLimiter {
                 .await
                 .map_err(|retry_after| WbError::LocalRateLimited { retry_after });
         }
-        // A wait that cannot end before the caller's deadline is not a wait,
-        // it is a timeout dressed as one — and an expensive one, because the
-        // MCP request slot and the HTTP connection stay held for its whole
-        // duration before failing. `StatisticsReport` paces at exactly the
-        // logical timeout, so a second concurrent caller was guaranteed to
-        // spend a full minute reaching `Timeout`. Refuse now instead, naming
-        // the instant a retry could actually succeed.
+        // Refuse waits that cannot finish within the remaining request deadline.
         let ready_in = gate.ready_in().await;
         if TokioInstant::now() + ready_in >= deadline
             || (request_class == RequestClass::PromotionBudgets

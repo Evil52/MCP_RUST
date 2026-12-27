@@ -371,11 +371,24 @@ pub(super) fn normalize_live_prices(result: OzonResult) -> Result<OzonLivePrices
         .collect::<Result<Vec<_>, String>>()?;
 
     let cursor = optional_string_field(data, "cursor")?;
-    let total = match data.get("total") {
+    let total = match data.get("total_items") {
         None | Some(Value::Null) => None,
-        Some(value) => Some(value.as_u64().ok_or_else(|| {
-            price_normalization_error("поле total Ozon не является неотрицательным целым")
-        })?),
+        Some(value) => Some(
+            value
+                .as_u64()
+                .or_else(|| {
+                    value
+                        .as_str()
+                        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))?
+                        .parse()
+                        .ok()
+                })
+                .ok_or_else(|| {
+                    price_normalization_error(
+                        "поле total_items Ozon не является неотрицательным целым",
+                    )
+                })?,
+        ),
     };
 
     Ok(OzonLivePricesResult {

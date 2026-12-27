@@ -1,5 +1,84 @@
 use super::*;
 
+fn flat_row(sku: u64, zone: &str, conversion: &str) -> Value {
+    json!({"advertId":7,"nmId":sku,"date":"2026-12-01",
+        "placement":zone,"conversionType":conversion,"currency":"RUB",
+        "views":10,"clicks":2,"sum":"4.15","orders":1,"sumPrice":"105.01"})
+}
+
+#[test]
+fn v4_counts_every_conversion_but_only_direct_spend_across_placements() {
+    let date = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    let raw = json!({"rows":[
+        flat_row(99,"search","direct"),
+        flat_row(99,"recommendations","direct"),
+        flat_row(99,"search","multicard"),
+        flat_row(100,"search","associated")
+    ]});
+    let facts = parse_promotion_stats(&raw).unwrap();
+    assert_eq!(facts.len(), 2);
+    assert_eq!(facts[0].spend_minor, 830);
+    assert_eq!(facts[0].attributed_orders, 3);
+    assert_eq!(facts[1].spend_minor, 0);
+    assert_eq!(facts[1].attributed_orders, 1);
+    let days = normalize_statistics(&raw, &[7, 8], date, date).unwrap();
+    assert_eq!(days[0]["state"], "observed");
+    assert_eq!(days[0]["sku_reconciled"], true);
+    assert_eq!(
+        days[0]["metrics"],
+        json!({
+            "impressions":20,"clicks":4,"orders":4,"spend_minor":830,"revenue_minor":42004
+        })
+    );
+    assert_eq!(days[1]["state"], "missing");
+    assert!(normalize_statistics(&raw, &[8], date, date).is_err());
+    assert!(
+        normalize_statistics(
+            &raw,
+            &[7],
+            date.succ_opt().unwrap(),
+            date.succ_opt().unwrap()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn v4_rejects_duplicate_dimensions_invalid_amounts_and_totals_overflow() {
+    let row = flat_row(1, "search", "direct");
+    assert!(parse_promotion_stats(&json!({"rows":[row,row]})).is_err());
+    for (field, invalid) in [
+        ("currency", json!("KZT")),
+        ("conversionType", json!("unknown")),
+        ("sum", json!("1.005")),
+        ("nmId", json!(0)),
+        ("clicks", json!(11)),
+        ("advertId", json!(0)),
+        ("date", json!("2026-02-31")),
+    ] {
+        let mut bad = flat_row(1, "search", "direct");
+        bad[field] = invalid;
+        assert!(
+            parse_promotion_stats(&json!({"rows":[bad]})).is_err(),
+            "{field}"
+        );
+    }
+    let mut large = flat_row(2, "search", "direct");
+    large["orders"] = json!(u64::MAX);
+    let date = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    assert!(normalize_statistics(&json!({"rows":[row,large]}), &[7], date, date).is_err());
+}
+
+#[test]
+fn v3_creation_dates_are_bound_to_advert_ids() {
+    let raw = json!({"adverts":[{"advertId":7,"timestamps":{"created":"2026-11-02T00:00:00Z"}}]});
+    assert_eq!(
+        normalize_details(&raw, &[7]).unwrap(),
+        json!([{"campaign_id":7,"created_on":"2026-11-02"}])
+    );
+    assert!(normalize_details(&raw, &[8]).is_err());
+}
+
 fn day(spend: &Value) -> Value {
     json!({"date":"2023-10-09T00:00:00Z","sum":spend,"sum_price":1000,"orders":2,"views":20,"clicks":3,
         "apps":[{"nms":[{"nmId":99,"sum":spend,"sum_price":1000,"orders":2,"views":20,"clicks":3}]}]})

@@ -256,7 +256,7 @@ async fn assert_start_bootstrap_refuses_unready_dependencies(mode: &str) {
         }
     }
     assert!(!journal.attempted("start"));
-    assert!(requests(&receiver, 1)[0].starts_with("GET /api/advert/v2/adverts?"));
+    assert!(requests(&receiver, 1)[0].starts_with("GET /api/advert/v3/adverts?"));
 }
 
 #[tokio::test]

@@ -1056,29 +1056,7 @@ mod tests {
         campaign_response_with_bids(campaign_id, status, [bid; 3])
     }
 
-    fn campaign_response_with_bids(
-        campaign_id: u64,
-        status: i32,
-        bids: [u64; 3],
-    ) -> serde_json::Value {
-        serde_json::json!({
-            "adverts": [{
-                "id": campaign_id,
-                "status": status,
-                "bid_type": "manual",
-                "settings": {
-                    "name": "Робот",
-                    "payment_type": "cpc",
-                    "placements": {"search": true, "recommendations": false}
-                },
-                "nm_settings": [
-                    {"nm_id": 449_627_598_u64, "bids_kopecks": {"search": bids[0], "recommendations": 0}},
-                    {"nm_id": 449_627_015_u64, "bids_kopecks": {"search": bids[1], "recommendations": 0}},
-                    {"nm_id": 497_424_314_u64, "bids_kopecks": {"search": bids[2], "recommendations": 0}}
-                ]
-            }]
-        })
-    }
+    use crate::test_support::wb_campaign_v3 as campaign_response_with_bids;
 
     fn minimum_bids_response() -> serde_json::Value {
         serde_json::json!({

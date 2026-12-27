@@ -28,7 +28,7 @@ pub use inputs_wb::{
     WbPromotionSearchClusterPair, WbPromotionStatsInput, WbSalesFunnelGroupedHistoryInput,
     WbSalesFunnelHistoryInput, WbSalesFunnelInput, WbSearchOrdersPositionsInput,
     WbSearchProductQueriesInput, WbSearchTopOrderBy, WbSellerWarehouseStocksInput,
-    WbStatisticsReportInput, WbTariffCommissionsInput, WbTariffDateInput, WbWarehouseStocksInput,
+    WbTariffCommissionsInput, WbTariffDateInput, WbWarehouseStocksInput,
 };
 mod inputs_actions;
 mod inputs_catalog;
@@ -46,10 +46,9 @@ mod inputs_orders;
 use inputs_orders::default_page;
 pub use inputs_orders::{
     FbsUnfulfilledInput, FinanceAccrualByDayInput, FinanceAccrualPostingsInput,
-    FinanceAccrualTypesInput, FinanceCashFlowInput, FinanceInput, FinanceLanguage,
-    FinanceMutualSettlementInput, FinanceRealizationByDayInput, FinanceTotalsInput,
-    PostingGetInput, PostingListInput, PostingSalesFallbackInput, ReturnSchema, ReturnsInput,
-    RfbsReturnsInput, TurnoverInput,
+    FinanceAccrualTypesInput, FinanceLanguage, FinanceMutualSettlementInput,
+    FinanceRealizationByDayInput, PostingGetInput, PostingListInput, PostingSalesFallbackInput,
+    ReturnSchema, ReturnsInput, RfbsReturnsInput, TurnoverInput,
 };
 mod inputs_advertising;
 use inputs_advertising::default_true;
@@ -72,12 +71,12 @@ use normalization::{
 mod validation;
 use validation::{
     build_supply_order_filter, parse_date, parse_reporting_cutoff, parse_reporting_date_range,
-    validate_and_expand_dates, validate_campaign_ids, validate_cash_flow_period, validate_count,
-    validate_date_range, validate_flag, validate_limit, validate_max_chars, validate_max_u32,
-    validate_non_blank, validate_optional_date_range, validate_ozon_id, validate_positive_ids,
+    validate_and_expand_dates, validate_campaign_ids, validate_count, validate_date_range,
+    validate_limit, validate_max_chars, validate_max_u32, validate_non_blank,
+    validate_optional_date_range, validate_ozon_id, validate_positive_ids,
     validate_product_identifiers, validate_reporting_limit, validate_string_list,
     validate_supply_order_list_input, validate_unique_ozon_ids, validate_unique_positive_ids,
-    validate_unique_wb_signed_ids, validate_wb_change_date, validate_wb_promotion_date_range,
+    validate_unique_wb_signed_ids, validate_wb_promotion_date_range,
     validate_wb_promotion_minimum_bids_input, validate_wb_promotion_search_cluster_pairs,
     validate_wb_promotion_statuses, validate_wb_search_orders_positions_input,
     validate_wb_search_product_queries_input, validate_year_month, wb_missing_stock_ids,
@@ -96,7 +95,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rmcp::{
     RoleServer, ServerHandler,
     handler::server::{
@@ -150,7 +149,7 @@ use crate::{
 };
 
 const MAX_ANALYTICS_PERIOD_DAYS: i64 = 366;
-const MAX_FINANCE_TRANSACTIONS_PERIOD_DAYS: i64 = 30;
+const MAX_FINANCE_BALANCE_PERIOD_DAYS: i64 = 30;
 const MAX_STORE_SELECTOR_CHARS: usize = 128;
 const MAX_IDENTIFIER_CHARS: usize = 256;
 const MAX_ENUM_VALUE_CHARS: usize = 128;
@@ -163,7 +162,6 @@ const MAX_SUPPLY_ORDER_IDS: usize = 50;
 const MAX_SUPPLY_ORDER_STATES: usize = 11;
 const MAX_POSTING_NUMBERS: usize = 1_000;
 const MAX_GROUP_STATES: usize = 100;
-const MAX_OPERATION_TYPES: usize = 100;
 const MAX_RATINGS: usize = 100;
 const MAX_PERFORMANCE_CAMPAIGNS: usize = 10;
 const MAX_PERFORMANCE_PERIOD_DAYS: i64 = 31;

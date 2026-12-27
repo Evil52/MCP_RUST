@@ -14,7 +14,7 @@ pub(super) async fn read_plan_snapshot(
 ) -> Result<crate::control::wb::WbCampaignBidSnapshot, String> {
     let details = services
         .reader
-        .promotion_campaign_details(&plan.account_id, vec![plan.advert_id], vec![], None)
+        .promotion_campaign_snapshot(&plan.account_id, vec![plan.advert_id])
         .await
         .map_err(|error| error.to_string())?;
     campaign_snapshot(

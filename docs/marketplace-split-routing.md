@@ -40,7 +40,7 @@ Rust-клиентов, разрешений кабинетов или read-only 
 | Направление | Домены |
 | --- | --- |
 | Напрямую | `api-seller.ozon.ru`, `api-performance.ozon.ru` |
-| Напрямую | `seller-analytics-api.wildberries.ru`, `statistics-api.wildberries.ru`, `content-api.wildberries.ru`, `discounts-prices-api.wildberries.ru`, `common-api.wildberries.ru`, `advert-api.wildberries.ru`, `marketplace-api.wildberries.ru` |
+| Напрямую | `seller-analytics-api.wildberries.ru`, `content-api.wildberries.ru`, `discounts-prices-api.wildberries.ru`, `common-api.wildberries.ru`, `advert-api.wildberries.ru`, `marketplace-api.wildberries.ru` |
 | Проверять VPN | `api.openai.com`, `chatgpt.com` |
 
 `apply` разрешает DNS заново и при необходимости добавляет только IPv4 `/32`

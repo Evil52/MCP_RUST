@@ -63,26 +63,20 @@ async fn recommendations_validate_scope_before_database_or_marketplace_io() {
 
 /// Campaign composition and statistics from the example, inside the closed window.
 fn live_responses() -> Vec<(u16, String)> {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../config/wb-ads-recommendations.example.json"
-    ))
-    .unwrap();
-    let mut statistics = fixture["statistics"].clone();
+    let composition = json!({"adverts":[{
+        "advertId":11,"status":9,"currency":"RUB",
+        "settings":{"name":"Synthetic search campaign","paymentType":"cpc","placements":["search"]},
+        "nms":[{"nmId":99,"bids":[{"type":"search","value":700}]}]
+    }],"next":""});
     let closed = crate::reporting::advertising_history::last_closed_day();
-    for (index, day) in statistics[0]["days"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .enumerate()
-    {
-        day["date"] = json!(format!(
-            "{}T00:00:00Z",
-            closed - chrono::Duration::days(i64::try_from(index).unwrap() + 4)
-        ));
-    }
+    let rows = (4..=6).map(|offset| json!({
+        "advertId":11,"nmId":99,"placement":"search","conversionType":"direct","currency":"RUB",
+        "date":(closed - chrono::Duration::days(offset)).to_string(),
+        "sum":50,"sumPrice":1000,"views":150,"clicks":15,"orders":2
+    })).collect::<Vec<_>>();
     vec![
-        (200, fixture["composition"].to_string()),
-        (200, statistics.to_string()),
+        (200, composition.to_string()),
+        (200, json!({"rows":rows}).to_string()),
     ]
 }
 
@@ -110,8 +104,8 @@ async fn recommendations_read_live_scope_once_and_keep_missing_fbw_unknown() {
     assert_eq!(reads.calls(), 2);
     let details = requests.recv_timeout(Duration::from_secs(3)).unwrap();
     let history = requests.recv_timeout(Duration::from_secs(3)).unwrap();
-    assert!(details.starts_with("GET /api/advert/v2/adverts?"));
-    assert!(history.starts_with("GET /adv/v3/fullstats?"));
+    assert!(details.starts_with("GET /api/advert/v3/adverts?"));
+    assert!(history.starts_with("GET /api/advert/v4/fullstats?"));
     assert!(requests.try_recv().is_err());
 }
 
@@ -378,11 +372,11 @@ async fn recommendations_name_the_promotion_endpoint_that_failed() {
     for (upstream, label) in [
         (
             vec![(500, "{}".to_owned())],
-            "promotion:/api/advert/v2/adverts",
+            "promotion:/api/advert/v3/adverts",
         ),
         (
             vec![composition, (500, "{}".to_owned())],
-            "promotion:/adv/v3/fullstats",
+            "promotion:/api/advert/v4/fullstats",
         ),
     ] {
         let (server, _requests) = mock_wb_server_with_responses("admin", upstream);

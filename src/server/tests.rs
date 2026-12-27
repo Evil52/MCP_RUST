@@ -952,7 +952,7 @@ fn normalize_test_prices(data: Value) -> OzonLivePricesResult {
 fn live_prices_compute_o_minus_u_only_from_explicit_buyer_price() {
     let result = normalize_test_prices(json!({
         "cursor": "next-page",
-        "total": 1,
+        "total_items": 1,
         "items": [{
             "offer_id": "OЛ661308916",
             "product_id": 181_028_826,
@@ -1129,7 +1129,8 @@ fn live_price_normalization_rejects_every_ambiguous_wire_shape() {
         json!({"items": [{"offer_id": "offer", "product_id": true, "price": {}}]}),
         json!({"items": [{"offer_id": "offer", "price": {"currency_code": 1}}]}),
         json!({"items": [], "cursor": 1}),
-        json!({"items": [], "total": -1}),
+        json!({"items": [], "total_items": -1}),
+        json!({"items": [], "total_items": "1.5"}),
     ] {
         let error = normalize_test_price_result(data).unwrap_err();
         assert!(
@@ -1138,9 +1139,11 @@ fn live_price_normalization_rejects_every_ambiguous_wire_shape() {
         );
     }
 
+    let migrated = normalize_test_prices(json!({"items": [], "total_items": "42", "total": 7}));
+    assert_eq!(migrated.total, Some(42));
     let result = normalize_test_prices(json!({
         "cursor": null,
-        "total": null,
+        "total_items": null,
         "items": [{
             "offer_id": "offer",
             "price": {
@@ -1161,7 +1164,7 @@ fn live_price_normalization_rejects_every_ambiguous_wire_shape() {
 async fn live_buyer_prices_uses_the_existing_read_only_price_endpoint() {
     let response = json!({
         "cursor": "",
-        "total": 1,
+        "total_items": 1,
         "items": [{
             "offer_id": "offer-1",
             "product_id": 123,
@@ -2477,11 +2480,12 @@ async fn wildberries_payloads_are_redacted_before_reaching_the_model() {
         )
         .await,
     );
+    let now = Utc::now().to_rfc3339();
     let orders = result_text(
         &call_tool_over_http(
             server,
-            "wb_orders",
-            json!({"date_from": "2026-08-01", "flag": 0}),
+            "wb_order_feed",
+            json!({"query":{"date_from":now,"date_to":now}}),
         )
         .await,
     );
@@ -2758,7 +2762,7 @@ async fn wb_tools_apply_rbac_and_send_only_exact_read_only_contracts() {
         serde_json::from_str(text).unwrap()
     }
 
-    let (server, requests) = mock_wb_server_for("admin", 7);
+    let (server, requests) = mock_wb_server_for("admin", 6);
     let status = call_tool_over_http(server.clone(), "wb_stores_status", json!({})).await;
     let status = result_text(&status);
     assert_eq!(status["default_account"], json!("account_wb"));
@@ -2861,38 +2865,18 @@ async fn wb_tools_apply_rbac_and_send_only_exact_read_only_contracts() {
         json!("analytics:/api/analytics/v1/stocks-report/wb-warehouses")
     );
 
+    let now = Utc::now().to_rfc3339();
     let orders = result_text(
         &call_tool_over_http(
-            server.clone(),
-            "wb_orders",
-            json!({
-                "account": "account_wb",
-                "date_from": "2026-08-01T00:00:00Z",
-                "flag": 0
-            }),
+            server,
+            "wb_order_feed",
+            json!({"account":"account_wb","query":{"date_from":now,"date_to":now}}),
         )
         .await,
     );
     assert_eq!(
         orders["endpoint"],
-        json!("statistics:/api/v1/supplier/orders")
-    );
-
-    let sales = result_text(
-        &call_tool_over_http(
-            server,
-            "wb_sales",
-            json!({
-                "account": "account_wb",
-                "date_from": "2026-08-02",
-                "flag": 1
-            }),
-        )
-        .await,
-    );
-    assert_eq!(
-        sales["endpoint"],
-        json!("statistics:/api/v1/supplier/sales")
+        json!("analytics:/api/analytics/v1/order-feed")
     );
 
     let ping_request = requests.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -2952,14 +2936,9 @@ async fn wb_tools_apply_rbac_and_send_only_exact_read_only_contracts() {
         json!({"nmIds": [123_456], "chrtIds": [654_321], "limit": 100, "offset": 0})
     );
     let orders_request = requests.recv_timeout(Duration::from_secs(1)).unwrap();
-    assert!(orders_request.starts_with(
-        "GET /api/v1/supplier/orders?dateFrom=2026-08-01T00%3A00%3A00Z&flag=0 HTTP/1.1\r\n"
-    ));
-    let sales_request = requests.recv_timeout(Duration::from_secs(1)).unwrap();
-    assert!(
-        sales_request
-            .starts_with("GET /api/v1/supplier/sales?dateFrom=2026-08-02&flag=1 HTTP/1.1\r\n")
-    );
+    let (path, body) = request_path_and_body(&orders_request);
+    assert_eq!(path, "/api/analytics/v1/order-feed");
+    assert_eq!(body["selectedPeriod"], json!({"start":now,"end":now}));
     assert!(requests.try_recv().is_err());
 
     let (manager, denied_requests) = mock_wb_server_for("manager", 0);
@@ -2977,7 +2956,6 @@ async fn wb_tools_apply_rbac_and_send_only_exact_read_only_contracts() {
         vec![
             (401, "{}".to_owned()),
             (403, "{}".to_owned()),
-            (500, "{}".to_owned()),
             (500, "{}".to_owned()),
             (500, "{}".to_owned()),
             (500, "{}".to_owned()),
@@ -3027,20 +3005,13 @@ async fn wb_tools_apply_rbac_and_send_only_exact_read_only_contracts() {
     .await;
     assert!(stocks_error.contains("kind=upstream_http_error"));
     let orders_error = call_tool_over_http(
-        errors.clone(),
-        "wb_orders",
-        json!({"date_from": "2026-08-01", "flag": 0}),
+        errors,
+        "wb_order_feed",
+        json!({"query":{"date_from":now,"date_to":now}}),
     )
     .await;
     assert!(orders_error.contains("kind=upstream_http_error"));
-    let sales_error = call_tool_over_http(
-        errors,
-        "wb_sales",
-        json!({"date_from": "2026-08-01", "flag": 1}),
-    )
-    .await;
-    assert!(sales_error.contains("kind=upstream_http_error"));
-    for _ in 0..7 {
+    for _ in 0..6 {
         error_requests.recv_timeout(Duration::from_secs(1)).unwrap();
     }
     assert!(error_requests.try_recv().is_err());
@@ -3517,8 +3488,8 @@ async fn wb_promotion_tools_send_only_exact_bounded_read_only_contracts() {
 
     for (result, endpoint) in [
         (campaigns, "promotion:/adv/v1/promotion/count"),
-        (details, "promotion:/api/advert/v2/adverts"),
-        (stats, "promotion:/adv/v3/fullstats"),
+        (details, "promotion:/api/advert/v3/adverts"),
+        (stats, "promotion:/api/advert/v4/fullstats"),
     ] {
         assert_eq!(result.account_id, "account_wb");
         assert_eq!(result.endpoint, endpoint);
@@ -3533,15 +3504,13 @@ async fn wb_promotion_tools_send_only_exact_bounded_read_only_contracts() {
     );
     let details_request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!(
-            details_request.starts_with(
-                "GET /api/advert/v2/adverts?ids=101%2C202&statuses=-1%2C4%2C7%2C8%2C9%2C11&payment_type=cpc HTTP/1.1\r\n"
-            ),
-            "{details_request}"
-        );
+        details_request.starts_with("GET /api/advert/v3/adverts?advertIds=101%2C202 HTTP/1.1\r\n"),
+        "{details_request}"
+    );
     let stats_request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!(
             stats_request.starts_with(&format!(
-                "GET /adv/v3/fullstats?ids=101%2C202&beginDate={begin_date}&endDate={end_date} HTTP/1.1\r\n"
+                "GET /api/advert/v4/fullstats?advertIds=101%2C202&beginDate={begin_date}&endDate={end_date} HTTP/1.1\r\n"
             )),
             "{stats_request}"
         );
@@ -4313,8 +4282,8 @@ async fn wb_promotion_handlers_preserve_structured_upstream_errors() {
 
     for (error, endpoint) in [
         (campaigns, "promotion:/adv/v1/promotion/count"),
-        (details, "promotion:/api/advert/v2/adverts"),
-        (stats, "promotion:/adv/v3/fullstats"),
+        (details, "promotion:/api/advert/v3/adverts"),
+        (stats, "promotion:/api/advert/v4/fullstats"),
     ] {
         assert!(error.contains(WB_TOOL_FAILURE), "{error}");
         assert!(error.contains("kind=upstream_http_error"), "{error}");
@@ -4500,33 +4469,6 @@ async fn wb_extended_inputs_fail_closed_before_network() {
         .expect("oversized chrt_ids must be rejected");
     assert!(error.contains("chrt_ids"));
 
-    let report = WbStatisticsReportInput {
-        account: Some("account_wb".to_owned()),
-        date_from: "not-a-date".to_owned(),
-        flag: 0,
-    };
-    let error = server
-        .wb_orders(RequestIdentity::dev(), Parameters(report))
-        .await
-        .err()
-        .expect("malformed dateFrom must be rejected");
-    assert!(error.contains("RFC3339"));
-
-    let report = WbStatisticsReportInput {
-        account: Some("account_wb".to_owned()),
-        date_from: "2026-08-01T00:00:00".to_owned(),
-        flag: 2,
-    };
-    let error = server
-        .wb_sales(RequestIdentity::dev(), Parameters(report))
-        .await
-        .err()
-        .expect("flag outside 0..=1 must be rejected");
-    assert!(error.contains("0 или 1"));
-
-    assert!(validate_wb_change_date("2026-08-01").is_ok());
-    assert!(validate_wb_change_date("2026-08-01T00:00:00Z").is_ok());
-    assert!(validate_wb_change_date("2026-08-01T00:00:00").is_ok());
     assert!(requests.try_recv().is_err());
 }
 
@@ -4742,16 +4684,6 @@ async fn every_wildberries_tool_denies_a_foreign_account_before_any_network_call
         limit: 100,
         offset: 0,
     });
-    assert_denied_before_network!(wb_orders, |account| WbStatisticsReportInput {
-        account,
-        date_from: "2026-08-01T00:00:00Z".to_owned(),
-        flag: 0,
-    });
-    assert_denied_before_network!(wb_sales, |account| WbStatisticsReportInput {
-        account,
-        date_from: "2026-08-02".to_owned(),
-        flag: 1,
-    });
     assert_denied_before_network!(wb_product_cards, |account| WbProductCardsInput {
         account,
         locale: Some(WbLocale::Ru),
@@ -4945,42 +4877,24 @@ async fn every_bounded_ozon_tool_input_is_rejected_before_any_network_call() {
         "limit 0"
     );
 
-    // 367 inclusive days against a 366-day cap, and a malformed `date_to`
+    // 31 inclusive days against a 30-day cap, and a malformed date_to
     // alongside a well-formed `date_from`.
     for (date_from, date_to, expected, why) in [
-        ("2025-08-01", "2026-08-02", "366", "367 inclusive days"),
+        ("2026-08-01", "2026-08-31", "30", "31 inclusive days"),
         ("2026-08-01", "not-a-date", "date_to", "malformed date_to"),
         ("2026-08-08", "2026-08-01", "date_to", "reversed range"),
     ] {
         assert_rejected!(
-            finance_totals,
-            FinanceTotalsInput {
+            finance_balance,
+            inputs_actions::OzonFinanceBalanceInput {
                 store: None,
                 date_from: date_from.to_owned(),
                 date_to: date_to.to_owned(),
-                posting_number: String::new(),
-                transaction_type: String::new(),
             },
             expected,
             why
         );
     }
-
-    assert_rejected!(
-        finance_transactions,
-        FinanceInput {
-            store: None,
-            date_from: "2026-08-01".to_owned(),
-            date_to: "2026-08-02".to_owned(),
-            posting_number: String::new(),
-            operation_types: Vec::new(),
-            transaction_type: String::new(),
-            page: 1,
-            page_size: 0,
-        },
-        "limit",
-        "page_size 0"
-    );
 
     assert_rejected!(
         returns,
@@ -5391,50 +5305,6 @@ async fn every_bounded_wildberries_tool_input_is_rejected_before_any_network_cal
         );
     }
 
-    // `flag` is a two-valued switch; `date_from` is bounded and non-blank.
-    assert_rejected!(
-        wb_orders,
-        WbStatisticsReportInput {
-            account: account(),
-            date_from: "2026-08-01".to_owned(),
-            flag: 2,
-        },
-        "flag",
-        "a flag outside 0..=1"
-    );
-    for (date_from, expected, why) in [
-        (String::new(), "не может быть пустым", "a blank date_from"),
-        (
-            " ".repeat(3),
-            "не может быть пустым",
-            "a whitespace-only date_from",
-        ),
-        // A *valid* RFC3339 timestamp padded with fractional digits past the
-        // 64-character bound. chrono parses it happily, so only the length
-        // bound stands between it and the upstream query string.
-        (
-            format!("2026-08-01T00:00:00.{}Z", "0".repeat(50)),
-            "не может быть длиннее 64",
-            "an over-long but well-formed date_from",
-        ),
-        (
-            "2026-13-01".to_owned(),
-            "YYYY-MM-DD или RFC3339",
-            "an impossible month",
-        ),
-    ] {
-        assert_rejected!(
-            wb_sales,
-            WbStatisticsReportInput {
-                account: account(),
-                date_from,
-                flag: 0,
-            },
-            expected,
-            why
-        );
-    }
-
     fn cards(account: Option<String>) -> WbProductCardsInput {
         WbProductCardsInput {
             account,
@@ -5814,11 +5684,6 @@ fn tool_schemas_match_runtime_bounds_and_keep_store_optional() {
             "{tool}"
         );
     }
-    let finance = schema("ozon_finance_transactions");
-    assert_eq!(finance["properties"]["page"]["minimum"], json!(1));
-    assert_eq!(finance["properties"]["page_size"]["minimum"], json!(1));
-    assert_eq!(finance["properties"]["page_size"]["maximum"], json!(1_000));
-
     let postings = schema("ozon_fbs_postings");
     assert!(postings["properties"].get("cursor").is_some());
     assert_eq!(postings["properties"]["offset"]["maximum"], json!(0));
@@ -5847,25 +5712,6 @@ fn tool_schemas_match_runtime_bounds_and_keep_store_optional() {
             .unwrap()
             .contains("RFBS")
     );
-    let totals = schema("ozon_finance_totals");
-    let mut total_fields: Vec<_> = totals["properties"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    total_fields.sort_unstable();
-    assert_eq!(
-        total_fields,
-        [
-            "date_from",
-            "date_to",
-            "posting_number",
-            "store",
-            "transaction_type"
-        ]
-    );
-
     let cards = schema("wb_product_cards");
     assert_eq!(cards["properties"]["limit"]["minimum"], json!(1));
     assert_eq!(cards["properties"]["limit"]["maximum"], json!(100));
@@ -6003,8 +5849,7 @@ fn tool_schemas_expose_all_input_hardening_bounds() {
         "ozon_posting_sales_fallback",
         "ozon_returns",
         "ozon_rfbs_returns",
-        "ozon_finance_transactions",
-        "ozon_finance_totals",
+        "ozon_finance_balance",
         "ozon_finance_accrual_postings",
         "ozon_finance_accrual_types",
         "ozon_finance_accrual_by_day",
@@ -6079,8 +5924,7 @@ fn tool_schemas_expose_all_input_hardening_bounds() {
         ("ozon_posting_sales_fallback", &["date_from", "date_to"][..]),
         ("ozon_returns", &["date_from", "date_to"][..]),
         ("ozon_rfbs_returns", &["date_from", "date_to"][..]),
-        ("ozon_finance_transactions", &["date_from", "date_to"][..]),
-        ("ozon_finance_totals", &["date_from", "date_to"][..]),
+        ("ozon_finance_balance", &["date_from", "date_to"][..]),
         ("ozon_seller_rating_history", &["date_from", "date_to"][..]),
         ("ozon_questions", &["date_from", "date_to"][..]),
         ("ozon_finance_accrual_by_day", &["date"][..]),
@@ -6189,17 +6033,6 @@ fn tool_schemas_expose_all_input_hardening_bounds() {
         json!(MAX_ENUM_VALUE_CHARS)
     );
 
-    let finance = schema("ozon_finance_transactions");
-    assert_eq!(
-        finance["properties"]["operation_types"]["maxItems"],
-        json!(MAX_OPERATION_TYPES)
-    );
-    assert_eq!(
-        finance["properties"]["operation_types"]["items"]["maxLength"],
-        json!(MAX_ENUM_VALUE_CHARS)
-    );
-    assert_eq!(finance["properties"]["page"]["maximum"], json!(MAX_PAGE));
-
     let accrual_postings = schema("ozon_finance_accrual_postings");
     assert_eq!(
         accrual_postings["properties"]["posting_numbers"]["maxItems"],
@@ -6268,7 +6101,6 @@ fn tool_schemas_expose_all_input_hardening_bounds() {
         ("ozon_stock_turnover", "skus"),
         ("ozon_returns", "posting_numbers"),
         ("ozon_rfbs_returns", "group_state"),
-        ("ozon_finance_transactions", "operation_types"),
         ("ozon_finance_accrual_postings", "posting_numbers"),
         ("ozon_seller_rating_history", "ratings"),
     ] {
@@ -6445,17 +6277,6 @@ fn supply_order_timeslot_payload_includes_all_optional_fields() {
     );
 }
 
-#[test]
-fn cash_flow_second_half_accepts_the_last_day_of_the_month() {
-    assert_eq!(
-        validate_cash_flow_period("2026-04-16", "2026-04-30").unwrap(),
-        (
-            "2026-04-16T00:00:00.000Z".to_owned(),
-            "2026-04-30T23:59:59.999Z".to_owned(),
-        )
-    );
-}
-
 #[tokio::test]
 async fn stores_status_and_server_metadata_do_not_expose_secrets() {
     let (server, _) = mock_server(0);
@@ -6585,14 +6406,12 @@ async fn managers_only_see_and_access_their_assigned_account() {
     assert!(allowed_but_unconfigured.starts_with(OZON_TOOL_FAILURE));
 
     let finance_denied = server
-        .finance_totals(
+        .finance_balance(
             RequestIdentity::dev(),
-            Parameters(FinanceTotalsInput {
+            Parameters(inputs_actions::OzonFinanceBalanceInput {
                 store: Some(StoreId::from("store_b")),
                 date_from: "2026-08-01".to_owned(),
                 date_to: "2026-08-02".to_owned(),
-                posting_number: String::new(),
-                transaction_type: "all".to_owned(),
             }),
         )
         .await
@@ -6917,7 +6736,7 @@ async fn credential_binding_rebind_requires_restart_before_any_network_call() {
 
 #[tokio::test]
 async fn every_read_only_tool_sends_the_exact_ozon_contract() {
-    let (server, requests) = mock_server(32);
+    let (server, requests) = mock_server(29);
     let mut results = Vec::new();
 
     results.push(
@@ -7284,37 +7103,6 @@ async fn every_read_only_tool_sends_the_exact_ozon_contract() {
             .unwrap()
             .0,
     );
-    for result in [
-        server
-            .finance_transactions(
-                RequestIdentity::dev(),
-                Parameters(FinanceInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-04-01".to_owned(),
-                    date_to: "2026-04-30".to_owned(),
-                    posting_number: "posting-2".to_owned(),
-                    operation_types: vec!["OperationAgentDeliveredToCustomer".to_owned()],
-                    transaction_type: "orders".to_owned(),
-                    page: 2,
-                    page_size: 70,
-                }),
-            )
-            .await,
-        server
-            .finance_totals(
-                RequestIdentity::dev(),
-                Parameters(FinanceTotalsInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-04-01".to_owned(),
-                    date_to: "2026-04-30".to_owned(),
-                    posting_number: String::new(),
-                    transaction_type: "all".to_owned(),
-                }),
-            )
-            .await,
-    ] {
-        results.push(result.unwrap().0);
-    }
     results.push(
         server
             .finance_realization_by_day(
@@ -7322,23 +7110,6 @@ async fn every_read_only_tool_sends_the_exact_ozon_contract() {
                 Parameters(FinanceRealizationByDayInput {
                     store: Some(StoreId::from("store_a")),
                     date: "2026-04-30".to_owned(),
-                }),
-            )
-            .await
-            .unwrap()
-            .0,
-    );
-    results.push(
-        server
-            .finance_cash_flow(
-                RequestIdentity::dev(),
-                Parameters(FinanceCashFlowInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-04-01".to_owned(),
-                    date_to: "2026-04-15".to_owned(),
-                    page: 2,
-                    page_size: 80,
-                    with_details: true,
                 }),
             )
             .await
@@ -7687,47 +7458,8 @@ async fn every_read_only_tool_sends_the_exact_ozon_contract() {
             }),
         ),
         (
-            "/v3/finance/transaction/list",
-            json!({
-                "filter": {
-                    "date": {
-                        "from": "2026-04-01T00:00:00.000Z",
-                        "to": "2026-04-30T23:59:59.999Z",
-                    },
-                    "operation_type": ["OperationAgentDeliveredToCustomer"],
-                    "posting_number": "posting-2",
-                    "transaction_type": "orders",
-                },
-                "page": 2,
-                "page_size": 70,
-            }),
-        ),
-        (
-            "/v3/finance/transaction/totals",
-            json!({
-                "date": {
-                    "from": "2026-04-01T00:00:00.000Z",
-                    "to": "2026-04-30T23:59:59.999Z",
-                },
-                "posting_number": "",
-                "transaction_type": "all",
-            }),
-        ),
-        (
             "/v1/finance/realization/by-day",
             json!({"day": 30, "month": 4, "year": 2026}),
-        ),
-        (
-            "/v1/finance/cash-flow-statement/list",
-            json!({
-                "date": {
-                    "from": "2026-04-01T00:00:00.000Z",
-                    "to": "2026-04-15T23:59:59.999Z",
-                },
-                "page": 2,
-                "page_size": 80,
-                "with_details": true,
-            }),
         ),
         (
             "/v1/finance/mutual-settlement",
@@ -8848,22 +8580,6 @@ async fn new_seller_analytics_inputs_fail_closed_before_network() {
 
     assert_validation_error(
         server
-            .finance_cash_flow(
-                RequestIdentity::dev(),
-                Parameters(FinanceCashFlowInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-08-01".to_owned(),
-                    date_to: "2026-08-16".to_owned(),
-                    page: 1,
-                    page_size: 100,
-                    with_details: true,
-                }),
-            )
-            .await,
-        "расчётным интервалом",
-    );
-    assert_validation_error(
-        server
             .finance_mutual_settlement(
                 RequestIdentity::dev(),
                 Parameters(FinanceMutualSettlementInput {
@@ -9094,23 +8810,6 @@ async fn new_read_method_validation_branches_fail_before_network() {
         };
         assert_validation_error(result, "posting_number");
     }
-
-    assert_validation_error(
-        server
-            .finance_cash_flow(
-                RequestIdentity::dev(),
-                Parameters(FinanceCashFlowInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-08-01".to_owned(),
-                    date_to: "2026-08-15".to_owned(),
-                    page: 0,
-                    page_size: 100,
-                    with_details: true,
-                }),
-            )
-            .await,
-        "page",
-    );
 
     let mut input = reviews_input();
     input.status = "INVALID".to_owned();
@@ -9393,90 +9092,6 @@ async fn oversized_scalar_inputs_fail_before_calling_ozon() {
     );
     assert_validation_error(
         server
-            .finance_transactions(
-                RequestIdentity::dev(),
-                Parameters(FinanceInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-01-01".to_owned(),
-                    date_to: "2026-01-02".to_owned(),
-                    posting_number: oversized_identifier.clone(),
-                    operation_types: Vec::new(),
-                    transaction_type: "all".to_owned(),
-                    page: 1,
-                    page_size: 100,
-                }),
-            )
-            .await,
-        "posting_number",
-    );
-    assert_validation_error(
-        server
-            .finance_transactions(
-                RequestIdentity::dev(),
-                Parameters(FinanceInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-01-01".to_owned(),
-                    date_to: "2026-01-02".to_owned(),
-                    posting_number: String::new(),
-                    operation_types: vec![oversized_enum.clone()],
-                    transaction_type: "all".to_owned(),
-                    page: 1,
-                    page_size: 100,
-                }),
-            )
-            .await,
-        "operation_types",
-    );
-    assert_validation_error(
-        server
-            .finance_transactions(
-                RequestIdentity::dev(),
-                Parameters(FinanceInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-01-01".to_owned(),
-                    date_to: "2026-01-02".to_owned(),
-                    posting_number: String::new(),
-                    operation_types: Vec::new(),
-                    transaction_type: oversized_enum.clone(),
-                    page: 1,
-                    page_size: 100,
-                }),
-            )
-            .await,
-        "transaction_type",
-    );
-    assert_validation_error(
-        server
-            .finance_totals(
-                RequestIdentity::dev(),
-                Parameters(FinanceTotalsInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-01-01".to_owned(),
-                    date_to: "2026-01-02".to_owned(),
-                    posting_number: oversized_identifier.clone(),
-                    transaction_type: "all".to_owned(),
-                }),
-            )
-            .await,
-        "posting_number",
-    );
-    assert_validation_error(
-        server
-            .finance_totals(
-                RequestIdentity::dev(),
-                Parameters(FinanceTotalsInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-01-01".to_owned(),
-                    date_to: "2026-01-02".to_owned(),
-                    posting_number: String::new(),
-                    transaction_type: oversized_enum.clone(),
-                }),
-            )
-            .await,
-        "transaction_type",
-    );
-    assert_validation_error(
-        server
             .finance_accrual_postings(
                 RequestIdentity::dev(),
                 Parameters(FinanceAccrualPostingsInput {
@@ -9714,42 +9329,6 @@ async fn too_many_or_out_of_range_inputs_fail_before_calling_ozon() {
     );
     assert_validation_error(
         server
-            .finance_transactions(
-                RequestIdentity::dev(),
-                Parameters(FinanceInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-01-01".to_owned(),
-                    date_to: "2026-01-02".to_owned(),
-                    posting_number: String::new(),
-                    operation_types: vec!["operation".to_owned(); MAX_OPERATION_TYPES + 1],
-                    transaction_type: "all".to_owned(),
-                    page: 1,
-                    page_size: 100,
-                }),
-            )
-            .await,
-        "operation_types",
-    );
-    assert_validation_error(
-        server
-            .finance_transactions(
-                RequestIdentity::dev(),
-                Parameters(FinanceInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-01-01".to_owned(),
-                    date_to: "2026-01-02".to_owned(),
-                    posting_number: String::new(),
-                    operation_types: Vec::new(),
-                    transaction_type: "all".to_owned(),
-                    page: MAX_PAGE + 1,
-                    page_size: 100,
-                }),
-            )
-            .await,
-        "page",
-    );
-    assert_validation_error(
-        server
             .finance_accrual_postings(
                 RequestIdentity::dev(),
                 Parameters(FinanceAccrualPostingsInput {
@@ -9892,37 +9471,12 @@ async fn invalid_tool_inputs_fail_before_calling_ozon() {
     );
     assert!(
         server
-            .finance_transactions(
+            .finance_balance(
                 RequestIdentity::dev(),
-                Parameters(FinanceInput {
-                    store: Some(StoreId::from("store_a")),
-                    date_from: "2026-01-01".to_owned(),
-                    date_to: "2026-01-02".to_owned(),
-                    posting_number: String::new(),
-                    operation_types: Vec::new(),
-                    transaction_type: "all".to_owned(),
-                    page: 0,
-                    page_size: 100,
-                })
-            )
-            .await
-            .err()
-            .unwrap()
-            .contains("page")
-    );
-    assert!(
-        server
-            .finance_transactions(
-                RequestIdentity::dev(),
-                Parameters(FinanceInput {
+                Parameters(inputs_actions::OzonFinanceBalanceInput {
                     store: Some(StoreId::from("store_a")),
                     date_from: "2026-01-01".to_owned(),
                     date_to: "2026-01-31".to_owned(),
-                    posting_number: String::new(),
-                    operation_types: Vec::new(),
-                    transaction_type: "all".to_owned(),
-                    page: 1,
-                    page_size: 100,
                 })
             )
             .await

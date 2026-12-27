@@ -152,12 +152,7 @@ impl WbAutomationObserver {
             .context("WB automation business date вышла за диапазон")?;
         let details = self
             .client
-            .promotion_campaign_details(
-                &self.policy.account_id,
-                vec![self.policy.campaign_id],
-                Vec::new(),
-                None,
-            )
+            .promotion_campaign_snapshot(&self.policy.account_id, vec![self.policy.campaign_id])
             .await
             .context("WB automation campaign details недоступны")?;
         let campaign = parse_campaign(&details, &self.policy)?;
@@ -522,7 +517,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
+mod test_fixtures;
+
+#[cfg(test)]
 mod tests {
+    use super::test_fixtures::{
+        campaign_level_stats_response, campaign_response, campaign_wire, minimum_bids_response,
+        stats_response,
+    };
     mod stats_scope;
     mod stock_pagination;
 
@@ -668,82 +670,6 @@ mod tests {
         ));
     }
 
-    fn campaign_response() -> Value {
-        serde_json::json!({
-            "adverts": [{
-                "id": 39_682_633,
-                "status": 9,
-                "bid_type": "manual",
-                "settings": {
-                    "name": "Робот",
-                    "payment_type": "cpc",
-                    "placements": {"search": true, "recommendations": false}
-                },
-                "nm_settings": [
-                    {"nm_id": 449_627_598_u64, "bids_kopecks": {"search": 102, "recommendations": 0}},
-                    {"nm_id": 449_627_015_u64, "bids_kopecks": {"search": 102, "recommendations": 0}},
-                    {"nm_id": 497_424_314_u64, "bids_kopecks": {"search": 102, "recommendations": 0}}
-                ]
-            }]
-        })
-    }
-
-    fn minimum_bids_response() -> Value {
-        serde_json::json!({
-            "bids": [
-                {"nm_id": 449_627_598_u64, "bids": [{"currency": "RUB", "type": "search", "value": 102}]},
-                {"nm_id": 449_627_015_u64, "bids": [{"currency": "RUB", "type": "search", "value": 102}]},
-                {"nm_id": 497_424_314_u64, "bids": [{"currency": "RUB", "type": "search", "value": 102}]}
-            ]
-        })
-    }
-
-    fn stats_response() -> Value {
-        serde_json::json!([{
-            "advertId": 39_682_633,
-            "stats": [
-                {"date": "2026-08-24", "nm_id": 449_627_598_u64, "views": 100, "clicks": 10, "sum": 2, "orders": 1, "sumPrice": 100},
-                {"date": "2026-08-24", "nm_id": 449_627_015_u64, "views": 80, "clicks": 8, "sum": 1, "orders": 1, "sumPrice": 80},
-                {"date": "2026-08-24", "nm_id": 497_424_314_u64, "views": 60, "clicks": 6, "sum": 1, "orders": 1, "sumPrice": 60},
-                {"date": "2026-08-25", "nm_id": 449_627_598_u64, "views": 5, "clicks": 1, "sum": 1.5, "orders": 0, "sumPrice": 0}
-            ]
-        }])
-    }
-
-    fn campaign_level_stats_response() -> Value {
-        serde_json::json!([{
-            "advertId": 39_682_633,
-            "days": [
-                {
-                    "date": "2026-08-24",
-                    "views": 30,
-                    "clicks": 3,
-                    "sum": 3.06,
-                    "orders": 0,
-                    "sumPrice": 0,
-                    "apps": [
-                        {"appType": 1},
-                        {"appType": 2},
-                        {"appType": 64}
-                    ]
-                },
-                {
-                    "date": "2026-08-25",
-                    "views": 10,
-                    "clicks": 1,
-                    "sum": 1.02,
-                    "orders": 0,
-                    "sumPrice": 0,
-                    "apps": [
-                        {"appType": 1},
-                        {"appType": 2},
-                        {"appType": 64}
-                    ]
-                }
-            ]
-        }])
-    }
-
     fn stocks_response() -> Value {
         serde_json::json!({"data": {"items": [
             {"nmId": 449_627_598_u64, "warehouseId": 1, "quantity": 10},
@@ -757,7 +683,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut observer = fixture.observer(None);
         let (base_url, requests) = mock_http(vec![
-            (200, campaign_response().to_string()),
+            (200, campaign_wire().to_string()),
             (200, minimum_bids_response().to_string()),
             (200, serde_json::json!({"adverts":[{"advertId":39_682_633,"currency":"RUB","total":1_000}]}).to_string()),
             (200, stats_response().to_string()),
@@ -821,7 +747,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut observer = fixture.observer(None);
         let (base_url, _requests) = mock_http(vec![
-            (200, campaign_response().to_string()),
+            (200, campaign_wire().to_string()),
             (200, minimum_bids_response().to_string()),
             (200, serde_json::json!({"adverts":[{"advertId":39_682_633,"currency":"RUB","total":995}]}).to_string()),
             (200, campaign_level_stats_response().to_string()),
@@ -1036,7 +962,7 @@ mod tests {
 
         let mut observer = fixture.observer(None);
         let (base_url, _) = mock_http(vec![
-            (200, campaign_response().to_string()),
+            (200, campaign_wire().to_string()),
             (200, minimum_bids_response().to_string()),
             (200, serde_json::json!({"adverts":[{"advertId":39_682_633,"currency":"RUB","total":1_000}]}).to_string()),
             (
@@ -1089,7 +1015,7 @@ mod tests {
 
         let mut invalid_stats = fixture.observer(None);
         let (stats_url, _) = mock_http(vec![
-            (200, campaign_response().to_string()),
+            (200, campaign_wire().to_string()),
             (200, minimum_bids_response().to_string()),
             (200, serde_json::json!({"adverts":[{"advertId":39_682_633,"currency":"RUB","total":1_000}]}).to_string()),
             (200, serde_json::json!({}).to_string()),
@@ -1107,7 +1033,7 @@ mod tests {
 
         let mut invalid_stocks = fixture.observer(None);
         let (stocks_url, _) = mock_http(vec![
-            (200, campaign_response().to_string()),
+            (200, campaign_wire().to_string()),
             (200, minimum_bids_response().to_string()),
             (200, serde_json::json!({"adverts":[{"advertId":39_682_633,"currency":"RUB","total":1_000}]}).to_string()),
             (200, serde_json::Value::Null.to_string()),
@@ -1124,9 +1050,8 @@ mod tests {
                 .is_err()
         );
 
-        let mut invalid_campaign_bid = campaign_response();
-        invalid_campaign_bid["adverts"][0]["nm_settings"][0]["bids_kopecks"]["search"] =
-            serde_json::json!(0);
+        let mut invalid_campaign_bid = campaign_wire();
+        invalid_campaign_bid["adverts"][0]["nms"][0]["bids"][0]["value"] = serde_json::json!(0);
         let mut invalid_decision = fixture.observer(None);
         let (decision_url, _) = mock_http(vec![
             (200, invalid_campaign_bid.to_string()),
@@ -1167,7 +1092,7 @@ mod tests {
             ]
         }]);
         let (base_url, _requests) = mock_http(vec![
-            (200, campaign_response().to_string()),
+            (200, campaign_wire().to_string()),
             (200, minimum_bids_response().to_string()),
             (200, serde_json::json!({"adverts":[{"advertId":39_682_633,"currency":"RUB","total":1_000}]}).to_string()),
             (200, stats_without_previous_day.to_string()),
@@ -1234,7 +1159,7 @@ mod tests {
             }]
         }]);
         let (base_url, _) = mock_http(vec![
-            (200, campaign_response().to_string()),
+            (200, campaign_wire().to_string()),
             (200, minimum_bids_response().to_string()),
             (200, serde_json::json!({"adverts":[{"advertId":39_682_633,"currency":"RUB","total":1_000}]}).to_string()),
             (200, previous_only.to_string()),

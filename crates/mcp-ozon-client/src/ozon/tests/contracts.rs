@@ -91,7 +91,7 @@ fn the_read_only_allowlist_is_sorted_unique_and_free_of_mutating_verbs() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted, READ_ONLY_ENDPOINT_ALLOWLIST);
-    assert_eq!(READ_ONLY_ENDPOINT_ALLOWLIST.len(), 53);
+    assert_eq!(READ_ONLY_ENDPOINT_ALLOWLIST.len(), 50);
     for endpoint in READ_ONLY_ENDPOINT_ALLOWLIST {
         assert!(endpoint.starts_with('/'), "{endpoint}");
         assert!(is_read_only_endpoint_allowed(endpoint));
@@ -115,6 +115,13 @@ fn the_read_only_allowlist_is_sorted_unique_and_free_of_mutating_verbs() {
             );
         }
     }
+    for retired in [
+        "/v3/finance/transaction/list",
+        "/v3/finance/transaction/totals",
+        "/v1/finance/cash-flow-statement/list",
+    ] {
+        assert!(!is_read_only_endpoint_allowed(retired));
+    }
     assert!(!is_read_only_endpoint_allowed("/v1/product/import"));
     assert!(!is_read_only_endpoint_allowed("/v1/review/list"));
     assert!(!is_read_only_endpoint_allowed("/v2/posting/fbo/list"));
@@ -127,7 +134,7 @@ fn planned_seller_analytics_endpoints_are_stable_read_routes() {
         "/v1/finance/accrual/by-day",
         "/v1/finance/accrual/postings",
         "/v1/finance/accrual/types",
-        "/v1/finance/cash-flow-statement/list",
+        "/v1/finance/balance",
         "/v1/finance/mutual-settlement",
         "/v1/finance/realization/by-day",
         "/v1/posting/fbo/cancel-reason/list",

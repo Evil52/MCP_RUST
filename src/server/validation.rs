@@ -1,18 +1,17 @@
 //! Bounded marketplace and reporting input validation.
 
-use chrono::Datelike;
-
 use super::{
     BTreeSet, DateTime, MAX_ENUM_VALUE_CHARS, MAX_IDENTIFIER_CHARS, MAX_OPAQUE_TOKEN_CHARS,
     MAX_OZON_SIGNED_API_ID, MAX_PERFORMANCE_CAMPAIGNS, MAX_PRODUCT_FILTER_ITEMS,
     MAX_REPORTING_HISTORY_DAYS, MAX_SUPPLY_ORDER_DROPOFF_WAREHOUSES, MAX_SUPPLY_ORDER_STATES,
     MAX_WB_MINIMUM_BID_NM_IDS, MAX_WB_PROMOTION_PERIOD_DAYS, MAX_WB_SEARCH_CLUSTER_PAIRS,
     MAX_WB_SEARCH_NM_IDS, MAX_WB_SEARCH_ORDERS_PERIOD_DAYS, MAX_WB_SEARCH_REPORT_PERIOD_DAYS,
-    MAX_WB_SEARCH_TEXT_BYTES, MAX_WB_SEARCH_TEXTS, MAX_WB_SIGNED_API_ID, NaiveDate, NaiveDateTime,
+    MAX_WB_SEARCH_TEXT_BYTES, MAX_WB_SEARCH_TEXTS, MAX_WB_SIGNED_API_ID, NaiveDate,
     REPORTING_INVALID_REQUEST, SupplyOrderListInput, SupplyOrderTimeslotRangeInput, Utc, Value,
     WbProductCardsInput, WbPromotionMinimumBidsInput, WbPromotionSearchClusterPair,
     WbSearchOrdersPositionsInput, WbSearchProductQueriesInput, json,
 };
+use chrono::Datelike;
 
 pub(super) fn parse_date(value: &str, field: &str) -> Result<NaiveDate, String> {
     NaiveDate::parse_from_str(value, "%Y-%m-%d")
@@ -126,26 +125,6 @@ pub(super) fn validate_and_expand_dates(
     max_days: i64,
 ) -> Result<(String, String), String> {
     validate_date_range(date_from, date_to, max_days)?;
-    Ok((
-        format!("{date_from}T00:00:00.000Z"),
-        format!("{date_to}T23:59:59.999Z"),
-    ))
-}
-
-pub(super) fn validate_cash_flow_period(
-    date_from: &str,
-    date_to: &str,
-) -> Result<(String, String), String> {
-    let from = parse_date(date_from, "date_from")?;
-    let to = parse_date(date_to, "date_to")?;
-    let first_half = from.day() == 1 && to.day() == 15;
-    let second_half = from.day() == 16 && to.succ_opt().is_some_and(|next_day| next_day.day() == 1);
-    if from.year() != to.year() || from.month() != to.month() || (!first_half && !second_half) {
-        return Err(
-            "период cash-flow должен быть одним расчётным интервалом Ozon: 01–15 или 16–последний день одного месяца"
-                .to_owned(),
-        );
-    }
     Ok((
         format!("{date_from}T00:00:00.000Z"),
         format!("{date_to}T23:59:59.999Z"),
@@ -699,25 +678,6 @@ pub(super) fn wb_product_cards_payload(input: &WbProductCardsInput) -> Result<Va
     }
     settings.insert("cursor".to_owned(), Value::Object(cursor));
     Ok(json!({ "settings": settings }))
-}
-
-pub(super) fn validate_wb_change_date(value: &str) -> Result<(), String> {
-    validate_non_blank("date_from", value)?;
-    validate_max_chars("date_from", value, 64)?;
-    if NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
-        || chrono::DateTime::parse_from_rfc3339(value).is_ok()
-        || NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
-    {
-        return Ok(());
-    }
-    Err("date_from должен иметь формат YYYY-MM-DD или RFC3339".to_owned())
-}
-
-pub(super) fn validate_flag(flag: u8) -> Result<(), String> {
-    if flag > 1 {
-        return Err("flag должен быть равен 0 или 1".to_owned());
-    }
-    Ok(())
 }
 
 pub(super) fn validate_max_u32(field: &str, value: u32, maximum: u32) -> Result<(), String> {

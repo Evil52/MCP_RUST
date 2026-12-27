@@ -1,8 +1,6 @@
 //! Ozon posting, return and finance input contracts.
 
-use super::{
-    Deserialize, JsonSchema, Serialize, SortDirection, StoreId, default_product_limit, default_true,
-};
+use super::{Deserialize, JsonSchema, Serialize, SortDirection, StoreId, default_product_limit};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -249,54 +247,9 @@ pub(super) const fn default_rfbs_returns_limit() -> u32 {
     100
 }
 
-period_input!(
-    FinanceInput,
-    "Начало периода в формате YYYY-MM-DD; сутки UTC, с 00:00:00Z",
-    "Конец периода в формате YYYY-MM-DD; сутки UTC, по 23:59:59.999Z",
-    {
-    #[serde(default)]
-    #[schemars(length(max = 256))]
-    pub posting_number: String,
-    #[serde(default)]
-    #[schemars(length(max = 100), inner(length(min = 1, max = 128)))]
-    pub operation_types: Vec<String>,
-    #[serde(default = "default_transaction_type")]
-    #[schemars(length(max = 128))]
-    pub transaction_type: String,
-    #[serde(default = "default_page")]
-    #[schemars(range(min = 1, max = 1_000_000))]
-    pub page: u32,
-    #[serde(default = "default_finance_page_size")]
-    #[schemars(range(min = 1, max = 1_000))]
-        pub page_size: u32,
-    }
-);
-
-pub(super) fn default_transaction_type() -> String {
-    "all".to_owned()
-}
-
 pub(super) const fn default_page() -> u32 {
     1
 }
-
-pub(super) const fn default_finance_page_size() -> u32 {
-    1_000
-}
-
-period_input!(
-    FinanceTotalsInput,
-    "Начало периода в формате YYYY-MM-DD; сутки UTC, с 00:00:00Z",
-    "Конец периода в формате YYYY-MM-DD; сутки UTC, по 23:59:59.999Z",
-    {
-    #[serde(default)]
-    #[schemars(length(max = 256))]
-    pub posting_number: String,
-    #[serde(default = "default_transaction_type")]
-    #[schemars(length(max = 128))]
-        pub transaction_type: String,
-    }
-);
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -363,22 +316,6 @@ pub struct FinanceRealizationByDayInput {
     )]
     pub date: String,
 }
-
-period_input!(
-    FinanceCashFlowInput,
-    "Начало расчётного периода Ozon в формате YYYY-MM-DD",
-    "Конец расчётного периода Ozon в формате YYYY-MM-DD",
-    {
-    #[serde(default = "default_page")]
-    #[schemars(range(min = 1, max = 1_000_000))]
-    pub page: u32,
-    #[serde(default = "default_finance_page_size")]
-    #[schemars(range(min = 1, max = 1_000))]
-    pub page_size: u32,
-    #[serde(default = "default_true")]
-    pub with_details: bool,
-    }
-);
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "UPPERCASE")]

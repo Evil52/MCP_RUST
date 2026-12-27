@@ -24,7 +24,7 @@ import tempfile
 
 MARKETPLACE_HOSTS = (
     "api-seller.ozon.ru", "api-performance.ozon.ru",
-    "seller-analytics-api.wildberries.ru", "statistics-api.wildberries.ru",
+    "seller-analytics-api.wildberries.ru",
     "content-api.wildberries.ru", "discounts-prices-api.wildberries.ru",
     "common-api.wildberries.ru", "advert-api.wildberries.ru",
     "marketplace-api.wildberries.ru",

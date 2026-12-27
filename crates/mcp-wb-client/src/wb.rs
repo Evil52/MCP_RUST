@@ -10,6 +10,7 @@ mod limiter;
 mod operational_policy;
 mod operator_reads;
 mod policy;
+mod promotion_details;
 pub mod promotion_money;
 pub mod quota;
 pub mod read_coverage;
@@ -34,7 +35,7 @@ use constants::{
     MAX_REQUEST_ID_BYTES, MAX_RESPONSE_BODY_BYTES, MAX_RETRY_DELAY, MAX_SEARCH_ORDERS_PERIOD_DAYS,
     MAX_SEARCH_PRODUCT_PERIOD_DAYS, MAX_SEARCH_REPORT_LIMIT, MAX_SEARCH_REPORT_NM_IDS,
     MAX_SEARCH_REPORT_TEXTS, MAX_SEARCH_TEXT_BYTES, MAX_SELLER_STOCK_CHRT_IDS, MAX_WB_SIGNED_ID,
-    ORDERS_PATH, PING_MIN_REQUEST_INTERVAL, PING_PATH, POOL_IDLE_TIMEOUT, PRICES_API_BASE_URL,
+    PING_MIN_REQUEST_INTERVAL, PING_PATH, POOL_IDLE_TIMEOUT, PRICES_API_BASE_URL,
     PRICES_MIN_REQUEST_INTERVAL, PRODUCT_CARDS_PATH, PRODUCT_PRICES_PATH, PROMOTION_API_BASE_URL,
     PROMOTION_BALANCE_PATH, PROMOTION_BUDGET_PATH, PROMOTION_CAMPAIGN_MIN_REQUEST_INTERVAL,
     PROMOTION_CAMPAIGNS_PATH, PROMOTION_CLUSTER_BIDS_MIN_REQUEST_INTERVAL,
@@ -42,12 +43,11 @@ use constants::{
     PROMOTION_MINIMUM_BIDS_MIN_REQUEST_INTERVAL, PROMOTION_MINIMUM_BIDS_PATH,
     PROMOTION_RECOMMENDATIONS_MIN_REQUEST_INTERVAL, PROMOTION_RECOMMENDATIONS_PATH,
     PROMOTION_STATS_MIN_REQUEST_INTERVAL, PROMOTION_STATS_PATH, SALES_FUNNEL_GROUPED_HISTORY_PATH,
-    SALES_FUNNEL_HISTORY_PATH, SALES_FUNNEL_PATH, SALES_PATH, SEARCH_ORDERS_POSITIONS_PATH,
+    SALES_FUNNEL_HISTORY_PATH, SALES_FUNNEL_PATH, SEARCH_ORDERS_POSITIONS_PATH,
     SEARCH_PRODUCT_QUERIES_PATH, SEARCH_REPORT_MIN_REQUEST_INTERVAL,
     SELLER_INVENTORY_MIN_REQUEST_INTERVAL, SELLER_STOCKS_PATH, SELLER_WAREHOUSES_PATH,
-    STATISTICS_API_BASE_URL, STATISTICS_MIN_REQUEST_INTERVAL, TARIFF_BOXES_PATH,
-    TARIFF_COMMISSIONS_PATH, TARIFF_PALLETS_PATH, TARIFF_RETURNS_PATH, TCP_KEEPALIVE,
-    WAREHOUSE_STOCKS_PATH,
+    TARIFF_BOXES_PATH, TARIFF_COMMISSIONS_PATH, TARIFF_PALLETS_PATH, TARIFF_RETURNS_PATH,
+    TCP_KEEPALIVE, WAREHOUSE_STOCKS_PATH,
 };
 pub use finance::{WB_FINANCE_FIELDS, WbFinancePeriod};
 use finance_quota::FinanceAccess;
@@ -425,26 +425,6 @@ impl WbClient {
         .await
     }
 
-    pub async fn orders(
-        &self,
-        account: &str,
-        date_from: String,
-        flag: u8,
-    ) -> Result<Value, WbError> {
-        self.statistics_report(account, ORDERS_PATH, date_from, flag)
-            .await
-    }
-
-    pub async fn sales(
-        &self,
-        account: &str,
-        date_from: String,
-        flag: u8,
-    ) -> Result<Value, WbError> {
-        self.statistics_report(account, SALES_PATH, date_from, flag)
-            .await
-    }
-
     pub async fn product_cards(
         &self,
         account: &str,
@@ -551,21 +531,30 @@ impl WbClient {
         validate_promotion_statuses(&statuses)?;
         validate_payment_type(payment_type.as_deref())?;
 
-        let mut query = vec![("ids", comma_separated(ids))];
-        if !statuses.is_empty() {
-            query.push(("statuses", comma_separated(statuses)));
-        }
-        if let Some(payment_type) = payment_type {
-            query.push(("payment_type", payment_type));
-        }
-        self.request(
-            account,
-            Method::GET,
-            PROMOTION_DETAILS_PATH,
-            Some(query),
-            None,
-        )
-        .await
+        // WB v3 forbids combining advertIds with filters or pagination.
+        let data = self
+            .request(
+                account,
+                Method::GET,
+                PROMOTION_DETAILS_PATH,
+                Some(vec![("advertIds", comma_separated(&ids))]),
+                None,
+            )
+            .await?;
+        promotion_details::select(data, &ids, &statuses, payment_type.as_deref())
+    }
+
+    /// Convert v3 details to the stable internal composition used for bid checks.
+    pub async fn promotion_campaign_snapshot(
+        &self,
+        account: &str,
+        ids: Vec<u64>,
+    ) -> Result<Value, WbError> {
+        let expected = ids.len();
+        let data = self
+            .promotion_campaign_details(account, ids, Vec::new(), None)
+            .await?;
+        promotion_details::snapshot(data, expected)
     }
 
     /// Returns campaign statistics for an inclusive period of at most 31 days.
@@ -583,7 +572,7 @@ impl WbClient {
             Method::GET,
             PROMOTION_STATS_PATH,
             Some(vec![
-                ("ids", comma_separated(ids)),
+                ("advertIds", comma_separated(ids)),
                 ("beginDate", begin_date),
                 ("endDate", end_date),
             ]),
@@ -784,23 +773,6 @@ impl WbClient {
     ) -> Result<Value, WbError> {
         self.request(account, Method::GET, path, Some(vec![("date", date)]), None)
             .await
-    }
-
-    async fn statistics_report(
-        &self,
-        account: &str,
-        path: &'static str,
-        date_from: String,
-        flag: u8,
-    ) -> Result<Value, WbError> {
-        self.request(
-            account,
-            Method::GET,
-            path,
-            Some(vec![("dateFrom", date_from), ("flag", flag.to_string())]),
-            None,
-        )
-        .await
     }
 
     /// Drives [`Self::request`] with an arbitrary method and path so the

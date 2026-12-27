@@ -91,7 +91,7 @@ internal static class Server
     }
 
     // Local, offline protocol test. No tool that contacts a marketplace is called.
-    public static async Task<int> Probe(ProcessStartInfo start)
+    public static async Task<IReadOnlySet<string>> Probe(ProcessStartInfo start)
     {
         using var child = Process.Start(start) ?? throw new IOException();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -117,13 +117,18 @@ internal static class Server
             });
             await child.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
             var list = await Request("tools/list", 2, new { });
-            int count = list.GetProperty("tools").GetArrayLength();
-            if (count < 1) throw new InvalidDataException();
+            var tools = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var tool in list.GetProperty("tools").EnumerateArray())
+            {
+                var name = tool.GetProperty("name").GetString();
+                if (string.IsNullOrWhiteSpace(name) || !tools.Add(name)) throw new InvalidDataException();
+            }
+            if (tools.Count == 0) throw new InvalidDataException();
             child.StandardInput.Close();
             await child.WaitForExitAsync(cancel);
             await drain;
             if (child.ExitCode != 0) throw new InvalidDataException();
-            return count;
+            return tools;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

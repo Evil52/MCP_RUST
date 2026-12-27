@@ -24,7 +24,6 @@ impl RequestClass {
             Self::AnalyticsDownloadFile => "analytics_download_file",
             Self::AnalyticsPing => "analytics_ping",
             Self::AnalyticsReport => "analytics_report",
-            Self::StatisticsReport => "statistics_report",
             Self::FinanceReport => "finance_report",
             Self::FeedbackReport => "feedback_report",
             Self::ReturnClaims => "return_claims",
@@ -125,7 +124,6 @@ mod tests {
         let classes = [
             RequestClass::AnalyticsPing,
             RequestClass::AnalyticsReport,
-            RequestClass::StatisticsReport,
             RequestClass::ContentReport,
             RequestClass::PricesReport,
             RequestClass::CommissionTariff,
@@ -311,7 +309,7 @@ mod tests {
             "invalid quota configuration",
         ));
         for (method, path) in [
-            (Method::GET, super::super::ORDERS_PATH),
+            (Method::POST, super::super::recent_policy::ORDER_FEED),
             (Method::POST, super::super::SALES_FUNNEL_PATH),
             (Method::GET, super::super::PROMOTION_CAMPAIGNS_PATH),
             (Method::GET, super::super::SELLER_WAREHOUSES_PATH),
@@ -346,7 +344,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn cancelling_a_pending_reservation_releases_only_its_own_gate() {
         let limiter = super::super::TokenLimiter::new();
-        let class = RequestClass::StatisticsReport;
+        let class = RequestClass::OrderFeed;
         let gate = limiter.gate(class);
         let reservation = gate.try_reserve().await.unwrap();
         assert!(gate.next_allowed.try_lock().is_err());

@@ -763,16 +763,16 @@ fn wb_snapshot(advert_id: u64, bid_kopecks: u64) -> WbCampaignBidSnapshot {
 fn wb_details(advert_id: u64, bid_kopecks: u64) -> String {
     json!({
         "adverts": [{
-            "id": advert_id,
+            "advertId": advert_id,
             "status": 9,
-            "bid_type": "manual",
-            "settings": {"payment_type": "cpm"},
-            "nm_settings": [{
-                "nm_id": 1001,
-                "bids_kopecks": {
-                    "search": bid_kopecks,
-                    "recommendations": bid_kopecks
-                }
+            "currency": "RUB",
+            "settings": {"paymentType": "cpm", "placements": ["search","recommendations"]},
+            "nms": [{
+                "nmId": 1001,
+                "bids": [
+                    {"type":"search","value":bid_kopecks},
+                    {"type":"recommendations","value":bid_kopecks}
+                ]
             }]
         }]
     })
@@ -985,7 +985,7 @@ async fn prepare_approved_plan(
             .recv_timeout(Duration::from_secs(1))
             .unwrap()
             .starts_with(&format!(
-                "GET /api/advert/v2/adverts?ids={advert_id} HTTP/1.1\r\n"
+                "GET /api/advert/v3/adverts?advertIds={advert_id} HTTP/1.1\r\n"
             ))
     );
     server
@@ -1656,7 +1656,7 @@ async fn run_wb_runtime_happy_path(database_url: &str, admin_url: &str) {
         prepare_requests
             .recv_timeout(Duration::from_secs(1))
             .unwrap()
-            .starts_with("GET /api/advert/v2/adverts?ids=77 HTTP/1.1\r\n")
+            .starts_with("GET /api/advert/v3/adverts?advertIds=77 HTTP/1.1\r\n")
     );
 
     let (mut foreign_services, _, _) = test_wb_services(Arc::clone(&plans), Vec::new(), None);
@@ -1787,7 +1787,7 @@ async fn run_wb_runtime_happy_path(database_url: &str, admin_url: &str) {
     assert!(!applied.requires_reconciliation);
     for expected_bid in [1000, 1050] {
         let request = read_requests.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert!(request.starts_with("GET /api/advert/v2/adverts?ids=77 HTTP/1.1\r\n"));
+        assert!(request.starts_with("GET /api/advert/v3/adverts?advertIds=77 HTTP/1.1\r\n"));
         assert!(wb_details(77, expected_bid).contains(&expected_bid.to_string()));
     }
     let write_request = write_requests
@@ -1943,7 +1943,7 @@ async fn run_wb_runtime_happy_path(database_url: &str, admin_url: &str) {
                 .recv_timeout(Duration::from_secs(1))
                 .unwrap()
                 .starts_with(&format!(
-                    "GET /api/advert/v2/adverts?ids={advert_id} HTTP/1.1\r\n"
+                    "GET /api/advert/v3/adverts?advertIds={advert_id} HTTP/1.1\r\n"
                 ))
         );
     }
@@ -2205,7 +2205,7 @@ async fn run_wb_runtime_happy_path(database_url: &str, admin_url: &str) {
     })
     .await
     .unwrap();
-    assert!(request.starts_with("GET /api/advert/v2/adverts?ids=89 HTTP/1.1\r\n"));
+    assert!(request.starts_with("GET /api/advert/v3/adverts?advertIds=89 HTTP/1.1\r\n"));
     admin
         .execute(
             "UPDATE control.wb_runtime_gates \

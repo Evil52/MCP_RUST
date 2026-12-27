@@ -40,7 +40,7 @@ impl OzonMcp {
         Ok(Self::wb_result(account, endpoint, data))
     }
 
-    /// Возвращает read-only настройки выбранных рекламных кампаний Wildberries. Требует явный ограниченный список ID.
+    /// Возвращает read-only настройки выбранных рекламных кампаний Wildberries. Укажите 1–50 ID. Фильтры статуса и оплаты применяются локально к результату v3.
     #[tool(
         name = "wb_promotion_campaign_details",
         annotations(
@@ -66,7 +66,7 @@ impl OzonMcp {
             validate_wb_promotion_statuses(statuses)?;
         }
         let account = self.resolve_wb_account(&identity, input.account.as_deref())?;
-        let endpoint = "promotion:/api/advert/v2/adverts";
+        let endpoint = "promotion:/api/advert/v3/adverts";
         let data = self
             .wb_client
             .promotion_campaign_details(
@@ -82,7 +82,7 @@ impl OzonMcp {
         Ok(Self::wb_result(account, endpoint, data))
     }
 
-    /// Возвращает read-only статистику кампаний Wildberries в статусах 7, 9 и 11 за период не более 31 дня.
+    /// Возвращает read-only статистику кампаний Wildberries в статусах 7, 9 и 11 за период не более 31 дня. В rows v4 расходы относятся к direct, заказы включают direct, associated и multicard.
     #[tool(
         name = "wb_promotion_stats",
         annotations(
@@ -106,7 +106,7 @@ impl OzonMcp {
         validate_unique_positive_ids("campaign_ids", &input.campaign_ids)?;
         validate_wb_promotion_date_range(&input.begin_date, &input.end_date)?;
         let account = self.resolve_wb_account(&identity, input.account.as_deref())?;
-        let endpoint = "promotion:/adv/v3/fullstats";
+        let endpoint = "promotion:/api/advert/v4/fullstats";
         let data = self
             .wb_client
             .promotion_stats(

@@ -193,15 +193,17 @@ async fn retryable_wb_statuses_recover_without_long_test_sleeps() {
 }
 
 #[tokio::test]
-async fn statistics_and_commission_classes_remain_non_retryable() {
-    for path in [ORDERS_PATH, TARIFF_COMMISSIONS_PATH] {
+async fn order_feed_and_commission_remain_non_retryable() {
+    for (method, path) in [
+        (Method::POST, recent_policy::ORDER_FEED),
+        (Method::GET, TARIFF_COMMISSIONS_PATH),
+    ] {
         let (base_url, requests, task) = raw_http(vec![raw_response(
             503,
             "x-request-id: slow-original\r\n",
             br#"{"error":"temporary"}"#,
         )]);
         let mut policy = retrying_policy(Duration::from_millis(50));
-        policy.statistics_interval = Duration::from_secs(1);
         policy.commission_interval = Duration::from_secs(1);
         policy.promotion_stats_interval = Duration::from_secs(1);
         let client = WbClient::new_for_test_with_policy(
@@ -212,7 +214,7 @@ async fn statistics_and_commission_classes_remain_non_retryable() {
         );
 
         let error = client
-            .request("account", Method::GET, path, None, None)
+            .request("account", method, path, None, None)
             .await
             .expect_err("these minute-scale classes must make one attempt");
         assert!(matches!(
@@ -542,14 +544,8 @@ async fn logical_deadline_cancels_an_in_flight_attempt() {
     task.join().unwrap();
 }
 
-/// The production case this rule exists for.
-///
-/// `StatisticsReport` paces at 60s and the logical timeout caps at 60s, so
-/// a second concurrent caller could never win its slot in time: it was
-/// guaranteed to sleep a full minute — holding an MCP request slot and an
-/// HTTP connection throughout — and then fail with a bare `Timeout`.
 #[tokio::test]
-async fn a_statistics_caller_behind_a_full_interval_is_refused_not_queued() {
+async fn an_order_feed_caller_behind_a_full_interval_is_refused_not_queued() {
     let client = WbClient::new_for_test_with_policy(
         Duration::from_secs(30),
         credentials(),
@@ -559,14 +555,20 @@ async fn a_statistics_caller_behind_a_full_interval_is_refused_not_queued() {
     let limiter = client.limiters.get("account").unwrap();
     // Exactly the state a sibling call leaves behind after claiming.
     *limiter
-        .gate(RequestClass::StatisticsReport)
+        .gate(RequestClass::OrderFeed)
         .next_allowed
         .lock()
-        .await = Instant::now() + STATISTICS_MIN_REQUEST_INTERVAL;
+        .await = Instant::now() + Duration::from_secs(60);
 
     let started = Instant::now();
     let error = client
-        .orders("account", "2026-08-01T00:00:00".to_owned(), 0)
+        .request(
+            "account",
+            Method::POST,
+            recent_policy::ORDER_FEED,
+            None,
+            None,
+        )
         .await
         .unwrap_err();
     assert!(
@@ -577,7 +579,7 @@ async fn a_statistics_caller_behind_a_full_interval_is_refused_not_queued() {
         error,
         WbError::LocalRateLimited { retry_after }
             if retry_after > Duration::from_secs(59)
-                && retry_after <= STATISTICS_MIN_REQUEST_INTERVAL
+                && retry_after <= Duration::from_secs(60)
     ));
 }
 

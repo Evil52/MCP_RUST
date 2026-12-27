@@ -22,8 +22,8 @@ async fn observe_with_pages(
 ) -> (Result<WbAutomationSnapshot>, mpsc::Receiver<String>) {
     let fixture = Fixture::new();
     let mut observer = fixture.observer(None);
-    let mut campaign = campaign_response();
-    campaign["adverts"][0]["nm_settings"][2]["bids_kopecks"]["search"] = serde_json::json!(110);
+    let mut campaign = campaign_wire();
+    campaign["adverts"][0]["nms"][2]["bids"][0]["value"] = serde_json::json!(110);
     let mut responses = vec![
         (200, campaign.to_string()),
         (200, minimum_bids_response().to_string()),

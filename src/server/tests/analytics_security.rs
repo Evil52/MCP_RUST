@@ -89,7 +89,7 @@ async fn reporting_only_drops_keys_and_rejects_live_dispatch() {
     for name in [
         "ozon_analytics",
         "ozon_finance_accrual_postings",
-        "wb_sales",
+        "wb_order_feed",
         "wb_promotion_stats",
         "http_request",
     ] {

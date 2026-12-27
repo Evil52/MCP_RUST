@@ -24,7 +24,11 @@ pub(super) fn bearer_authorization(token: &str) -> Result<HeaderValue, WbError> 
 
 pub(super) fn validate_promotion_ids(ids: &[u64], maximum: usize) -> Result<(), WbError> {
     let unique = ids.iter().collect::<BTreeSet<_>>().len();
-    if ids.is_empty() || ids.len() > maximum || ids.contains(&0) || unique != ids.len() {
+    if ids.is_empty()
+        || ids.len() > maximum
+        || ids.iter().any(|id| *id == 0 || *id > MAX_WB_SIGNED_ID)
+        || unique != ids.len()
+    {
         return Err(WbError::InvalidArguments { field: "ids" });
     }
     Ok(())

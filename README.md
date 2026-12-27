@@ -188,6 +188,8 @@ allowlist явным коммитом: забытая проверка в сло
 дополнительно запрещают HTTP-редиректы и ambient proxy, так что ответ upstream или окружение
 не могут увести запрос с закреплённого домена.
 
+[Переход на действующие методы Ozon и WB](docs/api-method-update-20261224.md)
+
 Текущий production allowlist Ozon Seller дополнительно включает следующие точные read-only
 контракты:
 
@@ -195,7 +197,7 @@ allowlist явным коммитом: забытая проверка в сло
   `POST /v1/finance/accrual/postings`, `POST /v1/finance/accrual/types`,
   `POST /v1/finance/realization/by-day`,
   `POST /v1/report/finance/realization/list`,
-  `POST /v1/finance/cash-flow-statement/list` и
+  `POST /v1/finance/balance` и
   `POST /v1/finance/mutual-settlement`;
 - акции: `GET /v1/actions`, `POST /v2/actions/candidates` и
   `POST /v2/actions/products` (только чтение, без изменения участия товаров);
@@ -243,12 +245,11 @@ POST или путь по префиксу не разрешается.
 `/api/client/campaign/all_sku_promo/set_bid`. Любой неизвестный `method + path` отклоняется
 до credentials и сети.
 
-WB Promotion закреплён на `https://advert-api.wildberries.ru` и предоставляет только три
-синхронных инструмента чтения:
+Основные запросы рекламной аналитики WB отправляются на `https://advert-api.wildberries.ru`.
 
 - `GET /adv/v1/promotion/count` — список и статусы кампаний;
-- `GET /api/advert/v2/adverts` — сведения о выбранных кампаниях;
-- `GET /adv/v3/fullstats` — показы, клики, расходы и заказы за период.
+- `GET /api/advert/v3/adverts` — сведения о выбранных кампаниях;
+- `GET /api/advert/v4/fullstats` — показы, клики, расходы и заказы за период.
 
 Даже `GET` не считается автоматически безопасным: мутирующие пути запуска, паузы,
 остановки, удаления кампаний и изменения ставок отсутствуют в allowlist и отклоняются
@@ -282,8 +283,8 @@ WB Promotion закреплён на `https://advert-api.wildberries.ru` и пр
   ожидание OAuth refresh и pacing также не занимает permits исходящих бизнес-запросов.
   WB имеет общий лимит 8, общий deadline 60 секунд и quota, разделяемую alias-кабинетами с
   одинаковым token. Аналитические отчёты и остатки WB отправляются не чаще одного запроса
-  за 20 секунд; `wb_orders` и `wb_sales` вместе — не чаще одного запроса в минуту;
-  WB Promotion campaign endpoints разделяют интервал 200 мс, а полная рекламная статистика —
+  за 20 секунд. Лента `wb_order_feed` доступна раз в минуту по персональному токену с правами аналитики.
+  Запросы настроек и списка кампаний WB разделяют интервал 250 мс, а полная рекламная статистика —
   отдельный интервал 20 секунд;
   `wb_ping` — не чаще одного за 10 секунд и только по явному пользовательскому вызову,
   не как мониторинг. Карточки и цены имеют независимые интервалы 600 мс; тарифы коробов,
@@ -546,13 +547,11 @@ MCP_TRANSPORT=stdio cargo run --release
 - `ozon_fbs_cancel_reasons`
 - `ozon_returns`
 - `ozon_rfbs_returns`
-- `ozon_finance_transactions`
-- `ozon_finance_totals`
+- `ozon_finance_balance`
 - `ozon_finance_accrual_postings`
 - `ozon_finance_accrual_types`
 - `ozon_finance_accrual_by_day`
 - `ozon_finance_realization_by_day`
-- `ozon_finance_cash_flow`
 - `ozon_finance_mutual_settlement`
 - `ozon_performance_campaigns`
 - `ozon_performance_daily`
@@ -590,8 +589,7 @@ MCP_TRANSPORT=stdio cargo run --release
 - `wb_seller_warehouses`
 - `wb_seller_warehouse_stocks`
 - `wb_seller_warehouses_stock_report`
-- `wb_orders`
-- `wb_sales`
+- `wb_order_feed` — лента заказов, выкупов и возвратов за последние 31 день
 - `wb_tariff_commissions`
 - `wb_tariff_boxes`
 - `wb_tariff_pallets`

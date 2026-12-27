@@ -468,7 +468,7 @@ impl ControlMcp {
             .map_err(plan_store_error)?;
         let details = services
             .reader
-            .promotion_campaign_details(&input.account_id, vec![input.advert_id], vec![], None)
+            .promotion_campaign_snapshot(&input.account_id, vec![input.advert_id])
             .await
             .map_err(|error| format!("CONTROL_PREFLIGHT_FAILED: {error}"))?;
         let before = campaign_snapshot(

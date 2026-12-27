@@ -230,7 +230,7 @@ impl Operator {
     async fn details(&self, id: u64) -> Result<CampaignObservation> {
         let details = self
             .reader
-            .promotion_campaign_details(&self.manifest.account_id, vec![id], vec![], None)
+            .promotion_campaign_snapshot(&self.manifest.account_id, vec![id])
             .await?;
         parse_campaign(&details, &self.target_policy(id))
     }
@@ -270,7 +270,7 @@ impl Operator {
         if self.manifest.version == 1 {
             let source = self
                 .reader
-                .promotion_campaign_details(&self.manifest.account_id, vec![SOURCE], vec![], None)
+                .promotion_campaign_snapshot(&self.manifest.account_id, vec![SOURCE])
                 .await?;
             parse_campaign(&source, &self.policy)?;
         }
@@ -321,7 +321,7 @@ impl Operator {
         for chunk in ids.into_iter().collect::<Vec<_>>().chunks(50) {
             let response = self
                 .reader
-                .promotion_campaign_details(&self.manifest.account_id, chunk.to_vec(), vec![], None)
+                .promotion_campaign_snapshot(&self.manifest.account_id, chunk.to_vec())
                 .await?;
             let adverts = response
                 .get("adverts")
@@ -840,7 +840,7 @@ async fn reconcile_campaign(
 ) -> Result<Value> {
     manifest.validate_identity()?;
     let response = reader
-        .promotion_campaign_details(&manifest.account_id, vec![id], vec![], None)
+        .promotion_campaign_snapshot(&manifest.account_id, vec![id])
         .await?;
     let adverts = response
         .get("adverts")

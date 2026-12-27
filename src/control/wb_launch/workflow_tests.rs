@@ -155,9 +155,9 @@ fn private_json(path: &Path, value: &Value) {
 }
 
 fn details(id: u64, name: &str, nms: &[u64], status: i32, bid: u64) -> Value {
-    json!({"adverts":[{"id":id,"status":status,"bid_type":"manual",
-        "settings":{"name":name,"payment_type":"cpc","placements":{"search":true,"recommendations":false}},
-        "nm_settings":nms.iter().map(|nm| json!({"nm_id":nm,"bids_kopecks":{"search":bid,"recommendations":0}})).collect::<Vec<_>>()
+    json!({"adverts":[{"advertId":id,"status":status,"currency":"RUB",
+        "settings":{"name":name,"paymentType":"cpc","placements":["search"]},
+        "nms":nms.iter().map(|nm| json!({"nmId":nm,"bids":[{"type":"search","value":bid}]})).collect::<Vec<_>>()
     }]})
 }
 
@@ -396,7 +396,7 @@ async fn independent_readback_returns_vendor_state_not_an_assumed_launch() {
     assert_eq!(result["start_confirmed_in_journal"], false);
     assert_eq!(result["budget"]["total"], 1000);
     let wire = requests(&receiver, 2);
-    assert!(wire[0].starts_with("GET /api/advert/v2/adverts?"));
+    assert!(wire[0].starts_with("GET /api/advert/v3/adverts?"));
     assert!(wire[1].starts_with("POST /api/advert/v2/budget "));
 }
 
@@ -411,7 +411,7 @@ async fn new_status_four_without_provenance_is_rejected_before_database_or_start
     journal.receipt("fund", &json!({})).unwrap();
     assert!(operator.start(&journal).await.is_err());
     assert!(!journal.attempted("start"));
-    assert!(requests(&receiver, 1)[0].starts_with("GET /api/advert/v2/adverts?"));
+    assert!(requests(&receiver, 1)[0].starts_with("GET /api/advert/v3/adverts?"));
 }
 
 #[tokio::test]
