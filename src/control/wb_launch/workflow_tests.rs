@@ -39,16 +39,42 @@ struct Fixture {
     path: PathBuf,
 }
 
+// Parallel fixtures can observe the same wall clock tick on macOS.
+// Atomic creation also excludes stale directories left by a previous process.
+fn fixture_directory() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..128 {
+        let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("nexus-workflow-{}-{nonce}", std::process::id()));
+        match fs::DirBuilder::new().mode(0o700).create(&root) {
+            Ok(()) => return root,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("create WB workflow fixture: {error}"),
+        }
+    }
+    panic!("WB workflow fixture directory retries exhausted");
+}
+
+#[test]
+fn parallel_fixture_directories_are_private_and_distinct() {
+    let workers: [_; 16] = std::array::from_fn(|_| std::thread::spawn(fixture_directory));
+    let roots: std::collections::BTreeSet<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap())
+        .collect();
+    assert_eq!(roots.len(), 16);
+    for root in roots {
+        assert_eq!(fs::metadata(&root).unwrap().permissions().mode() & 0o077, 0);
+        fs::remove_dir(root).unwrap();
+    }
+}
+
 impl Fixture {
     fn new(scope: LaunchScope) -> Self {
         let (mut manifest, policy) = tests::fixture();
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("nexus-workflow-{}-{nonce}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let root = fixture_directory();
         manifest.scope = scope;
         manifest.budget_rubles = if scope == LaunchScope::CreateOnly {
             0
