@@ -16,11 +16,12 @@ use zeroize::{Zeroize as _, Zeroizing};
 const MAX_RECORD: usize = 8 * 1024 * 1024;
 const NONCE: usize = 12;
 
-pub(super) struct Vault {
+/// Only a Vault<File> has the exclusive writer lease. A snapshot can only read.
+pub(super) struct Vault<Lease = File> {
     tenant: String,
     dir: PathBuf,
     keys: Vec<LessSafeKey>,
-    _lease: File,
+    _lease: Lease,
 }
 fn private(path: &Path, directory: bool) -> Result<()> {
     let metadata = fs::symlink_metadata(path)?;
@@ -48,8 +49,8 @@ pub(super) fn secret_bytes(path: &Path, max: usize) -> Result<Zeroizing<Vec<u8>>
     Ok(bytes)
 }
 
-impl Vault {
-    pub(super) fn open(tenant: &str, dir: &Path, key_file: &Path) -> Result<Self> {
+impl<Lease> Vault<Lease> {
+    fn with_lease(tenant: &str, dir: &Path, key_file: &Path, lease: Lease) -> Result<Self> {
         private(dir, true)?;
         ensure!(
             dir.file_name().and_then(|s| s.to_str()) == Some(tenant),
@@ -72,26 +73,12 @@ impl Vault {
             keys.push(LessSafeKey::new(key));
         }
         ensure!((1..=4).contains(&keys.len()), "expected one to four keys");
-        let lease = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(dir.join("worker.lock"))?;
-        lease
-            .try_lock()
-            .context("tenant is already in use; stop its worker first")?;
         Ok(Self {
             tenant: tenant.to_owned(),
             dir: dir.to_owned(),
             keys,
             _lease: lease,
         })
-    }
-    fn name(slot: &str) -> String {
-        let id = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(Sha256::digest(slot.as_bytes()));
-        format!("{id}.sealed")
     }
     fn aad(&self, name: &str) -> String {
         format!("marketplace-v1/{}/{name}", self.tenant)
@@ -116,6 +103,48 @@ impl Vault {
             }
         }
         anyhow::bail!("record authentication failed")
+    }
+    pub(super) fn load_bytes(&self, slot: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        let name = Vault::name(slot);
+        match fs::symlink_metadata(self.dir.join(&name)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+            Ok(_) => self.unseal(&name).map(Some),
+        }
+    }
+}
+
+impl Vault<()> {
+    pub(super) fn snapshot(tenant: &str, dir: &Path, key_file: &Path) -> Result<Self> {
+        Self::with_lease(tenant, dir, key_file, ())
+    }
+}
+
+impl Vault {
+    fn name(slot: &str) -> String {
+        let id = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(Sha256::digest(slot.as_bytes()));
+        format!("{id}.sealed")
+    }
+    pub(super) fn open(tenant: &str, dir: &Path, key_file: &Path) -> Result<Self> {
+        Self::try_open(tenant, dir, key_file)?
+            .context("tenant is already in use; stop its worker first")
+    }
+
+    /// Only contention is retryable. Never replace or delete a held lock.
+    pub(super) fn try_open(tenant: &str, dir: &Path, key_file: &Path) -> Result<Option<Self>> {
+        private(dir, true)?;
+        let lease = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(dir.join("worker.lock"))?;
+        match lease.try_lock() {
+            Ok(()) => Self::with_lease(tenant, dir, key_file, lease).map(Some),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(err)) => Err(err.into()),
+        }
     }
     fn seal(&self, name: &str, value: &[u8]) -> Result<()> {
         ensure!(
@@ -156,14 +185,6 @@ impl Vault {
             let _ = fs::remove_file(temp);
         }
         result
-    }
-    pub(super) fn load_bytes(&self, slot: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
-        let name = Self::name(slot);
-        match fs::symlink_metadata(self.dir.join(&name)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-            Ok(_) => self.unseal(&name).map(Some),
-        }
     }
     pub(super) fn put(&self, slot: &str, value: &[u8]) -> Result<()> {
         self.seal(&Self::name(slot), value)

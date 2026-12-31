@@ -125,15 +125,22 @@ pub async fn operate(args: &[String]) -> Result<()> {
         println!("Valid tenant configuration. No credentials or upstream connections checked.");
         return Ok(());
     }
+    if matches!(args, [cmd] if cmd == "usage") {
+        // Ledger publication is an atomic rename. Readers observe one complete
+        // committed record while only the leased worker can reserve funds.
+        let snapshot = Vault::snapshot(&profile.tenant, &profile.state_dir, &profile.key_file)?;
+        let meter = Meter::open(
+            profile.billing,
+            allowed_accounts(&registry),
+            std::sync::Arc::new(snapshot),
+        )?;
+        println!("{}", meter.usage()?);
+        return Ok(());
+    }
     let vault = profile.vault()?;
     match args {
         [cmd] if cmd == "init" => Meter::initialize(&vault),
         [cmd] if cmd == "rewrap" => vault.rewrap(),
-        [cmd] if cmd == "usage" => {
-            let meter = Meter::open(profile.billing, allowed_accounts(&registry), vault)?;
-            println!("{}", meter.usage()?);
-            Ok(())
-        }
         [cmd, slot, path]
             if cmd == "put" && slot == "ozon-client-secret" && profile.ozon.is_some() =>
         {

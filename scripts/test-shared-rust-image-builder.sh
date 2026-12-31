@@ -172,4 +172,15 @@ if [[ -z "$jobs" || "$jobs" != "$dependencies" ]]; then
   exit 1
 fi
 
+# Successful analysis jobs alone do not establish the Code Scanning verdict.
+readiness_job="$(sed -n '/^  readiness:/,$p' "$ci_workflow")"
+grep -Fq 'github.event.pull_request.head.sha' <<<"$readiness_job"
+grep -Fq "./scripts/verify-codeql-check.sh \"\$GITHUB_REPOSITORY\" \"\$PR_HEAD_SHA\"" <<<"$readiness_job"
+
+# Both the locally built server and the exact, pulled release candidate must
+# boot in SaaS mode. A native binary test has a different environment.
+docker_action="$project_root/.github/actions/docker/action.yml"
+grep -Fq 'scripts/test-saas-image.py mcp-ozon:ci' "$docker_action"
+grep -Fq "scripts/test-saas-image.py \"\$reference\"" <<<"$verification_job"
+
 echo "shared Rust image builder contract passed"

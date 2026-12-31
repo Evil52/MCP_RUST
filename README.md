@@ -774,7 +774,9 @@ zizmor и дополнительные правила Semgrep. Локальны�
 проверяют код и два файла транспорта rmcp. Trivy проверяет зависимости,
 конфигурацию, секреты и образы. Проверки CodeQL, Dependency Review, Gitleaks,
 RustSec, cargo-deny и fuzz входят в общий граф PR.
-[Production Readiness Gate](docs/production-readiness.md) требует успеха всех заданий.
+[Production Readiness Gate](docs/production-readiness.md) требует успеха всех заданий
+и отдельного вердикта CodeQL для точного HEAD ветки PR. В CI и при выпуске
+проверяются две организации из [профиля SaaS](docs/saas-deployment.md).
 После слияния `Release CD` сверяет дерево и результаты PR, подписывает проверенные
 digest и готовит продвижение по средам.
 `Client Binaries` собирает клиент для macOS, Linux и Windows и отдельный
@@ -785,16 +787,15 @@ digest и готовит продвижение по средам.
 Dependabot еженедельно предлагает обновления Cargo, Actions и Docker.
 Задание `Dependency security` еженедельно проверяет основную ветку по актуальным базам уязвимостей.
 
-Для `master` действует GitHub ruleset. Параметры, подлежащие проверке
-при изменении настроек:
-
-1. Require a pull request и require conversation resolution. Число
-   обязательных approvals задаёт владелец с учётом доступных ревьюеров.
-2. Require branch to be up to date и следующие status checks: `Quality`,
-   `Rust 1.100.1`, `Core library source lines`, `Dependency security`, `Hardened container`,
-   `Analyze (rust)`, `Analyze (actions)`, `Dependency review`,
-   `Production Readiness Gate` (включает SonarQube, Semgrep, Python и fuzz).
-3. Запретите force-push и удаление защищённой ветки.
+Для `master` обязательны PR, разрешённые обсуждения, актуальная база,
+линейная история и девять проверок. В их число входят `Quality`,
+`Core library source lines`, `Dependency security`, `Hardened container`,
+`Analyze (rust)`, `Analyze (actions)`, `Dependency review`, `CodeQL` и
+`Production Readiness Gate`. Удаление ветки и force-push запрещены.
+Окружения staging и production разрешают только ветку master.
+Проверка `./scripts/check-production-rules.sh` выполняется вручную.
+При появлении второго участника с правом записи она потребует независимого
+ревью PR и подтверждения продвижения в production.
 
 В `Settings → Code security` включите Dependency graph, Dependabot alerts,
 Dependabot security updates, Secret scanning и Push protection. Для CodeQL

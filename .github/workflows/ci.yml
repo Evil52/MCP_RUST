@@ -74,6 +74,8 @@ jobs:
           ./scripts/test-release-image-lock.sh
           ./scripts/test-release-evidence.sh
           ./scripts/test-merged-pr-release.sh
+          ./scripts/test-production-rules.sh
+          bash ./scripts/test-deploy-mcp-host.sh
           ./scripts/test-shared-rust-image-builder.sh
 
       - name: Bound first-party Rust file growth
@@ -379,7 +381,8 @@ jobs:
             sudo sysctl -w kernel.core_pattern=core
             trap 'sudo sysctl -w "kernel.core_pattern=$pattern"' EXIT
           fi
-          cargo +nightly-2026-12-01 afl fuzz -i "$work/seeds" -o "$work/results" \
+          python3 -B ../scripts/runner_performance.py \
+            cargo +nightly-2026-12-01 afl fuzz -i "$work/seeds" -o "$work/results" \
             -V 30 -G 4096 -m none -- target/x86_64-unknown-linux-gnu/debug/marketplace_json
           # AFL++ can exit successfully after recording a crash. Require a real run.
           stats="$work/results/default/fuzzer_stats"
@@ -403,9 +406,11 @@ jobs:
       - dependency-review
       - scan
       - serialization
-    permissions: {}
+    permissions:
+      checks: read
+      contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
       - name: Require every parallel check including the Docker performance budgets
         env:
@@ -418,3 +423,16 @@ jobs:
             jq -r 'to_entries[] | "| \(.key) | \(.value.result) |"' <<<"$RESULTS"
           } >> "$GITHUB_STEP_SUMMARY"
           jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null
+
+      - name: Checkout the CodeQL verdict verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/verify-codeql-check.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Require independent CodeQL verdict for the PR revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: ./scripts/verify-codeql-check.sh "$GITHUB_REPOSITORY" "$PR_HEAD_SHA" 120

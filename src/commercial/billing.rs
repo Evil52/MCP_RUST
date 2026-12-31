@@ -79,10 +79,10 @@ impl Ledger {
         Some((daily, monthly))
     }
 }
-pub(super) struct Meter {
+pub(super) struct Meter<Lease = std::fs::File> {
     policy: Policy,
     accounts: Accounts,
-    vault: Arc<Vault>,
+    vault: Arc<Vault<Lease>>,
     ledger: Mutex<Option<Ledger>>,
 }
 impl Policy {
@@ -137,19 +137,6 @@ impl Meter {
     pub(super) fn initialize(vault: &Vault) -> Result<()> {
         ensure!(vault.load_bytes(SLOT)?.is_none(), "ledger already exists");
         vault.put(SLOT, &serde_json::to_vec(&Ledger::default())?)
-    }
-    pub(super) fn open(policy: Policy, accounts: Accounts, vault: Arc<Vault>) -> Result<Self> {
-        policy.validate()?;
-        let data = vault
-            .load_bytes(SLOT)?
-            .context("missing ledger; provision a new tenant with init")?;
-        let ledger: Ledger = serde_json::from_slice(&data)?;
-        Ok(Self {
-            policy,
-            accounts,
-            vault,
-            ledger: Mutex::new(Some(ledger)),
-        })
     }
     fn reserve_at(
         &self,
@@ -214,6 +201,25 @@ impl Meter {
             tracing::warn!("marketplace budget reached 80%");
         }
         Some(())
+    }
+}
+impl<Lease> Meter<Lease> {
+    pub(super) fn open(
+        policy: Policy,
+        accounts: Accounts,
+        vault: Arc<Vault<Lease>>,
+    ) -> Result<Self> {
+        policy.validate()?;
+        let data = vault
+            .load_bytes(SLOT)?
+            .context("missing ledger; provision a new tenant with init")?;
+        let ledger: Ledger = serde_json::from_slice(&data)?;
+        Ok(Self {
+            policy,
+            accounts,
+            vault,
+            ledger: Mutex::new(Some(ledger)),
+        })
     }
     pub(super) fn usage(&self) -> Result<serde_json::Value> {
         self.usage_at(Utc::now().date_naive())

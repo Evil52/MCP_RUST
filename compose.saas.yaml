@@ -1,0 +1,36 @@
+# Use one Compose project per organisation. The tenant process binds only to
+# loopback; a private ingress sidecar can share this service's network namespace.
+services:
+  worker:
+    image: ${MCP_SERVER_IMAGE:?use the server digest from a verified release}
+    environment:
+      MCP_DEPLOYMENT_MODE: saas
+      MCP_TENANT_CONFIG: /run/mcp-tenant/profile.json
+      MCP_HEALTH_PORT: "${MCP_TENANT_PORT:-9881}"
+    volumes:
+      - type: bind
+        source: ${MCP_TENANT_CONFIG_HOST:?set a dedicated tenant configuration directory}
+        target: /run/mcp-tenant
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MCP_TENANT_STATE_HOST:?set a dedicated tenant state directory}
+        target: /var/lib/mcp-state
+        bind:
+          create_host_path: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    mem_limit: 768m
+    cpus: 2.0
+    pids_limit: 256
+    stop_grace_period: 70s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

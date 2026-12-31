@@ -2341,6 +2341,38 @@ verify_control_wb_live "$control_wb_live_rendered" "$control_wb_plan_rendered"
 verify_control_wb_campaign "$control_wb_campaign_rendered"
 verify_control_ozon_guards "$control_ozon_live_rendered" "$control_ozon_static_guard_rendered"
 
+# These values must come from the on-premise deployment or the Rust defaults.
+# Tenant workers deliberately reject them even if the supplied value is blank.
+for legacy in MCP_TRANSPORT MCP_ACCESS_CONFIG OZON_API_BASE_URL MCP_AUTH_MODE; do
+  check_not_contains "server image omits $legacy" "$project_dir/Dockerfile" "$legacy="
+done
+
+saas_rendered="$(
+  MCP_SERVER_IMAGE=mcp-ozon:ci MCP_TENANT_PORT=9944 \
+    MCP_TENANT_CONFIG_HOST="$scratch/profile" MCP_TENANT_STATE_HOST="$scratch/state" \
+    docker compose --env-file "$interpolation_env" -f "$project_dir/compose.saas.yaml" \
+      config --no-env-resolution --format json
+)"
+check "SaaS uses an isolated server profile and separate state" "$saas_rendered" '
+  (.services | keys) == ["worker"] and
+  (.services.worker |
+    .image == "mcp-ozon:ci" and
+    .environment == {
+      MCP_DEPLOYMENT_MODE: "saas",
+      MCP_TENANT_CONFIG: "/run/mcp-tenant/profile.json",
+      MCP_HEALTH_PORT: "9944"
+    } and
+    .read_only == true and .cap_drop == ["ALL"] and
+    .security_opt == ["no-new-privileges:true"] and
+    .pids_limit == 256 and (.mem_limit | tonumber) == 805306368 and
+    (.cpus | tonumber) == 2 and
+    (.ports // [] | length) == 0 and
+    (.volumes | length) == 2 and
+    all(.volumes[]; .type == "bind" and .bind.create_host_path != true) and
+    any(.volumes[]; .target == "/run/mcp-tenant" and .read_only) and
+    any(.volumes[]; .target == "/var/lib/mcp-state" and (.read_only | not))
+  )'
+
 if (( failures > 0 )); then
   echo "compose hardening verification failed with $failures problem(s)" >&2
   exit 1

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{Read as _, Write as _},
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
@@ -185,8 +185,7 @@ fn mismatched_status_never_prints_the_response() {
     assert!(!diagnostic.contains("synthetic-"));
 }
 
-#[test]
-fn wb_only_worker_refuses_unauthenticated_http_and_respects_stop() {
+fn provision_worker() -> (Temp, SocketAddr, String) {
     let mut t = Temp::new();
     t.access["accounts"].as_array_mut().unwrap().remove(0);
     t.cfg["ozon"] = Value::Null;
@@ -205,16 +204,95 @@ fn wb_only_worker_refuses_unauthenticated_http_and_respects_stop() {
     );
     t.write_secret("wb", &token);
     t.run(&["put", "wb-token", "north_wb", "wb"], true);
-    drop(socket);
-    let mut worker = Worker(t.server().stdin(Stdio::null()).spawn().unwrap());
+    (t, addr, token)
+}
+
+fn wait_for_listener(worker: &mut Worker, addr: SocketAddr) -> TcpStream {
     let start = Instant::now();
-    let conn = loop {
-        if let Ok(stream) = TcpStream::connect(addr) {
-            break stream;
-        }
+    loop {
         assert!(worker.0.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(8));
+        if let Ok(stream) = TcpStream::connect(addr) {
+            return stream;
+        }
         std::thread::sleep(Duration::from_millis(40));
-    };
+    }
+}
+
+#[test]
+fn malformed_standby_never_falls_back_to_on_premise() {
+    let temp = Temp::new();
+    for args in [["--standby", "extra"], ["extra", "--standby"]] {
+        let output = temp
+            .server()
+            .env_remove("MCP_DEPLOYMENT_MODE")
+            .env_remove("MCP_TENANT_CONFIG")
+            .env("MCP_BIND", "invalid")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unexpected tenant worker arguments")
+        );
+    }
+}
+
+#[test]
+fn standby_takes_over_only_after_the_active_process_exits() {
+    let (t, addr, _) = provision_worker();
+    let mut active = Worker(t.server().spawn().unwrap());
+    drop(wait_for_listener(&mut active, addr));
+    let event = t.root.join("standby.log");
+    let mut standby = Worker(
+        t.server()
+            .arg("--standby")
+            .stderr(fs::File::create(&event).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    while !fs::read_to_string(&event)
+        .unwrap()
+        .contains("waiting for tenant lease")
+    {
+        assert!(
+            standby.0.try_wait().unwrap().is_none(),
+            "standby exited before handover"
+        );
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(active.0.try_wait().unwrap().is_none());
+    drop(active);
+    let mut socket = wait_for_listener(&mut standby, addr);
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        socket,
+        "GET /readyz HTTP/1.1
+Host: north.example.org
+Connection: close
+
+"
+    )
+    .unwrap();
+    let mut response = String::new();
+    socket.read_to_string(&mut response).unwrap();
+    assert_probe_status(&response, StatusCode::OK);
+    t.run(&["rewrap"], false);
+    t.run(&["disable"], true);
+    drop(standby);
+    let result = t.server().arg("--standby").output().unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("tenant disabled"));
+}
+
+#[test]
+fn wb_only_worker_refuses_unauthenticated_http_and_respects_stop() {
+    let (t, addr, token) = provision_worker();
+    let mut worker = Worker(t.server().stdin(Stdio::null()).spawn().unwrap());
+    let conn = wait_for_listener(&mut worker, addr);
     let probe = |mut stream: TcpStream, host: &str, status: StatusCode| {
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -231,7 +309,11 @@ fn wb_only_worker_refuses_unauthenticated_http_and_respects_stop() {
         "north.example.org",
         StatusCode::UNAUTHORIZED,
     );
+    // Read a consistent reservation snapshot without releasing the writer lease.
+    let report: Value = serde_json::from_slice(&t.run(&["usage"], true).stdout).unwrap();
+    assert_eq!(report["monthly"]["requests"], 0);
     t.run(&["rewrap"], false);
+    t.run(&["revoke-wb", "north_wb"], false);
     t.run(&["disable"], true);
     drop(worker);
     let result = t.server().output().unwrap();

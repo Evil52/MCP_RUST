@@ -32,12 +32,17 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let maintenance = arguments.first().is_some_and(|s| s == "tenant");
+    let standby = arguments.iter().any(|arg| arg == "--standby");
+    anyhow::ensure!(
+        !standby || arguments.len() == 1,
+        "unexpected tenant worker arguments"
+    );
     let commercial = match std::env::var("MCP_DEPLOYMENT_MODE").as_deref() {
         Ok("saas") => true,
         Ok("on_premise") | Err(std::env::VarError::NotPresent) => false,
         _ => anyhow::bail!("MCP_DEPLOYMENT_MODE must be on_premise or saas"),
     };
-    if maintenance || commercial || std::env::var_os("MCP_TENANT_CONFIG").is_some() {
+    if standby || maintenance || commercial || std::env::var_os("MCP_TENANT_CONFIG").is_some() {
         anyhow::ensure!(
             commercial,
             "tenant configuration requires MCP_DEPLOYMENT_MODE=saas"
@@ -53,13 +58,20 @@ async fn main() -> Result<()> {
                 std::env::var_os("MCP_DATA_POLICY").is_none(),
                 "set data_policy in the tenant profile only"
             );
-            anyhow::ensure!(arguments.is_empty(), "unexpected tenant worker arguments");
+            anyhow::ensure!(
+                arguments.is_empty() || standby,
+                "unexpected tenant worker arguments"
+            );
             tracing_subscriber::fmt()
                 .with_target(false)
                 .with_max_level(tracing::Level::WARN)
                 .with_writer(std::io::stderr)
                 .init();
-            let (cfg, server) = mcp_ozon::commercial::start().await?;
+            let (cfg, server) = if standby {
+                mcp_ozon::commercial::start_standby().await?
+            } else {
+                mcp_ozon::commercial::start().await?
+            };
             return serve_http(cfg.bind, cfg.max_sessions, cfg.session_idle_timeout, server).await;
         }
     }

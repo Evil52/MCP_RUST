@@ -395,6 +395,14 @@ jobs:
             --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
             "$reference")" = "$RELEASE_SHA"
 
+      - name: Boot two SaaS tenants on the scanned server digest
+        if: matrix.id == 'server'
+        env:
+          IMAGE_DIGEST: ${{ steps.candidate.outputs.image_digest }}
+        run: |
+          reference="$GHCR_PACKAGE@$IMAGE_DIGEST"
+          python3 -B scripts/test-saas-image.py "$reference"
+
       - name: Produce SPDX SBOM and sign the scanned digest
         env:
           IMAGE_DIGEST: ${{ steps.candidate.outputs.image_digest }}

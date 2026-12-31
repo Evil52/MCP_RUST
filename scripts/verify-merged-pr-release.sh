@@ -84,11 +84,7 @@ if [[ ! "$tested_head_tree" =~ ^[0-9a-f]{40}$ ]] \
   exit 1
 fi
 
-checks_json="$(
-  gh api \
-    -H 'Accept: application/vnd.github+json' \
-    "repos/$repository/commits/$tested_head_sha/check-runs?filter=latest&per_page=100"
-)"
+checks_json="$("$project_root/scripts/verify-codeql-check.sh" "$repository" "$tested_head_sha" 0 --json)"
 required_checks=(
   "Quality"
   "Rust 1.100.1"
@@ -106,17 +102,12 @@ required_checks=(
 )
 for check_name in "${required_checks[@]}"; do
   if ! jq -e \
-    --arg check_name "$check_name" '
-      [
-        .check_runs[]
-        | select(
-            .name == $check_name
-            and .status == "completed"
-            and .conclusion == "success"
-            and .app.slug == "github-actions"
-          )
-      ]
-      | length >= 1
+    --arg check_name "$check_name" --arg sha "$tested_head_sha" '
+      map(select(.name == $check_name and .app.slug == "github-actions"))
+      | length == 1
+        and .[0].head_sha == $sha
+        and .[0].status == "completed"
+        and .[0].conclusion == "success"
     ' <<<"$checks_json" >/dev/null; then
     echo "required pull request check is not successful: $check_name" >&2
     exit 1
@@ -127,7 +118,7 @@ output_dir="$(dirname "$output")"
 mkdir -p "$output_dir"
 temporary="$(mktemp "$output_dir/.tested-pr.XXXXXX")"
 trap 'rm -f "$temporary"' EXIT
-required_checks_json="$(printf '%s\n' "${required_checks[@]}" | jq -R . | jq -s .)"
+required_checks_json="$(printf '%s\n' "${required_checks[@]}" CodeQL | jq -R . | jq -s .)"
 jq -n \
   --arg release_sha "$release_sha" \
   --arg source_tree "$source_tree" \

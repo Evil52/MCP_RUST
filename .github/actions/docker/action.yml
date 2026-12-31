@@ -94,6 +94,10 @@ runs:
         smoke_runtime mcp-ozon-report-worker:ci report-worker
         smoke_runtime mcp-ozon-wb-automation:ci wb-automation
 
+    - name: Check two isolated SaaS workers from the server image
+      shell: bash
+      run: python3 -B scripts/test-saas-image.py mcp-ozon:ci
+
     - name: Verify minimal static musl runtime
       shell: bash
       run: |
@@ -259,7 +263,9 @@ runs:
           -H "Mcp-Session-Id: $stale" --data '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' "$endpoint")"
         test "$code" = 404
         python3 scripts/mcp-session-load-smoke.py --mode local --clients 1 --calls 1
-        if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+        if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          MCP_SOAK_SECONDS=90 bash tests/load/soak.sh
+        else
           bash tests/load/soak.sh
         fi
 
