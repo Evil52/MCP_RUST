@@ -45,8 +45,8 @@ fn router(mode: ToolTextContent) -> Router {
         .to_string(),
     )
     .expect("registry fixture is written");
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
+    let client = OzonClient::new_for_test(
+        "http://127.0.0.1:1",
         Duration::from_millis(100),
         BTreeMap::new(),
     )

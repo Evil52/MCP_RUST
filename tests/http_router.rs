@@ -97,8 +97,8 @@ fn registry() -> RegistrySource {
 }
 
 fn ozon_client() -> OzonClient {
-    OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
+    OzonClient::new_for_test(
+        "http://127.0.0.1:1",
         Duration::from_millis(100),
         BTreeMap::new(),
     )

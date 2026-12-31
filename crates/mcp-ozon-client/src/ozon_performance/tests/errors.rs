@@ -122,7 +122,7 @@ fn credentials_request_ids_allowlist_and_error_codes_are_safe() {
 #[test]
 fn shared_client_id_is_rejected_at_the_client_boundary() {
     let error = PerformanceClient::build(
-        "https://example.invalid".to_owned(),
+        Origin::Performance,
         Duration::from_secs(1),
         Duration::ZERO,
         BTreeMap::new(),
@@ -148,7 +148,7 @@ fn shared_client_id_is_rejected_at_the_client_boundary() {
     assert!(matches!(error, PerformanceClientBuildError::SharedClientId));
 
     let client = PerformanceClient::new_for_test(
-        "http://127.0.0.1:1".to_owned(),
+        "http://127.0.0.1:1",
         Duration::from_secs(1),
         credentials(),
     );
@@ -317,7 +317,7 @@ async fn a_truncated_performance_response_is_reported_as_a_transport_failure() {
 )]
 async fn the_global_performance_budget_fails_fast_while_the_account_gate_is_free() {
     let client = PerformanceClient::new_for_test(
-        "http://127.0.0.1:1".to_owned(),
+        "http://127.0.0.1:1",
         Duration::from_millis(30),
         credentials(),
     );

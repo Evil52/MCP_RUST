@@ -4,7 +4,7 @@ use super::*;
 async fn durable_analytics_maps_the_existing_local_cooldown_without_sending_again() {
     let (url, requests) = crate::test_support::mock_http(vec![(429, "{}".to_owned())]);
     let store = StoreId::from("checkpoint");
-    let client = OzonClient::new(
+    let client = OzonClient::new_for_test(
         url,
         std::time::Duration::from_secs(2),
         BTreeMap::from([(

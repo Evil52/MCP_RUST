@@ -542,7 +542,7 @@ jobs:
           tag_sha="$(git rev-parse "refs/tags/$RELEASE_TAG")"
           test "$(git cat-file -t "$tag_sha")" = tag
           gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" \
-            --jq .verification.verified | grep -Fxq true
+            --jq .verification.verified | grep -Fx true >/dev/null
           python3 scripts/package-customer-release.py target/version-release "$RELEASE_TAG" "$GITHUB_SHA"
           (cd target/version-release && sha256sum -- *.json mcp-customer.zip > SHA256SUMS)
       - name: Sign release checksums with GitHub build provenance

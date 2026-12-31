@@ -687,8 +687,8 @@ mod tests {
         let registry = registry();
         let (jwks_url, _) = mock_http(vec![(200, jwks())]);
         let authenticator = JwtAuthenticator::new(config(jwks_url), registry.clone()).unwrap();
-        let client = OzonClient::new(
-            "http://127.0.0.1:1".to_owned(),
+        let client = OzonClient::new_for_test(
+            "http://127.0.0.1:1",
             Duration::from_secs(1),
             BTreeMap::new(),
         )

@@ -128,7 +128,7 @@ async fn exercise_real_report_transport_overload() {
         release_rx.await.expect("the test releases held requests");
     });
 
-    let client = OzonClient::new(base_url, Duration::from_secs(5), stores())
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(5), stores())
         .expect("the overload client builds");
     let transport = OzonClientReportTransport::new(client, StoreId::from("shop"));
     let mut held = tokio::task::JoinSet::new();
@@ -230,7 +230,7 @@ async fn no_outbound_client_follows_an_ambient_http_proxy() {
             .send()
             .await;
 
-        let client = OzonClient::new(ozon_url, Duration::from_secs(3), stores())
+        let client = OzonClient::new_for_test(ozon_url, Duration::from_secs(3), stores())
             .expect("the Ozon client builds");
         let transport = OzonClientReportTransport::new(client, StoreId::from("shop"));
         let _ = transport

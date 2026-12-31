@@ -11,6 +11,9 @@
 sonar.env
 /config/*.local.json
 /config/access.json
+/config/commercial.json
+/config/access.commercial.json
+*.sealed
 /config/access.canary.json
 /config/control-policy.json
 /config/daily-report-policy.json

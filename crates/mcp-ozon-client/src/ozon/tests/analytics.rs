@@ -44,7 +44,7 @@ async fn analytics_429_without_header_fails_fast_and_installs_exponential_cooldo
         MockResponse::new(429, r#"{"error":"slow down"}"#)
             .header("X-Request-Id", "analytics-limited"),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
     let payload = serde_json::json!({"limit": 10, "offset": 0});
 
     let started_at = Instant::now();
@@ -94,7 +94,7 @@ async fn analytics_vendor_retry_after_is_not_relabelled_as_the_local_cooldown() 
             .header("Retry-After", "1")
             .header("X-Request-Id", "analytics-vendor-delay"),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(
@@ -141,7 +141,7 @@ async fn repeated_analytics_429s_double_the_fallback_cooldown_until_success() {
 async fn identical_successful_analytics_requests_are_served_from_the_bounded_cache() {
     let (base_url, requests) =
         mock_server(vec![MockResponse::new(200, r#"{"result":{"data":[]}}"#)]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
     let payload = serde_json::json!({"limit": 10, "offset": 0});
 
     let first = client
@@ -162,7 +162,7 @@ async fn concurrent_identical_analytics_requests_are_coalesced_behind_one_depart
     let (base_url, requests) = mock_server(vec![
         MockResponse::new(200, r#"{"result":{"data":[]}}"#).delay(Duration::from_millis(100)),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
     let payload = serde_json::json!({"limit": 10, "offset": 0});
     let store = StoreId::from("ofk");
 
@@ -204,12 +204,9 @@ async fn extending_a_client_cooldown_is_monotonic() {
 
 #[tokio::test]
 async fn losing_the_claim_race_releases_both_network_permits() {
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
-        Duration::from_secs(1),
-        credentials(),
-    )
-    .unwrap();
+    let client =
+        OzonClient::new_for_test("http://127.0.0.1:1", Duration::from_secs(1), credentials())
+            .unwrap();
     let limiter = Arc::clone(&client.rate_limiters[&StoreId::from("ofk")]);
     let (reached_sender, reached_receiver) = tokio::sync::oneshot::channel();
     let (resume_sender, resume_receiver) = tokio::sync::oneshot::channel();
@@ -280,12 +277,8 @@ async fn pacing_wait_does_not_reserve_the_last_network_permits() {
             },
         ),
     ]);
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
-        Duration::from_secs(1),
-        stores,
-    )
-    .unwrap();
+    let client =
+        OzonClient::new_for_test("http://127.0.0.1:1", Duration::from_secs(1), stores).unwrap();
     let paced = Arc::clone(&client.rate_limiters[&StoreId::from("paced")]);
     let other = Arc::clone(&client.rate_limiters[&StoreId::from("other")]);
     *paced.next_allowed.lock().await = Instant::now() + Duration::from_secs(1);

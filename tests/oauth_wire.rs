@@ -244,8 +244,8 @@ async fn start_jwks_server() -> RunningServer {
 }
 
 async fn start_mcp_server(registry: &RegistrySource, jwks_url: String) -> RunningServer {
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
+    let client = OzonClient::new_for_test(
+        "http://127.0.0.1:1",
         Duration::from_millis(100),
         BTreeMap::new(),
     )

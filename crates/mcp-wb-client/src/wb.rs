@@ -1,3 +1,5 @@
+mod access;
+pub use access::WbAccess;
 mod constants;
 mod coverage_policy;
 mod error;
@@ -174,11 +176,13 @@ pub struct WbClient {
     http: Client,
     base_urls: BaseUrls,
     accounts: Arc<BTreeMap<String, WbCredentials>>,
+    access: Arc<BTreeMap<String, access::Policy>>,
     limiters: Arc<BTreeMap<String, Arc<TokenLimiter>>>,
     global_in_flight: Arc<Semaphore>,
     logical_timeout: Duration,
     policy: ClientPolicy,
     shared_quota: SharedQuota,
+    budget: mcp_transport::meter::Budget,
 }
 
 #[derive(Clone, Copy)]
@@ -203,6 +207,13 @@ enum AttemptOutcome {
 }
 
 impl WbClient {
+    /// Share the tenant's request budget across this client's attempts.
+    #[must_use]
+    pub fn with_budget(mut self, budget: mcp_transport::meter::Budget) -> Self {
+        self.budget = budget;
+        self
+    }
+
     #[must_use]
     pub fn new(timeout: Duration, accounts: BTreeMap<String, WbCredentials>) -> Self {
         Self::build(
@@ -320,7 +331,16 @@ impl WbClient {
                 (account.clone(), Arc::clone(limiter))
             })
             .collect();
+        let access = accounts
+            .iter()
+            .filter_map(|(name, creds)| {
+                access::Policy::personal(&creds.token, None)
+                    .ok()
+                    .map(|policy| (name.clone(), policy))
+            })
+            .collect();
         Ok(Self {
+            access: Arc::new(access),
             http,
             base_urls,
             accounts: Arc::new(accounts),
@@ -329,6 +349,7 @@ impl WbClient {
             logical_timeout: policy.logical_timeout,
             policy,
             shared_quota: SharedQuota::from_env(),
+            budget: mcp_transport::meter::Budget::default(),
         })
     }
 

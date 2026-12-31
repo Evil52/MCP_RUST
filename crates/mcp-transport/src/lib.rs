@@ -5,6 +5,7 @@
 
 pub mod bounded_body;
 pub mod marketplace_quota;
+pub mod meter;
 pub mod retry;
 
 #[cfg(feature = "test-support")]

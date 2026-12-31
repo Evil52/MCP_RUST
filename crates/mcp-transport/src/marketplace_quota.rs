@@ -66,6 +66,14 @@ impl fmt::Debug for QuotaKey {
 }
 
 impl QuotaKey {
+    /// WB service limits are shared across seller accounts and token rotations.
+    pub fn wb_service(asid: &str, bucket: &str) -> Result<Self, QuotaError> {
+        if !canonical_sid(asid) {
+            return Err(QuotaError::InvalidIdentity);
+        }
+        Self::new("wb_service", asid, bucket)
+    }
+
     pub fn ozon_seller(client_id: &str, bucket: &str) -> Result<Self, QuotaError> {
         Self::new("ozon_seller", client_id, bucket)
     }

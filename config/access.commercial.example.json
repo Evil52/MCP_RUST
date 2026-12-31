@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "actors": [
+    {
+      "id": "manager",
+      "name": "Demo manager",
+      "role": "manager",
+      "oidc": {
+        "subject": "replace-with-immutable-sub"
+      }
+    }
+  ],
+  "accounts": [
+    {
+      "id": "north_ozon",
+      "organization": "north",
+      "marketplace": "ozon",
+      "seller_client_id": "12345",
+      "manager_id": "manager",
+      "ozon": {
+        "store_id": "north_store",
+        "client_id_env": "UNUSED_NORTH_CLIENT_ID",
+        "api_key_env": "UNUSED_NORTH_API_KEY"
+      }
+    },
+    {
+      "id": "north_wb",
+      "organization": "north",
+      "marketplace": "wildberries",
+      "seller_client_id": "67890",
+      "manager_id": "manager",
+      "wildberries": {
+        "api_token_env": "UNUSED_NORTH_WB_TOKEN",
+        "seller_sid": "123e4567-e89b-42d3-a456-426614174000"
+      }
+    }
+  ]
+}

@@ -3,12 +3,9 @@ use mcp_transport::marketplace_quota::QuotaError;
 
 #[tokio::test(start_paused = true)]
 async fn analytics_followers_keep_their_own_deadlines() {
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
-        Duration::from_secs(3),
-        credentials(),
-    )
-    .unwrap();
+    let client =
+        OzonClient::new_for_test("http://127.0.0.1:1", Duration::from_secs(3), credentials())
+            .unwrap();
     let store = StoreId::from("ofk");
     let payload = serde_json::json!({"limit": 10});
     let key = analytics_cache::key(&store, &payload);
@@ -33,12 +30,9 @@ async fn analytics_followers_keep_their_own_deadlines() {
 
 #[tokio::test(start_paused = true)]
 async fn analytics_leader_failure_does_not_restart_the_followers_budget() {
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
-        Duration::from_secs(3),
-        credentials(),
-    )
-    .unwrap();
+    let client =
+        OzonClient::new_for_test("http://127.0.0.1:1", Duration::from_secs(3), credentials())
+            .unwrap();
     let store = StoreId::from("ofk");
     let payload = serde_json::json!({"limit": 10});
     let key = analytics_cache::key(&store, &payload);
@@ -80,7 +74,7 @@ async fn shared_quota_retains_vendor_cooldowns_up_to_one_day() {
                 "seller-long-cooldown-{}",
                 Utc::now().timestamp_nanos_opt().unwrap()
             );
-            let first = OzonClient::new(base_url.clone(), Duration::from_secs(3), stores.clone())
+            let first = OzonClient::new_for_test(&base_url, Duration::from_secs(3), stores.clone())
                 .unwrap()
                 .with_shared_quota(SharedQuota::from_database_url(&database_url));
             let store = StoreId::from("ofk");
@@ -93,7 +87,7 @@ async fn shared_quota_retains_vendor_cooldowns_up_to_one_day() {
                 OzonError::RateLimited { .. } | OzonError::Server { .. }
             ));
             drop(first);
-            let restarted = OzonClient::new(base_url, Duration::from_secs(3), stores)
+            let restarted = OzonClient::new_for_test(base_url, Duration::from_secs(3), stores)
                 .unwrap()
                 .with_shared_quota(SharedQuota::from_database_url(&database_url));
             let error = restarted
@@ -123,10 +117,10 @@ async fn shared_quota_serializes_independent_seller_clients() {
         "seller-concurrent-{}",
         Utc::now().timestamp_nanos_opt().unwrap()
     );
-    let first = OzonClient::new(base_url.clone(), Duration::from_secs(3), stores.clone())
+    let first = OzonClient::new_for_test(&base_url, Duration::from_secs(3), stores.clone())
         .unwrap()
         .with_shared_quota(SharedQuota::from_database_url(&database_url));
-    let second = OzonClient::new(base_url, Duration::from_secs(3), stores)
+    let second = OzonClient::new_for_test(base_url, Duration::from_secs(3), stores)
         .unwrap()
         .with_shared_quota(SharedQuota::from_database_url(&database_url));
     let store = StoreId::from("ofk");
@@ -156,7 +150,7 @@ async fn shared_quota_preserves_seller_429_cooldown_for_new_client() {
         "seller-cooldown-{}",
         Utc::now().timestamp_nanos_opt().unwrap()
     );
-    let first = OzonClient::new(base_url.clone(), Duration::from_secs(3), stores.clone())
+    let first = OzonClient::new_for_test(&base_url, Duration::from_secs(3), stores.clone())
         .unwrap()
         .with_shared_quota(SharedQuota::from_database_url(&database_url));
     let store = StoreId::from("ofk");
@@ -166,7 +160,7 @@ async fn shared_quota_preserves_seller_429_cooldown_for_new_client() {
         .unwrap_err();
     assert!(matches!(error, OzonError::RateLimited { .. }));
     drop(first);
-    let restarted = OzonClient::new(base_url, Duration::from_secs(3), stores)
+    let restarted = OzonClient::new_for_test(base_url, Duration::from_secs(3), stores)
         .unwrap()
         .with_shared_quota(SharedQuota::from_database_url(&database_url));
     let error = restarted
@@ -184,7 +178,7 @@ async fn shared_quota_preserves_seller_429_cooldown_for_new_client() {
 async fn unavailable_shared_quota_blocks_seller_transport() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let client = OzonClient::new(
+    let client = OzonClient::new_for_test(
         format!("http://{}", listener.local_addr().unwrap()),
         Duration::from_secs(1),
         credentials(),
@@ -234,12 +228,8 @@ fn stores_with_the_same_client_id_share_one_rate_limiter() {
             },
         ),
     ]);
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
-        Duration::from_secs(1),
-        stores,
-    )
-    .unwrap();
+    let client =
+        OzonClient::new_for_test("http://127.0.0.1:1", Duration::from_secs(1), stores).unwrap();
 
     assert!(Arc::ptr_eq(
         &client.rate_limiters[&StoreId::from("first")],

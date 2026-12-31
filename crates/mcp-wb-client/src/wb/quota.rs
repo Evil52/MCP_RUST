@@ -83,16 +83,23 @@ impl super::WbClient {
         if !self.shared_quota.is_enabled() {
             return Ok(None);
         }
+        let bucket = context.request_class.shared_quota_bucket();
+        if let Some(asid) = self
+            .access
+            .get(context.account)
+            .and_then(super::access::Policy::service_id)
+        {
+            return QuotaKey::wb_service(asid, bucket)
+                .map(Some)
+                .map_err(read_quota_error);
+        }
         let credentials = self
             .accounts
             .get(context.account)
             .ok_or_else(|| WbError::MissingCredentials(context.account.to_owned()))?;
-        QuotaKey::wb(
-            &credentials.token,
-            context.request_class.shared_quota_bucket(),
-        )
-        .map(Some)
-        .map_err(read_quota_error)
+        QuotaKey::wb(&credentials.token, bucket)
+            .map(Some)
+            .map_err(read_quota_error)
     }
 }
 

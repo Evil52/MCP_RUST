@@ -17,6 +17,23 @@ use std::{
 use super::*;
 use reqwest::header::HeaderValue;
 
+#[tokio::test]
+async fn https_only_seller_post() {
+    let client = OzonClient::new_oauth(Duration::from_secs(2), BTreeMap::new()).unwrap();
+    crate::assert_https_only(&client.http, reqwest::Method::POST, "/v3/product/list").await;
+}
+
+#[tokio::test]
+async fn https_only_seller_get() {
+    let client = OzonClient::new_oauth(Duration::from_secs(2), BTreeMap::new()).unwrap();
+    crate::assert_https_only(
+        &client.http,
+        reqwest::Method::GET,
+        READ_ONLY_GET_ENDPOINT_ALLOWLIST[0],
+    )
+    .await;
+}
+
 struct MockResponse {
     status: u16,
     headers: Vec<(String, String)>,
@@ -155,7 +172,7 @@ async fn sequential_requests_reuse_one_pooled_connection() {
     // fails if the idle pool is ever disabled or sized to zero.
     const REQUESTS: usize = 5;
     let (base_url, connections) = keep_alive_mock_server(REQUESTS);
-    let client = OzonClient::new(base_url, Duration::from_secs(5), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(5), credentials()).unwrap();
 
     for _ in 0..REQUESTS {
         client

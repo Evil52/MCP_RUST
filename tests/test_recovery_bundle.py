@@ -27,6 +27,14 @@ SENSITIVE = b"test-sensitive-payload-must-never-reach-output"
 
 @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "real age tools required")
 class RecoveryBundleTests(unittest.TestCase):
+    @staticmethod
+    def generate_fixture_identity(path):
+        # The recovery format under test accepts only age1... recipients.
+        # age 1.4 changed its default. Older CLIs lack the format switch.
+        help_text = subprocess.run(["age-keygen", "--help"], capture_output=True, check=False)
+        options = ["-pq=false"] if b"-pq=false" in help_text.stdout + help_text.stderr else []
+        subprocess.run(["age-keygen", *options, "--output", str(path)], capture_output=True, check=True)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="mcp-recovery-bundle-test-", dir="/private/tmp" if sys.platform == "darwin" else "/tmp")
         self.root = Path(self.temporary.name).resolve()
@@ -34,8 +42,7 @@ class RecoveryBundleTests(unittest.TestCase):
         self.inputs = self.root / "inputs"
         self.inputs.mkdir(mode=0o700)
         self.identity = self.root / "identity"
-        generated = subprocess.run(["age-keygen", "--output", str(self.identity)], capture_output=True, check=False)
-        self.assertEqual(generated.returncode, 0)
+        self.generate_fixture_identity(self.identity)
         self.identity.chmod(0o600)
         recipient = subprocess.run(["age-keygen", "-y", str(self.identity)], capture_output=True, check=True).stdout
         self.recipients = self.write("recipients", recipient)
@@ -104,7 +111,7 @@ class RecoveryBundleTests(unittest.TestCase):
     def test_wrong_key_tamper_and_truncation_do_not_release_plaintext(self):
         archive, _ = self.create()
         wrong = self.root / "wrong-identity"
-        subprocess.run(["age-keygen", "--output", str(wrong)], capture_output=True, check=True)
+        self.generate_fixture_identity(wrong)
         wrong.chmod(0o600)
         original = archive.read_bytes()
         changed = original[:-1] + bytes([original[-1] ^ 1])

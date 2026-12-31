@@ -30,8 +30,8 @@ async fn readiness_rechecks_required_schema_after_startup_without_reading_busine
     let repository = ReadinessFixture::new(client);
     repository.reader().probe().await.unwrap();
     let server = crate::server::OzonMcp::new(
-        crate::ozon::OzonClient::new(
-            "http://127.0.0.1:1".to_owned(),
+        crate::ozon::OzonClient::new_for_test(
+            "http://127.0.0.1:1",
             StdDuration::from_secs(1),
             BTreeMap::new(),
         )

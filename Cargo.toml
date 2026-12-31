@@ -42,6 +42,11 @@ test = false
 required-features = ["runtime-binaries"]
 
 [[bin]]
+name = "mcp-marketplace-demo"
+path = "src/bin/mcp-marketplace-demo.rs"
+required-features = ["runtime-binaries"]
+
+[[bin]]
 name = "mcp-ozon-control"
 path = "src/bin/mcp-ozon-control.rs"
 test = false
@@ -141,6 +146,9 @@ todo = "deny"
 unimplemented = "deny"
 
 [dependencies]
+aws-lc-rs = "1"
+getrandom = "0.4"
+zeroize = "1"
 mcp-wb-client = { version = "=0.2.1", path = "crates/mcp-wb-client" }
 mcp-ozon-client = { version = "=0.2.1", path = "crates/mcp-ozon-client" }
 mcp-transport = { version = "=0.1.0", path = "crates/mcp-transport" }

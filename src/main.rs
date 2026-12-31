@@ -31,6 +31,38 @@ async fn main() -> Result<()> {
     if print_runtime_version_if_requested("mcp-ozon", &arguments)? {
         return Ok(());
     }
+    let maintenance = arguments.first().is_some_and(|s| s == "tenant");
+    let commercial = match std::env::var("MCP_DEPLOYMENT_MODE").as_deref() {
+        Ok("saas") => true,
+        Ok("on_premise") | Err(std::env::VarError::NotPresent) => false,
+        _ => anyhow::bail!("MCP_DEPLOYMENT_MODE must be on_premise or saas"),
+    };
+    if maintenance || commercial || std::env::var_os("MCP_TENANT_CONFIG").is_some() {
+        anyhow::ensure!(
+            commercial,
+            "tenant configuration requires MCP_DEPLOYMENT_MODE=saas"
+        );
+        #[cfg(not(unix))]
+        anyhow::bail!("SaaS workers currently require Unix file permissions");
+        #[cfg(unix)]
+        {
+            if maintenance {
+                return mcp_ozon::commercial::operate(&arguments[1..]).await;
+            }
+            anyhow::ensure!(
+                std::env::var_os("MCP_DATA_POLICY").is_none(),
+                "set data_policy in the tenant profile only"
+            );
+            anyhow::ensure!(arguments.is_empty(), "unexpected tenant worker arguments");
+            tracing_subscriber::fmt()
+                .with_target(false)
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(std::io::stderr)
+                .init();
+            let (cfg, server) = mcp_ozon::commercial::start().await?;
+            return serve_http(cfg.bind, cfg.max_sessions, cfg.session_idle_timeout, server).await;
+        }
+    }
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -40,6 +72,22 @@ async fn main() -> Result<()> {
         .init();
 
     let config = AppConfig::from_env()?;
+    anyhow::ensure!(
+        matches!(
+            std::env::var("MCP_DATA_POLICY").as_deref(),
+            Err(std::env::VarError::NotPresent) | Ok("LOCAL_ONLY")
+        ),
+        "on-premise live access requires a local client; use mcp-marketplace-demo for synthetic data"
+    );
+    // A .env file cannot switch to commercial mode after legacy bootstrapping.
+    anyhow::ensure!(
+        std::env::var_os("MCP_TENANT_CONFIG").is_none()
+            && matches!(
+                std::env::var("MCP_DEPLOYMENT_MODE").as_deref(),
+                Err(std::env::VarError::NotPresent) | Ok("on_premise")
+            ),
+        "set commercial mode in the process environment, outside .env"
+    );
     mcp_ozon::marketplace_quota::SharedQuota::from_env()
         .preflight()
         .await?;
@@ -83,7 +131,7 @@ async fn main() -> Result<()> {
     let tool_telemetry =
         ToolTelemetryService::connect_optional(refresh_database_url.as_deref()).await?;
     let client = OzonClient::new(
-        config.ozon_api_base_url.clone(),
+        &config.ozon_api_base_url,
         config.request_timeout,
         config.stores,
     )?;

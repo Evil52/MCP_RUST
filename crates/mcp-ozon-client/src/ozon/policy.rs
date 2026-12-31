@@ -124,7 +124,7 @@ mod tests {
         for status in [401, 402, 403, 429, 500] {
             let (url, requests) = crate::test_support::mock_http(vec![(status, "{}".into())]);
             let store = StoreId::from("synthetic");
-            let client = OzonClient::new(
+            let client = OzonClient::new_for_test(
                 url,
                 Duration::from_secs(2),
                 BTreeMap::from([(
@@ -206,7 +206,7 @@ mod tests {
             r#"{"result":[{"id":1,"title":"Autumn sale"}]}"#.into(),
         )]);
         let store = StoreId::from("synthetic");
-        let client = OzonClient::new(
+        let client = OzonClient::new_for_test(
             url,
             Duration::from_secs(2),
             BTreeMap::from([(

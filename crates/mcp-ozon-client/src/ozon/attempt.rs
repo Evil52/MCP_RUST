@@ -64,16 +64,29 @@ impl OzonClient {
         self.admit_shared_request(&credentials.client_id, path)
             .await
             .map_err(AttemptFailure::terminal)?;
-        let url = format!("{}{path}", self.base_url);
+        let url = self.origin.url(path);
         let request = match payload {
             Some(payload) => self.http.post(url).json(payload),
             None => self.http.get(url),
         };
-        let response = request
-            .header("Client-Id", &credentials.client_id)
-            .header("Api-Key", &credentials.api_key)
-            .send()
-            .await;
+        let (request, bearer) = if let Some(grant) = self.grants.get(store) {
+            let token = grant
+                .access_token()
+                .await
+                .map_err(|_| AttemptFailure::terminal(OzonError::ConsentUnavailable))?;
+            (request.bearer_auth(token.as_str()), Some((grant, token)))
+        } else {
+            (
+                request
+                    .header("Client-Id", &credentials.client_id)
+                    .header("Api-Key", &credentials.api_key),
+                None,
+            )
+        };
+        if !self.budget.reserve("ozon", store.0.as_str(), path).await {
+            return Err(AttemptFailure::terminal(OzonError::BudgetDenied));
+        }
+        let response = request.send().await;
 
         let mut response = match response {
             Ok(response) => response,
@@ -87,6 +100,14 @@ impl OzonClient {
             }
         };
         let status = response.status();
+        if status == StatusCode::UNAUTHORIZED
+            && let Some((grant, used)) = bearer
+        {
+            grant
+                .invalidate(used.as_str())
+                .await
+                .map_err(|_| AttemptFailure::terminal(OzonError::ConsentUnavailable))?;
+        }
         let request_id = safe_request_id(response.headers());
         let retry_after = parse_retry_after(response.headers(), Utc::now());
         let vendor_retry_after = retry_after.duration();
@@ -134,6 +155,15 @@ impl OzonClient {
             local_cooldown,
         )
         .await;
+        // Use the documented expiry only when the caller already requested
+        // roles. A separate polling request would consume quota and budget.
+        if path == "/v1/roles"
+            && !self.grants.contains_key(store)
+            && let Ok(body) = &result
+            && let Some(days_left) = key_renewal_warning(body, Utc::now())
+        {
+            tracing::warn!(store = %store, days_left, "Ozon Seller API key requires renewal");
+        }
         if path == ANALYTICS_DATA_PATH && result.is_ok() {
             limiter.clear_analytics_rate_limit().await;
         }
@@ -216,4 +246,22 @@ fn transport_attempt_failure(
         error,
         retry_delay: will_retry.then(|| retry_delay(attempt, None)),
     }
+}
+
+fn key_renewal_warning(body: &Value, now: chrono::DateTime<Utc>) -> Option<i64> {
+    let expires = chrono::DateTime::parse_from_rfc3339(body.get("expires_at")?.as_str()?).ok()?;
+    let remaining = expires.with_timezone(&Utc).signed_duration_since(now);
+    (remaining <= chrono::TimeDelta::days(7)).then_some(remaining.num_days().max(0))
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_key_renewal_uses_provider_expiry_only() {
+    let now = "2026-09-10T00:00:00Z".parse().unwrap();
+    let days = |value| key_renewal_warning(&serde_json::json!({"expires_at":value}), now);
+    assert_eq!(days("2026-09-16T00:00:00Z"), Some(6));
+    assert_eq!(days("2026-09-02T00:00:00Z"), Some(0));
+    assert_eq!(days("2026-09-18T00:00:00Z"), None);
+    assert_eq!(days("unknown"), None);
+    assert_eq!(key_renewal_warning(&Value::Null, now), None);
 }

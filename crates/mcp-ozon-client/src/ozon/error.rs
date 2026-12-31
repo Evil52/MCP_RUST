@@ -49,6 +49,10 @@ pub enum OzonError {
     EndpointNotAllowed(String),
     #[error("для магазина {0} не настроены Client-Id и Api-Key")]
     MissingCredentials(StoreId),
+    #[error("запрос отклонён политикой бюджета")]
+    BudgetDenied,
+    #[error("доступ OAuth Ozon недоступен")]
+    ConsentUnavailable,
     #[error("Ozon API отклонил авторизацию (HTTP 401, request-id: {request_id:?})")]
     Unauthorized { request_id: Option<String> },
     #[error("доступ к ресурсу Ozon API запрещён (HTTP 403, request-id: {request_id:?})")]
@@ -131,8 +135,8 @@ impl OzonError {
         match self {
             Self::EndpointNotAllowed(_) => OzonErrorKind::EndpointNotAllowed,
             Self::MissingCredentials(_) => OzonErrorKind::MissingCredentials,
-            Self::Unauthorized { .. } => OzonErrorKind::Unauthorized,
-            Self::Forbidden { .. } => OzonErrorKind::Forbidden,
+            Self::Unauthorized { .. } | Self::ConsentUnavailable => OzonErrorKind::Unauthorized,
+            Self::Forbidden { .. } | Self::BudgetDenied => OzonErrorKind::Forbidden,
             Self::NotFound { .. } => OzonErrorKind::NotFound,
             Self::RateLimited { .. }
             | Self::LocalRateLimited { .. }
@@ -151,6 +155,8 @@ impl OzonError {
     pub fn request_id(&self) -> Option<&str> {
         match self {
             Self::EndpointNotAllowed(_)
+            | Self::BudgetDenied
+            | Self::ConsentUnavailable
             | Self::MissingCredentials(_)
             | Self::DeadlineExceeded
             | Self::Overloaded

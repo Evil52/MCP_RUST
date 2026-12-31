@@ -1,3 +1,6 @@
+use crate::origin::Origin;
+pub use crate::origin::SELLER_API_BASE_URL;
+use crate::seller_oauth::{OAuthError, SellerGrant};
 mod policy;
 pub use policy::{
     ANALYTICS_DATA_PATH, PREVIEW_READ_ONLY_ENDPOINT_ALLOWLIST, READ_ONLY_ENDPOINT_ALLOWLIST,
@@ -20,7 +23,6 @@ use chrono::{DateTime, Utc};
 use reqwest::{
     Client, Proxy, Response, StatusCode,
     header::{HeaderMap, RETRY_AFTER},
-    redirect::Policy,
 };
 use serde_json::Value;
 use tokio::{
@@ -35,6 +37,7 @@ use mcp_transport::{
     retry::RetryPolicy,
 };
 
+const USER_AGENT: &str = concat!("mcp-ozon/", env!("CARGO_PKG_VERSION"));
 const MAX_RESPONSE_BODY_BYTES: usize = 2 * 1_048_576;
 const MAX_ERROR_BODY_BYTES: usize = 4_096;
 const MAX_ATTEMPTS: usize = 3;
@@ -256,30 +259,91 @@ struct AttemptInput<'a> {
     retry_owner: RetryOwner,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum OzonClientBuildError {
+    #[error("Ozon Seller requires its official HTTPS origin")]
+    InvalidOrigin,
+    #[error("failed to build Ozon Seller client")]
+    Http(#[from] reqwest::Error),
+}
+
 #[derive(Debug, Clone)]
 pub struct OzonClient {
     http: Client,
-    base_url: String,
+    origin: Origin,
     request_deadline: Duration,
     stores: Arc<BTreeMap<StoreId, StoreCredentials>>,
+    grants: Arc<BTreeMap<StoreId, SellerGrant>>,
     rate_limiters: Arc<BTreeMap<StoreId, Arc<RateLimiter>>>,
     global_in_flight: Arc<Semaphore>,
     analytics_cache: Arc<AnalyticsCache>,
     shared_quota: SharedQuota,
+    budget: mcp_transport::meter::Budget,
 }
 
 impl OzonClient {
+    /// Share the tenant's request budget across this client's attempts.
+    #[must_use]
+    pub fn with_budget(mut self, budget: mcp_transport::meter::Budget) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    /// OAuth-only transport with a fixed origin. The public seller ID still
+    /// provides the shared rate-limit key. Never accept a fallback API key.
+    pub fn new_oauth(
+        timeout: Duration,
+        grants: BTreeMap<StoreId, SellerGrant>,
+    ) -> Result<Self, OAuthError> {
+        Self::oauth_at(Origin::Seller, timeout, grants)
+    }
+
+    pub(crate) fn oauth_at(
+        origin: Origin,
+        timeout: Duration,
+        grants: BTreeMap<StoreId, SellerGrant>,
+    ) -> Result<Self, OAuthError> {
+        SellerGrant::validate_map(&grants)?;
+        let stores = grants
+            .iter()
+            .map(|(store, grant)| {
+                (
+                    store.clone(),
+                    StoreCredentials {
+                        client_id: grant.seller_id().to_owned(),
+                        api_key: String::new(),
+                    },
+                )
+            })
+            .collect();
+        let mut client = Self::build(origin, timeout, stores, USER_AGENT, None)
+            .map_err(|_| OAuthError::Configuration)?;
+        client.grants = Arc::new(grants);
+        Ok(client)
+    }
+
+    /// Connects only to the official HTTPS Seller API, including in test builds.
     pub fn new(
-        base_url: String,
+        base_url: impl AsRef<str>,
         timeout: Duration,
         stores: BTreeMap<StoreId, StoreCredentials>,
-    ) -> Result<Self, reqwest::Error> {
-        Self::new_with_user_agent(
-            base_url,
-            timeout,
-            stores,
-            concat!("mcp-ozon/", env!("CARGO_PKG_VERSION")),
-        )
+    ) -> Result<Self, OzonClientBuildError> {
+        let origin =
+            Origin::seller(base_url.as_ref()).ok_or(OzonClientBuildError::InvalidOrigin)?;
+        Ok(Self::build(origin, timeout, stores, USER_AGENT, None)?)
+    }
+
+    /// Uses an isolated IPv4 loopback fixture with synthetic credentials.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn new_for_test(
+        base_url: impl AsRef<str>,
+        timeout: Duration,
+        stores: BTreeMap<StoreId, StoreCredentials>,
+    ) -> Result<Self, OzonClientBuildError> {
+        let origin =
+            Origin::fixture(base_url.as_ref()).ok_or(OzonClientBuildError::InvalidOrigin)?;
+        Ok(Self::build(origin, timeout, stores, USER_AGENT, None)?)
     }
 
     /// Builds a client which uses one explicitly supplied HTTPS forward proxy.
@@ -288,44 +352,33 @@ impl OzonClient {
     /// proxy setting. The regular constructor remains immune to ambient proxy
     /// variables. Callers must validate and pin the proxy address themselves.
     pub fn new_with_https_proxy(
-        base_url: String,
+        base_url: impl AsRef<str>,
         timeout: Duration,
         stores: BTreeMap<StoreId, StoreCredentials>,
         proxy_url: &str,
-    ) -> Result<Self, reqwest::Error> {
-        Self::new_with_user_agent_and_proxy(
-            base_url,
+    ) -> Result<Self, OzonClientBuildError> {
+        let origin =
+            Origin::seller(base_url.as_ref()).ok_or(OzonClientBuildError::InvalidOrigin)?;
+        Ok(Self::build(
+            origin,
             timeout,
             stores,
-            concat!("mcp-ozon/", env!("CARGO_PKG_VERSION")),
+            USER_AGENT,
             Some(proxy_url),
-        )
+        )?)
     }
 
-    fn new_with_user_agent(
-        base_url: String,
-        timeout: Duration,
-        stores: BTreeMap<StoreId, StoreCredentials>,
-        user_agent: &str,
-    ) -> Result<Self, reqwest::Error> {
-        Self::new_with_user_agent_and_proxy(base_url, timeout, stores, user_agent, None)
-    }
-
-    fn new_with_user_agent_and_proxy(
-        base_url: String,
+    fn build(
+        origin: Origin,
         timeout: Duration,
         stores: BTreeMap<StoreId, StoreCredentials>,
         user_agent: &str,
         explicit_https_proxy: Option<&str>,
     ) -> Result<Self, reqwest::Error> {
-        let http = Client::builder()
+        let http = origin
+            .client_builder()
             .timeout(timeout)
             .connect_timeout(timeout.min(MAX_CONNECT_TIMEOUT))
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
-            // Marketplace credentials must never be forwarded through an
-            // ambient HTTP(S)_PROXY inherited from the host/container.
-            .no_proxy()
             .user_agent(user_agent)
             // Keep pooled TLS connections warm so bursts of tool calls reuse an
             // established session instead of paying a handshake each time, and
@@ -335,12 +388,7 @@ impl OzonClient {
             .tcp_keepalive(TCP_KEEPALIVE)
             .http2_adaptive_window(true)
             .http2_keep_alive_interval(HTTP2_KEEP_ALIVE_INTERVAL)
-            .http2_keep_alive_while_idle(true)
-            // First remove every ambient HTTP(S)_PROXY configuration. An
-            // optional deployment-owned proxy is installed below only after
-            // that reset, so marketplace credentials cannot be diverted by
-            // a process environment variable.
-            .no_proxy();
+            .http2_keep_alive_while_idle(true);
         let http = match explicit_https_proxy {
             Some(proxy_url) => http.proxy(Proxy::https(proxy_url)?),
             None => http,
@@ -358,13 +406,15 @@ impl OzonClient {
             .collect();
         Ok(Self {
             http,
-            base_url,
+            origin,
             request_deadline: timeout.saturating_add(MAX_TOTAL_RETRY_OVERHEAD),
             stores: Arc::new(stores),
+            grants: Arc::default(),
             rate_limiters: Arc::new(rate_limiters),
             global_in_flight: Arc::new(Semaphore::new(MAX_GLOBAL_IN_FLIGHT_REQUESTS)),
             analytics_cache: Arc::new(AnalyticsCache::default()),
             shared_quota: SharedQuota::from_env(),
+            budget: mcp_transport::meter::Budget::default(),
         })
     }
 
@@ -426,7 +476,7 @@ impl OzonClient {
             _ => Duration::ZERO,
         };
         let deadline = TokioInstant::now() + self.request_deadline.saturating_add(pacing_allowance);
-        let pending = if path == ANALYTICS_DATA_PATH {
+        let pending = if path == ANALYTICS_DATA_PATH && !self.grants.contains_key(store) {
             let key = analytics_cache::key(store, payload);
             let lookup = timeout_at(deadline, self.analytics_cache.lookup(&key))
                 .await

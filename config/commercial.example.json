@@ -1,0 +1,45 @@
+{
+  "tenant": "north",
+  "enabled": false,
+  "data_policy": "EXTERNAL_RESTRICTED",
+  "bind": "127.0.0.1:9881",
+  "issuer": "https://identity.example.org/realms/north",
+  "audience": "https://north.example.org/north/mcp",
+  "registry": "/etc/mcp/north/access.json",
+  "state_dir": "/var/lib/mcp/north",
+  "key_file": "/run/secrets/north-keyring",
+  "ozon": {
+    "client_id": "replace-with-registered-application-id",
+    "redirect_uri": "https://north.example.org/callback",
+    "scopes": [
+      "seller-api.product-read-only"
+    ]
+  },
+  "wb_service_id": null,
+  "billing": {
+    "version": "unverified",
+    "allow_paid": false,
+    "max_daily_requests": 10,
+    "max_monthly_requests": 100,
+    "max_daily_kopecks": 0,
+    "max_monthly_kopecks": 0,
+    "rates": {
+      "ozon:/v3/product/list": {
+        "units_per_request": 1,
+        "kopecks_per_unit": null
+      },
+      "performance:/api/client/limits/list": {
+        "units_per_request": 1,
+        "kopecks_per_unit": null
+      },
+      "wb:marketplace:/api/v3/warehouses": {
+        "units_per_request": 1,
+        "kopecks_per_unit": null
+      },
+      "wb:marketplace:/api/v3/stocks/{warehouseId}": {
+        "units_per_request": 1,
+        "kopecks_per_unit": null
+      }
+    }
+  }
+}

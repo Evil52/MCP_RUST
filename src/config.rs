@@ -2,6 +2,8 @@ mod data_mode;
 pub use data_mode::McpDataMode;
 mod oidc_actor;
 mod registry_identifiers;
+mod wb;
+use wb::load_wildberries_credentials;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,7 +29,7 @@ use sha2::{Digest, Sha256};
 use mcp_marketplace_types::WbCredentials;
 pub use mcp_marketplace_types::{Marketplace, PerformanceCredentials, StoreCredentials, StoreId};
 
-pub const DEFAULT_OZON_API_BASE_URL: &str = "https://api-seller.ozon.ru";
+pub use mcp_ozon_client::ozon::SELLER_API_BASE_URL as DEFAULT_OZON_API_BASE_URL;
 pub const DEFAULT_ACCESS_CONFIG_PATH: &str = "config/access.json";
 pub const DEFAULT_JWT_REQUIRED_SCOPES: &str = "mcp:tools";
 const MAX_ACCESS_REGISTRY_BYTES: u64 = 1_048_576;
@@ -751,6 +753,7 @@ impl LoadInstrumentation {
 
 #[derive(Debug, Clone)]
 pub struct RegistrySource {
+    pub(crate) tenant_stop: Option<PathBuf>,
     path: Arc<Path>,
     credential_bindings: Arc<BTreeSet<OzonCredentialBinding>>,
     wb_credential_bindings: Arc<BTreeSet<WbCredentialBinding>>,
@@ -766,6 +769,7 @@ impl RegistrySource {
         let raw = read_registry_bytes(&path)?;
         let registry = AccessRegistry::from_slice(&raw, &path)?;
         let source = Self {
+            tenant_stop: None,
             path,
             credential_bindings: Arc::new(OzonCredentialBinding::snapshot(&registry)),
             wb_credential_bindings: Arc::new(WbCredentialBinding::snapshot(&registry)),
@@ -788,11 +792,19 @@ impl RegistrySource {
     /// validation pass and a deep clone per call.
     pub fn load(&self) -> Result<Arc<AccessRegistry>> {
         self.instrumentation.entering_load();
+        if let Some(flag) = &self.tenant_stop
+            && !matches!(std::fs::symlink_metadata(flag),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+        {
+            bail!("tenant disabled");
+        }
 
         let raw = read_registry_bytes(&self.path)?;
         if let Some(cached) = self.cached(&raw) {
             self.validate_runtime_identity_contract(&cached)?;
             return Ok(cached);
+        }
+        if self.tenant_stop.is_some() {
+            bail!("tenant access registry changed; restart required");
         }
         let registry = AccessRegistry::from_slice(&raw, &self.path)?;
         self.validate_runtime_identity_contract(&registry)?;
@@ -1254,24 +1266,6 @@ fn load_ozon_credentials(
     Ok(())
 }
 
-fn load_wildberries_credentials(
-    account: &MarketplaceAccount,
-    lookup: &mut dyn FnMut(&str) -> Option<String>,
-    wildberries_accounts: &mut BTreeMap<String, WbCredentials>,
-) -> Result<()> {
-    let Some(wildberries) = &account.wildberries else {
-        return Ok(());
-    };
-    let token = lookup(&wildberries.api_token_env).unwrap_or_default();
-    if token.is_empty() {
-        return Ok(());
-    }
-    validate_credential(&token, &wildberries.api_token_env)?;
-    validate_wb_token_type(&token, &wildberries.api_token_env)?;
-    wildberries_accounts.insert(account.id.clone(), WbCredentials { token });
-    Ok(())
-}
-
 #[derive(Default)]
 struct MarketplaceCredentials {
     stores: BTreeMap<StoreId, StoreCredentials>,
@@ -1284,7 +1278,7 @@ impl AppConfig {
         data_mode::load_process_config()
     }
 
-    fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Result<Self> {
+    pub(crate) fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Result<Self> {
         Self::from_lookup_inner(&mut lookup)
     }
 
@@ -1399,7 +1393,10 @@ mod tests {
     }
 
     fn personal_wb_token() -> String {
-        wb_token_with_claims(&serde_json::json!({"acc": 3}))
+        wb_token_with_claims(&serde_json::json!({
+            "acc": 3, "for": "self", "t": false, "sid": "11111111-1111-4111-8111-111111111111",
+            "exp": 4_102_444_800_i64, "s": (1 << 30) | (1 << 2)
+        }))
     }
 
     fn write_registry(registry: &AccessRegistry) -> PathBuf {

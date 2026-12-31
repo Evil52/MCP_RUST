@@ -1,0 +1,206 @@
+use std::borrow::Cow;
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::Utc;
+use mcp_transport::bounded_body::read_bounded;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use super::{OAuthError, SellerGrant, valid_value};
+
+const REFRESH_SKEW: i64 = 60;
+const MAX_TOKEN_BODY: usize = 64 * 1024;
+
+/// Move-only bearer. The last owner clears its allocation on drop.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct SecretToken(Zeroizing<String>);
+
+impl SecretToken {
+    pub(crate) fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic(value: &str) -> Self {
+        Self(Zeroizing::new(value.to_owned()))
+    }
+}
+
+impl std::fmt::Debug for SecretToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretToken([REDACTED])")
+    }
+}
+
+pub(super) enum Exchange<'a> {
+    Code(&'a str),
+    Refresh(&'a str),
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    access_token: SecretToken,
+    refresh_token: Zeroizing<String>,
+    expires_in: i64,
+    token_type: String,
+    scope: Option<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record<'a> {
+    // Borrow during issue. Deserialization owns the key so the JSON can be wiped immediately.
+    binding: Cow<'a, str>,
+    access_token: SecretToken,
+    refresh_token: Zeroizing<String>,
+    expires_at: i64,
+}
+
+#[derive(Deserialize)]
+struct Claims {
+    aud: String,
+    exp: i64,
+    sub: String,
+    scope: Vec<String>,
+}
+
+impl SellerGrant {
+    fn check_scopes(&self, mut scopes: Vec<String>) -> Result<(), OAuthError> {
+        scopes.sort_unstable();
+        if self.0.app.scopes != scopes {
+            return Err(OAuthError::InvalidToken);
+        }
+        Ok(())
+    }
+
+    // Only inspect credentials from Ozon's pinned TLS endpoint or authenticated
+    // storage. These consistency checks do not authenticate caller-supplied JWTs.
+    fn validate(&self, record: &Record<'_>) -> Result<i64, OAuthError> {
+        if record.binding != self.0.key || !valid_value(&record.refresh_token) {
+            return Err(OAuthError::InvalidToken);
+        }
+        let mut parts = record.access_token.as_str().split('.');
+        let (Some(header), Some(payload), Some(signature), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(OAuthError::InvalidToken);
+        };
+        if [header, payload, signature].iter().any(|part| {
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        }) {
+            return Err(OAuthError::InvalidToken);
+        }
+        let bytes = Zeroizing::new(
+            URL_SAFE_NO_PAD
+                .decode(payload)
+                .map_err(|_| OAuthError::InvalidToken)?,
+        );
+        let claims: Claims =
+            serde_json::from_slice(&bytes).map_err(|_| OAuthError::InvalidToken)?;
+        if claims.aud != self.0.app.client_id || claims.sub != self.seller_id() {
+            return Err(OAuthError::InvalidToken);
+        }
+        self.check_scopes(claims.scope)?;
+        Ok(record.expires_at.min(claims.exp))
+    }
+
+    fn load(&self) -> Result<Record<'static>, OAuthError> {
+        let data = Zeroizing::new(
+            self.0
+                .storage
+                .load(&self.0.key)?
+                .ok_or(OAuthError::ConsentRequired)?,
+        );
+        if data.len() > MAX_TOKEN_BODY * 2 {
+            return Err(OAuthError::InvalidToken);
+        }
+        serde_json::from_str(&data).map_err(|_| OAuthError::InvalidToken)
+    }
+
+    fn save(&self, record: &Record<'_>) -> Result<(), OAuthError> {
+        let data = Zeroizing::new(serde_json::to_string(record).map_err(|_| OAuthError::Storage)?);
+        self.0.storage.save(&self.0.key, Some(&data))
+    }
+
+    pub(super) async fn issue(&self, flow: Exchange<'_>) -> Result<SecretToken, OAuthError> {
+        let app = &self.0.app;
+        let mut form = vec![
+            ("client_id", app.client_id.as_str()),
+            ("client_secret", app.client_secret.as_str()),
+        ];
+        match flow {
+            Exchange::Code(code) => form.extend([
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", &app.redirect_uri),
+            ]),
+            Exchange::Refresh(token) => {
+                form.extend([("grant_type", "refresh_token"), ("refresh_token", token)]);
+            }
+        }
+        let now = Utc::now().timestamp();
+        let mut response = app
+            .http
+            .post(app.token_url.as_str())
+            .form(&form)
+            .send()
+            .await
+            .map_err(|_| OAuthError::Exchange)?;
+        if matches!(response.status().as_u16(), 400 | 401 | 403) {
+            return Err(OAuthError::ConsentRequired);
+        }
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(OAuthError::Exchange);
+        }
+        let bytes = Zeroizing::new(
+            read_bounded(&mut response, MAX_TOKEN_BODY)
+                .await
+                .map_err(|_| OAuthError::Exchange)?,
+        );
+        let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| OAuthError::InvalidToken)?;
+        let record = Record {
+            binding: Cow::Borrowed(&self.0.key),
+            access_token: reply.access_token,
+            refresh_token: reply.refresh_token,
+            expires_at: now
+                .checked_add(reply.expires_in)
+                .ok_or(OAuthError::InvalidToken)?,
+        };
+        if !reply.token_type.eq_ignore_ascii_case("bearer")
+            || self.validate(&record)? <= Utc::now().timestamp() + REFRESH_SKEW
+        {
+            return Err(OAuthError::InvalidToken);
+        }
+        if let Some(scopes) = reply.scope {
+            self.check_scopes(scopes)?;
+        }
+        self.save(&record)?;
+        Ok(record.access_token)
+    }
+
+    pub(crate) async fn access_token(&self) -> Result<SecretToken, OAuthError> {
+        let _rotation = self.0.rotation.lock().await;
+        let record = self.load()?;
+        if self.validate(&record)? > Utc::now().timestamp() + REFRESH_SKEW {
+            return Ok(record.access_token);
+        }
+        // A rotating refresh token may be consumed even on a timeout or
+        // cancellation. Retire it durably before sending, never replay it.
+        self.0.storage.save(&self.0.key, None)?;
+        self.issue(Exchange::Refresh(&record.refresh_token)).await
+    }
+
+    pub(crate) async fn invalidate(&self, used: &str) -> Result<(), OAuthError> {
+        let _rotation = self.0.rotation.lock().await;
+        let mut record = self.load()?;
+        self.validate(&record)?;
+        if record.access_token.as_str() == used {
+            record.expires_at = 0;
+            self.save(&record)?;
+        }
+        Ok(())
+    }
+}

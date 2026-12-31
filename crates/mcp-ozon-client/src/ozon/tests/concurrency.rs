@@ -23,7 +23,7 @@ async fn retry_backoff_without_retry_after_releases_permits_for_a_shared_client_
             },
         ),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(2), stores).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(2), stores).unwrap();
     let limiter = Arc::clone(&client.rate_limiters[&StoreId::from("noisy")]);
     let _global_reservations = client
         .global_in_flight
@@ -118,7 +118,7 @@ async fn bounded_retry_after_blocks_only_same_client_id_and_releases_network_per
             },
         ),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(2), stores).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(2), stores).unwrap();
     let shared_limiter = Arc::clone(&client.rate_limiters[&StoreId::from("noisy")]);
     let noisy_client = client.clone();
     let noisy = tokio::spawn(async move {
@@ -261,7 +261,7 @@ async fn final_attempt_retry_after_still_extends_the_shared_client_gate() {
             },
         ),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(2), stores).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(2), stores).unwrap();
     let error = client
         .post(
             &StoreId::from("primary"),
@@ -342,7 +342,8 @@ async fn logical_deadline_preserves_the_preceding_upstream_error_and_releases_pe
     let (base_url, requests) = mock_server(vec![
         MockResponse::new(503, r#"{"error":"temporary"}"#).header("X-Request-Id", "deadline-cause"),
     ]);
-    let mut client = OzonClient::new(base_url, Duration::from_secs(2), credentials()).unwrap();
+    let mut client =
+        OzonClient::new_for_test(base_url, Duration::from_secs(2), credentials()).unwrap();
     client.request_deadline = Duration::from_millis(80);
     let limiter = Arc::clone(&client.rate_limiters[&StoreId::from("ofk")]);
 
@@ -381,7 +382,7 @@ async fn retry_reacquire_overload_keeps_the_original_upstream_error() {
             .header("Retry-After", "1")
             .header("X-Request-Id", "causal-request-id"),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(2), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(2), credentials()).unwrap();
     let limiter = Arc::clone(&client.rate_limiters[&StoreId::from("ofk")]);
     let _global_reservations = client
         .global_in_flight
@@ -461,12 +462,8 @@ async fn shared_per_client_concurrency_limit_fails_fast() {
             },
         ),
     ]);
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
-        Duration::from_secs(1),
-        stores,
-    )
-    .unwrap();
+    let client =
+        OzonClient::new_for_test("http://127.0.0.1:1", Duration::from_secs(1), stores).unwrap();
     let limiter = Arc::clone(&client.rate_limiters[&StoreId::from("first")]);
     assert!(Arc::ptr_eq(
         &limiter,
@@ -496,12 +493,9 @@ async fn shared_per_client_concurrency_limit_fails_fast() {
 
 #[tokio::test]
 async fn aggregate_concurrency_budget_fails_fast_before_network() {
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
-        Duration::from_secs(1),
-        credentials(),
-    )
-    .unwrap();
+    let client =
+        OzonClient::new_for_test("http://127.0.0.1:1", Duration::from_secs(1), credentials())
+            .unwrap();
     let permits = client
         .global_in_flight
         .acquire_many(u32::try_from(MAX_GLOBAL_IN_FLIGHT_REQUESTS).unwrap())

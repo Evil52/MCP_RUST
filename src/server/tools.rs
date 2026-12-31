@@ -191,7 +191,7 @@ mod tool_group_tests {
 
         let make_server = || {
             let client = OzonClient::new(
-                DEFAULT_OZON_API_BASE_URL.to_owned(),
+                DEFAULT_OZON_API_BASE_URL,
                 Duration::from_secs(5),
                 BTreeMap::new(),
             )

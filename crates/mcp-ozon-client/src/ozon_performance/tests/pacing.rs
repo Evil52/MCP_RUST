@@ -3,13 +3,13 @@ use super::*;
 #[tokio::test]
 async fn logical_deadline_covers_pacing_and_token_invalidation_is_generation_safe() {
     let client = PerformanceClient::new_for_test(
-        "http://127.0.0.1:1".to_owned(),
+        "http://127.0.0.1:1",
         Duration::from_millis(20),
         credentials(),
     );
     let state = client.accounts.get(&StoreId::from("shop")).unwrap();
     state.token.lock().await.cached = Some(CachedToken {
-        value: "new-token".to_owned(),
+        value: Arc::new(SecretToken::synthetic("new-token")),
         refresh_at: Instant::now() + Duration::from_secs(60),
     });
     client.invalidate_token_if_current(state, "old-token").await;
@@ -42,7 +42,7 @@ async fn logical_deadline_covers_pacing_and_token_invalidation_is_generation_saf
 async fn pacing_waiters_across_accounts_do_not_hold_network_permits() {
     let noisy_stores = ["noisy-a", "noisy-b", "noisy-c", "noisy-d"];
     let client = PerformanceClient::build(
-        "http://127.0.0.1:1".to_owned(),
+        Origin::Performance,
         Duration::from_secs(3),
         Duration::from_secs(1),
         credentials_for(&["noisy-a", "noisy-b", "noisy-c", "noisy-d", "quiet"]),
@@ -62,13 +62,13 @@ async fn pacing_waiters_across_accounts_do_not_hold_network_permits() {
         noisy_states[3].pacing.next_allowed.lock().await,
     ];
     let query = vec![("page", "1".to_owned())];
+    let route = Route::new(Method::GET, CAMPAIGNS_PATH).unwrap();
     let mut attempts = Vec::with_capacity(MAX_GLOBAL_IN_FLIGHT);
     for state in &noisy_states {
         for _ in 0..MAX_IN_FLIGHT_PER_CLIENT {
             attempts.push(Box::pin(client.request_attempt(
                 state,
-                Method::GET,
-                CAMPAIGNS_PATH,
+                &route,
                 &query,
                 None,
                 "cached-token",
@@ -111,7 +111,7 @@ async fn pacing_waiters_across_accounts_do_not_hold_network_permits() {
 #[tokio::test]
 async fn pacing_race_loser_releases_all_network_permits_before_waiting_again() {
     let client = PerformanceClient::new_for_test(
-        "http://127.0.0.1:1".to_owned(),
+        "http://127.0.0.1:1",
         Duration::from_secs(3),
         credentials(),
     );
@@ -122,14 +122,9 @@ async fn pacing_race_loser_releases_all_network_permits_before_waiting_again() {
     // the request first performs its readiness check, then the competing
     // claimant takes the slot before that request can claim it itself.
     let pacing_gate = state.pacing.next_allowed.lock().await;
-    let mut request = Box::pin(client.request_attempt(
-        &state,
-        Method::GET,
-        DAILY_STATS_PATH,
-        &query,
-        None,
-        "cached-token",
-    ));
+    let route = Route::new(Method::GET, DAILY_STATS_PATH).unwrap();
+    let mut request =
+        Box::pin(client.request_attempt(&state, &route, &query, None, "cached-token"));
     let mut winning_claim = Box::pin(state.try_claim_request_slot(Duration::from_secs(60)));
     let mut context = Context::from_waker(Waker::noop());
 

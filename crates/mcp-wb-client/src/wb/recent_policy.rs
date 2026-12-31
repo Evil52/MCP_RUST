@@ -120,8 +120,8 @@ impl ClientPolicy {
             return conservative;
         };
         let hints = decoded.claims;
-        // Service tokens require an additional secret/binding that this
-        // client does not configure. Config currently admits Personal only.
+        // The faster path here is Personal-only. Partner credentials retain
+        // conservative per-method pacing plus the service-wide access floor.
         let recognized = hints.acc == 3 && hints.audience == "self";
         if recognized
             && !hints.t

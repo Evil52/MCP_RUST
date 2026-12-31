@@ -1,5 +1,5 @@
 use super::{
-    BTreeMap, Duration, MIN_REQUEST_INTERVAL, PERFORMANCE_API_BASE_URL, PerformanceClient,
+    BTreeMap, Duration, MIN_REQUEST_INTERVAL, Origin, PerformanceClient,
     PerformanceClientBuildError, PerformanceCredentials, PerformanceRequestPacer, StoreId,
 };
 
@@ -15,7 +15,7 @@ impl PerformanceClient {
         proxy_url: &str,
     ) -> Result<Self, PerformanceClientBuildError> {
         Self::build(
-            PERFORMANCE_API_BASE_URL.to_owned(),
+            Origin::Performance,
             timeout,
             MIN_REQUEST_INTERVAL,
             credentials,
@@ -36,7 +36,7 @@ impl PerformanceClient {
         pacing: &PerformanceRequestPacer,
     ) -> Result<Self, PerformanceClientBuildError> {
         Self::build(
-            PERFORMANCE_API_BASE_URL.to_owned(),
+            Origin::Performance,
             timeout,
             MIN_REQUEST_INTERVAL,
             credentials,

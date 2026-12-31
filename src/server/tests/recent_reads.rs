@@ -357,8 +357,8 @@ fn zip_wb_server(csv: &str) -> (OzonMcp, std::thread::JoinHandle<String>) {
         &base_url,
         &base_url,
     );
-    let ozon_client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
+    let ozon_client = OzonClient::new_for_test(
+        "http://127.0.0.1:1",
         Duration::from_secs(1),
         BTreeMap::new(),
     )

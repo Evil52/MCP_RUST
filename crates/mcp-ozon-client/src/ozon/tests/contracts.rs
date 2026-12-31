@@ -5,12 +5,9 @@ async fn non_stable_endpoints_are_refused_by_the_client_before_any_network_acces
     // A store with credentials pointed at a port nothing listens on: if the
     // allowlist did not reject the path first, this would fail as a network
     // error instead, so the assertion proves nothing was ever sent.
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
-        Duration::from_secs(1),
-        credentials(),
-    )
-    .unwrap();
+    let client =
+        OzonClient::new_for_test("http://127.0.0.1:1", Duration::from_secs(1), credentials())
+            .unwrap();
 
     for endpoint in [
         "/v1/product/import",
@@ -54,7 +51,7 @@ async fn non_stable_endpoints_are_refused_by_the_client_before_any_network_acces
 #[tokio::test]
 async fn stable_finance_accrual_egress_does_not_require_preview_opt_in() {
     let (base_url, requests) = mock_server(vec![MockResponse::new(200, r#"{"ok":true}"#)]);
-    let client = OzonClient::new(base_url, Duration::from_secs(1), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(1), credentials()).unwrap();
 
     assert_eq!(
         client
@@ -73,7 +70,7 @@ async fn stable_finance_accrual_egress_does_not_require_preview_opt_in() {
 #[test]
 fn legacy_finance_preview_builder_is_a_noop() {
     let client = OzonClient::new(
-        "https://api-seller.ozon.ru".to_owned(),
+        "https://api-seller.ozon.ru",
         Duration::from_secs(1),
         BTreeMap::new(),
     )
@@ -178,11 +175,12 @@ fn error_kind_codes_are_stable() {
 
 #[test]
 fn invalid_http_client_configuration_is_rejected() {
-    let error = OzonClient::new_with_user_agent(
-        "https://example.invalid".to_owned(),
+    let error = OzonClient::build(
+        Origin::Seller,
         Duration::from_secs(1),
         BTreeMap::new(),
         "invalid\nuser-agent",
+        None,
     )
     .unwrap_err();
     assert!(error.is_builder());
@@ -192,7 +190,7 @@ fn invalid_http_client_configuration_is_rejected() {
 async fn post_sends_credentials_and_decodes_json() {
     let (base_url, request) =
         mock_server(vec![MockResponse::new(200, r#"{"result":{"items":[1]}}"#)]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let response = client
         .post(
@@ -221,7 +219,7 @@ async fn successful_json_larger_than_the_legacy_one_mib_cap_is_accepted() {
     .unwrap();
     assert!(response.len() < MAX_RESPONSE_BODY_BYTES);
     let (base_url, requests) = mock_server(vec![MockResponse::new(200, response)]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let value = client
         .post(
@@ -241,7 +239,7 @@ async fn invalid_json_is_classified_and_keeps_safe_request_id() {
     let (base_url, _) = mock_server(vec![
         MockResponse::new(200, "not-json").header("X-Request-Id", "req-safe_123"),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(
@@ -258,7 +256,7 @@ async fn invalid_json_is_classified_and_keeps_safe_request_id() {
 #[tokio::test]
 async fn api_errors_keep_status_and_bound_bodies_without_displaying_them() {
     let (base_url, requests) = mock_server(vec![MockResponse::new(409, "x".repeat(5_000))]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(
@@ -287,7 +285,7 @@ async fn truncated_error_stream_keeps_classification_and_bounded_diagnostic() {
         .without_content_length()
         .header("Content-Length", "100");
     let (base_url, requests) = mock_server(vec![response]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(
@@ -313,7 +311,7 @@ async fn truncated_success_stream_keeps_request_id_and_reports_network_error() {
         .header("Content-Length", "100")
         .header("X-Request-Id", "truncated-success");
     let (base_url, requests) = mock_server(vec![response]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(
@@ -339,7 +337,7 @@ async fn debug_output_never_contains_upstream_body_or_api_key() {
         )
         .header("X-Request-Id", "safe-debug-id"),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(
@@ -370,7 +368,8 @@ async fn authentication_and_not_found_statuses_have_distinct_kinds() {
             MockResponse::new(status, r#"{"error":"test"}"#)
                 .header("X-Ozon-Request-Id", "ozon:req/42"),
         ]);
-        let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+        let client =
+            OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
         let error = client
             .post(
                 &StoreId::from("ofk"),
@@ -391,7 +390,8 @@ async fn checkpoint_attempt_returns_vendor_pause_without_retrying_or_bypassing_g
     for status in [200, 429] {
         let response = MockResponse::new(status, r#"{"ok":true}"#).header("Retry-After", "60");
         let (base_url, requests) = mock_server(vec![response]);
-        let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+        let client =
+            OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
         let store = StoreId::from("ofk");
         assert!(matches!(
             client
@@ -441,7 +441,8 @@ async fn oversized_error_bodies_preserve_http_classification() {
             response = response.header("Retry-After", "60");
         }
         let (base_url, requests) = mock_server(vec![response]);
-        let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+        let client =
+            OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
         let error = client
             .post(
