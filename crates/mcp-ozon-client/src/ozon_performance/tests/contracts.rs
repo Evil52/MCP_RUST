@@ -188,7 +188,7 @@ async fn expired_short_lived_token_is_not_reused() {
 #[tokio::test]
 async fn missing_and_mutating_endpoints_fail_before_network() {
     let client = PerformanceClient::new_for_test(
-        "http://127.0.0.1:1".to_owned(),
+        "http://127.0.0.1:1",
         Duration::from_millis(50),
         BTreeMap::new(),
     );
@@ -456,7 +456,7 @@ async fn response_size_timeout_network_and_overload_are_bounded() {
     );
 
     let client = PerformanceClient::new_for_test(
-        "http://127.0.0.1:1".to_owned(),
+        "http://127.0.0.1:1",
         Duration::from_millis(30),
         credentials(),
     );
@@ -470,7 +470,7 @@ async fn response_size_timeout_network_and_overload_are_bounded() {
     );
 
     let client = PerformanceClient::new_for_test(
-        "http://127.0.0.1:1".to_owned(),
+        "http://127.0.0.1:1",
         Duration::from_millis(30),
         credentials(),
     );

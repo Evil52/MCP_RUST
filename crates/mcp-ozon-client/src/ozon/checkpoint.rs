@@ -103,7 +103,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let client = OzonClient::new(
+        let client = OzonClient::new_for_test(
             format!("http://{address}"),
             Duration::from_secs(2),
             BTreeMap::from([(

@@ -86,7 +86,8 @@ async fn the_error_diagnostic_marks_truncation_exactly_at_the_cap() {
             response = response.without_content_length();
         }
         let (base_url, requests) = mock_server(vec![response]);
-        let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+        let client =
+            OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
         let error = client
             .post(
                 &StoreId::from("ofk"),
@@ -392,7 +393,8 @@ async fn gateway_and_unknown_statuses_are_classified_without_unsafe_retry() {
             response = response.header("Retry-After", "60");
         }
         let (base_url, requests) = mock_server(vec![response]);
-        let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+        let client =
+            OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
         let error = client
             .post(
@@ -414,7 +416,8 @@ async fn invalid_or_overflowing_retry_after_never_retries() {
         let (base_url, requests) = mock_server(vec![
             MockResponse::new(429, r#"{"error":"slow down"}"#).header("Retry-After", value),
         ]);
-        let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+        let client =
+            OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
         let error = client
             .post(
@@ -444,7 +447,7 @@ async fn long_retry_after_fails_without_retrying_too_early() {
             .header("Retry-After", "60")
             .header("X-O3-Trace-Id", "o3-rate-60"),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(

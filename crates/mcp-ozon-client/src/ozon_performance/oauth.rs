@@ -123,7 +123,7 @@ impl PerformanceClient {
             .await?;
         let response = self
             .http
-            .post(format!("{}{}", self.base_url, TOKEN_PATH))
+            .post(self.origin.url(TOKEN_PATH))
             .json(&TokenRequest {
                 client_id: &state.credentials.client_id,
                 client_secret: &state.credentials.client_secret,

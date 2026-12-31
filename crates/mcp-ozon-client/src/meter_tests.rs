@@ -6,8 +6,8 @@ use std::{
     time::Duration,
 };
 
+use crate::ozon::{OzonClient, OzonError};
 use mcp_marketplace_types::{StoreCredentials, StoreId};
-use mcp_ozon_client::ozon::{OzonClient, OzonError};
 use mcp_transport::{meter, test_support::mock_http};
 
 #[derive(Default)]
@@ -27,7 +27,7 @@ async fn each_attempt_including_retry_reserves_before_departure() {
     let policy = meter::Budget::new(Arc::clone(&log) as Arc<dyn meter::Admission>);
     let store = StoreId("test-shop".into());
     let (url, requests) = mock_http(vec![(502, "{}".into())]);
-    let client = OzonClient::new(
+    let client = OzonClient::new_for_test(
         url,
         Duration::from_secs(3),
         BTreeMap::from([(
@@ -51,10 +51,9 @@ async fn each_attempt_including_retry_reserves_before_departure() {
         ["ozon:test-shop:/v3/product/list"; 2]
     );
 
-    #[cfg(feature = "test-support")]
     {
+        use crate::ozon_performance::{PerformanceClient, PerformanceError};
         use mcp_marketplace_types::PerformanceCredentials;
-        use mcp_ozon_client::ozon_performance::{PerformanceClient, PerformanceError};
 
         let (origin, requests) = mock_http(vec![(
             200,

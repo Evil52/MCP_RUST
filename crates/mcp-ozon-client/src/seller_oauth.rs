@@ -9,6 +9,7 @@ mod token;
 
 pub(crate) use token::SecretToken;
 
+use crate::origin::Origin;
 use std::{
     collections::BTreeMap,
     fmt::{self, Write as _},
@@ -24,7 +25,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 const AUTHORIZATION_URL: &str = "https://seller.ozon.ru/app/appstore/oauth/authorize";
-const TOKEN_URL: &str = "https://xapi.ozon.ru/oauth/token";
+const TOKEN_PATH: &str = "/oauth/token";
 const STATE_TTL: Duration = Duration::from_secs(300);
 
 /// Never include OAuth response data, request URLs, or nested HTTP errors.
@@ -63,7 +64,7 @@ struct Application {
     redirect_uri: String,
     scopes: Vec<String>,
     http: Client,
-    token_url: String,
+    token_url: Url,
 }
 
 struct Binding {
@@ -97,6 +98,22 @@ impl OAuthApp {
         client_id: String,
         client_secret: String,
         redirect_uri: String,
+        scopes: Vec<String>,
+    ) -> Result<Self, OAuthError> {
+        Self::at(
+            Origin::Consent,
+            client_id,
+            client_secret,
+            redirect_uri,
+            scopes,
+        )
+    }
+
+    fn at(
+        origin: Origin,
+        client_id: String,
+        client_secret: String,
+        redirect_uri: String,
         mut scopes: Vec<String>,
     ) -> Result<Self, OAuthError> {
         let client_secret = Zeroizing::new(client_secret);
@@ -123,10 +140,8 @@ impl OAuthApp {
         }
         scopes.sort_unstable();
         scopes.dedup();
-        let http = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
+        let http = origin
+            .client_builder()
             .timeout(Duration::from_secs(10))
             .user_agent(concat!("mcp-ozon/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -137,7 +152,7 @@ impl OAuthApp {
             redirect_uri,
             scopes,
             http,
-            token_url: TOKEN_URL.to_owned(),
+            token_url: origin.url(TOKEN_PATH),
         })))
     }
 

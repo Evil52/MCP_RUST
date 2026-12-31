@@ -64,7 +64,7 @@ impl OzonClient {
         self.admit_shared_request(&credentials.client_id, path)
             .await
             .map_err(AttemptFailure::terminal)?;
-        let url = format!("{}{path}", self.base_url);
+        let url = self.origin.url(path);
         let request = match payload {
             Some(payload) => self.http.post(url).json(payload),
             None => self.http.get(url),

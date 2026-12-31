@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 use mcp_marketplace_types::WbCredentials;
 pub use mcp_marketplace_types::{Marketplace, PerformanceCredentials, StoreCredentials, StoreId};
 
-pub const DEFAULT_OZON_API_BASE_URL: &str = "https://api-seller.ozon.ru";
+pub use mcp_ozon_client::ozon::SELLER_API_BASE_URL as DEFAULT_OZON_API_BASE_URL;
 pub const DEFAULT_ACCESS_CONFIG_PATH: &str = "config/access.json";
 pub const DEFAULT_JWT_REQUIRED_SCOPES: &str = "mcp:tools";
 const MAX_ACCESS_REGISTRY_BYTES: u64 = 1_048_576;

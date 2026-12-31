@@ -10,7 +10,7 @@ async fn rate_limit_retries_are_bounded() {
         })
         .collect();
     let (base_url, requests) = mock_server(responses);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(
@@ -38,7 +38,7 @@ async fn retryable_server_error_can_recover() {
         MockResponse::new(503, r#"{"error":"temporary"}"#).header("Retry-After", "0"),
         MockResponse::new(200, r#"{"ok":true}"#),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let value = client
         .post(
@@ -56,7 +56,7 @@ async fn retryable_server_error_can_recover() {
 async fn server_500_is_classified_but_not_retried() {
     let (base_url, requests) =
         mock_server(vec![MockResponse::new(500, r#"{"error":"permanent"}"#)]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(
@@ -81,7 +81,7 @@ async fn redirects_are_never_followed() {
         MockResponse::new(302, "redirect")
             .header("Location", "http://127.0.0.1:9/must-not-be-called"),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(
@@ -101,8 +101,8 @@ async fn redirects_are_never_followed() {
 
 #[tokio::test]
 async fn missing_store_credentials_fail_without_network_access() {
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
+    let client = OzonClient::new_for_test(
+        "http://127.0.0.1:1",
         Duration::from_secs(1),
         BTreeMap::new(),
     )
@@ -129,7 +129,8 @@ async fn one_logical_operation_has_a_deadline_across_attempts_and_backoff() {
     let (base_url, requests) = mock_server(vec![
         MockResponse::new(200, r#"{"ok":true}"#).delay(Duration::from_millis(100)),
     ]);
-    let mut client = OzonClient::new(base_url, Duration::from_secs(1), credentials()).unwrap();
+    let mut client =
+        OzonClient::new_for_test(base_url, Duration::from_secs(1), credentials()).unwrap();
     client.request_deadline = Duration::from_millis(10);
 
     let error = client
@@ -161,7 +162,8 @@ async fn timeout_retries_are_bounded_and_keep_the_error_classification() {
     // loopback connect latency: a timeout that expires mid-handshake aborts
     // the connection before the listener can accept it, and the attempt
     // would never reach the request count asserted below.
-    let client = OzonClient::new(base_url, Duration::from_millis(60), credentials()).unwrap();
+    let client =
+        OzonClient::new_for_test(base_url, Duration::from_millis(60), credentials()).unwrap();
 
     let error = client
         .post(
@@ -184,7 +186,8 @@ async fn a_transport_timeout_can_recover_on_a_bounded_retry() {
     ]);
     // As above: the timeout bounds connect too, so it stays well clear of
     // loopback connect latency while remaining under the first delay.
-    let client = OzonClient::new(base_url, Duration::from_millis(60), credentials()).unwrap();
+    let client =
+        OzonClient::new_for_test(base_url, Duration::from_millis(60), credentials()).unwrap();
 
     let value = client
         .post(
@@ -225,7 +228,7 @@ async fn an_interrupted_response_body_is_retried_without_returning_partial_data(
         .unwrap();
         second.write_all(body).unwrap();
     });
-    let client = OzonClient::new(
+    let client = OzonClient::new_for_test(
         format!("http://{address}"),
         Duration::from_secs(1),
         credentials(),
@@ -250,7 +253,7 @@ async fn network_retries_are_bounded_and_keep_the_error_classification() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let client = OzonClient::new(
+    let client = OzonClient::new_for_test(
         format!("http://{address}"),
         Duration::from_secs(1),
         credentials(),
@@ -289,7 +292,8 @@ async fn a_compressed_response_cannot_expand_past_the_body_limit() {
             .header("Content-Encoding", "gzip")
             .header("X-Request-Id", "gzip-bomb-1"),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(10), credentials()).unwrap();
+    let client =
+        OzonClient::new_for_test(base_url, Duration::from_secs(10), credentials()).unwrap();
 
     let error = client
         .post(
@@ -310,7 +314,7 @@ async fn declared_oversized_response_is_rejected_before_reading() {
     let (base_url, requests) = mock_server(vec![
         MockResponse::new(200, oversized).header("X-Request-Id", "oversize-1"),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(
@@ -340,7 +344,7 @@ async fn streaming_oversized_response_is_bounded_without_content_length() {
     let (base_url, _) = mock_server(vec![
         MockResponse::new(200, oversized).without_content_length(),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), credentials()).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), credentials()).unwrap();
 
     let error = client
         .post(

@@ -131,7 +131,7 @@ async fn main() -> Result<()> {
     let tool_telemetry =
         ToolTelemetryService::connect_optional(refresh_database_url.as_deref()).await?;
     let client = OzonClient::new(
-        config.ozon_api_base_url.clone(),
+        &config.ozon_api_base_url,
         config.request_timeout,
         config.stores,
     )?;

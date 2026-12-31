@@ -15,6 +15,18 @@ use std::{
     thread,
 };
 
+#[tokio::test]
+async fn https_only_performance_requests() {
+    let client = PerformanceClient::new_oauth(Duration::from_secs(2), BTreeMap::new()).unwrap();
+    crate::assert_https_only(&client.http, Method::GET, CAMPAIGNS_PATH).await;
+}
+
+#[tokio::test]
+async fn https_only_performance_token_exchange() {
+    let client = PerformanceClient::new(Duration::from_secs(2), credentials()).unwrap();
+    crate::assert_https_only(&client.http, Method::POST, TOKEN_PATH).await;
+}
+
 fn credentials() -> BTreeMap<StoreId, PerformanceCredentials> {
     BTreeMap::from([(
         StoreId::from("shop"),

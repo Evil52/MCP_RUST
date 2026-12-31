@@ -332,7 +332,7 @@ impl ReportCollectorConfig {
             },
         )]);
         let seller = OzonClient::new_with_https_proxy(
-            OZON_SELLER_API_BASE_URL.to_owned(),
+            OZON_SELLER_API_BASE_URL,
             REPORT_REQUEST_TIMEOUT,
             seller_stores,
             REPORT_EGRESS_PROXY,

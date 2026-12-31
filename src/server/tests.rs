@@ -126,8 +126,8 @@ fn jwt_authenticator(registry: &RegistrySource) -> JwtAuthenticator {
 
 fn server() -> OzonMcp {
     OzonMcp::new(
-        OzonClient::new(
-            "http://127.0.0.1:1".to_owned(),
+        OzonClient::new_for_test(
+            "http://127.0.0.1:1",
             Duration::from_secs(1),
             BTreeMap::new(),
         )
@@ -139,8 +139,8 @@ fn server() -> OzonMcp {
 
 fn manager_server(actor: &str) -> OzonMcp {
     OzonMcp::new(
-        OzonClient::new(
-            "http://127.0.0.1:1".to_owned(),
+        OzonClient::new_for_test(
+            "http://127.0.0.1:1",
             Duration::from_secs(1),
             BTreeMap::new(),
         )
@@ -482,8 +482,8 @@ impl ReportingReadRepository for FakeReportingRepository {
 
 fn reporting_test_server(actor: &str, repository: Arc<dyn ReportingReadRepository>) -> OzonMcp {
     OzonMcp::new(
-        OzonClient::new(
-            "http://127.0.0.1:1".to_owned(),
+        OzonClient::new_for_test(
+            "http://127.0.0.1:1",
             Duration::from_secs(1),
             BTreeMap::new(),
         )
@@ -684,8 +684,8 @@ fn reporting_edge_test_server(
     repository: Arc<dyn ReportingReadRepository>,
 ) -> OzonMcp {
     OzonMcp::new(
-        OzonClient::new(
-            "http://127.0.0.1:1".to_owned(),
+        OzonClient::new_for_test(
+            "http://127.0.0.1:1",
             Duration::from_secs(1),
             BTreeMap::new(),
         )
@@ -714,7 +714,7 @@ fn mock_server_with_responses(responses: Vec<(u16, String)>) -> (OzonMcp, mpsc::
             api_key: "test-key".to_owned(),
         },
     )]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), stores).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), stores).unwrap();
     (
         OzonMcp::new(client, "admin".to_owned(), registry_source()),
         receiver,
@@ -764,8 +764,8 @@ fn performance_mock_server(
             },
         )]),
     );
-    let ozon_client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
+    let ozon_client = OzonClient::new_for_test(
+        "http://127.0.0.1:1",
         Duration::from_secs(1),
         BTreeMap::new(),
     )
@@ -808,8 +808,8 @@ fn mock_wb_server_with_responses(
         &base_url,
         &base_url,
     );
-    let ozon_client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
+    let ozon_client = OzonClient::new_for_test(
+        "http://127.0.0.1:1",
         Duration::from_secs(1),
         BTreeMap::new(),
     )
@@ -861,7 +861,7 @@ fn selector_mock_server(
         (StoreId::from("store_b"), credentials.clone()),
         (StoreId::from("store_c"), credentials),
     ]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), stores).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), stores).unwrap();
     (
         OzonMcp::new(client, actor.to_owned(), selector_registry_source()),
         receiver,
@@ -1184,7 +1184,7 @@ async fn live_buyer_prices_uses_the_existing_read_only_price_endpoint() {
             api_key: "test-key".to_owned(),
         },
     )]);
-    let client = OzonClient::new(base_url, Duration::from_secs(3), stores).unwrap();
+    let client = OzonClient::new_for_test(base_url, Duration::from_secs(3), stores).unwrap();
     let server = OzonMcp::new(client, "admin".to_owned(), registry_source());
 
     let result = server
@@ -4508,8 +4508,8 @@ async fn wb_resolution_directory_and_error_paths_fail_closed_before_network() {
     let source = RegistrySource::new(path).unwrap();
 
     let server = OzonMcp::new(
-        OzonClient::new(
-            "http://127.0.0.1:1".to_owned(),
+        OzonClient::new_for_test(
+            "http://127.0.0.1:1",
             Duration::from_secs(1),
             BTreeMap::new(),
         )
@@ -6442,8 +6442,8 @@ async fn managers_only_see_and_access_their_assigned_account() {
 
 #[tokio::test]
 async fn jwt_mode_is_fail_closed_and_uses_the_authenticated_actor() {
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
+    let client = OzonClient::new_for_test(
+        "http://127.0.0.1:1",
         Duration::from_secs(1),
         BTreeMap::new(),
     )
@@ -6474,8 +6474,8 @@ async fn jwt_mode_is_fail_closed_and_uses_the_authenticated_actor() {
 
 #[tokio::test]
 async fn streamable_http_propagates_the_verified_actor_to_mcp_tools() {
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
+    let client = OzonClient::new_for_test(
+        "http://127.0.0.1:1",
         Duration::from_secs(1),
         BTreeMap::new(),
     )

@@ -64,7 +64,7 @@ impl ReportCollectorConfig {
             api_key: required_secret(&mut lookup, &binding.api_key_env, "Seller source")?,
         };
         let client = OzonClient::new_with_https_proxy(
-            OZON_SELLER_API_BASE_URL.to_owned(),
+            OZON_SELLER_API_BASE_URL,
             REPORT_REQUEST_TIMEOUT,
             BTreeMap::from([(binding.store_id.clone(), credentials)]),
             REPORT_EGRESS_PROXY,

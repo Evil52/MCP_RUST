@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn logical_deadline_covers_pacing_and_token_invalidation_is_generation_safe() {
     let client = PerformanceClient::new_for_test(
-        "http://127.0.0.1:1".to_owned(),
+        "http://127.0.0.1:1",
         Duration::from_millis(20),
         credentials(),
     );
@@ -42,7 +42,7 @@ async fn logical_deadline_covers_pacing_and_token_invalidation_is_generation_saf
 async fn pacing_waiters_across_accounts_do_not_hold_network_permits() {
     let noisy_stores = ["noisy-a", "noisy-b", "noisy-c", "noisy-d"];
     let client = PerformanceClient::build(
-        "http://127.0.0.1:1".to_owned(),
+        Origin::Performance,
         Duration::from_secs(3),
         Duration::from_secs(1),
         credentials_for(&["noisy-a", "noisy-b", "noisy-c", "noisy-d", "quiet"]),
@@ -111,7 +111,7 @@ async fn pacing_waiters_across_accounts_do_not_hold_network_permits() {
 #[tokio::test]
 async fn pacing_race_loser_releases_all_network_permits_before_waiting_again() {
     let client = PerformanceClient::new_for_test(
-        "http://127.0.0.1:1".to_owned(),
+        "http://127.0.0.1:1",
         Duration::from_secs(3),
         credentials(),
     );

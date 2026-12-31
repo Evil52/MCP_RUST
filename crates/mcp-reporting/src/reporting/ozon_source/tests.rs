@@ -500,7 +500,7 @@ async fn sales_collection_stops_at_a_short_page() {
 #[tokio::test]
 async fn durable_retry_returns_vendor_pause_before_page_lease_timeout() {
     let (url, requests) = crate::test_support::mock_http(vec![(429, "{}".to_owned())]);
-    let client = OzonClient::new(
+    let client = OzonClient::new_for_test(
         url,
         std::time::Duration::from_secs(2),
         BTreeMap::from([(
@@ -529,8 +529,8 @@ async fn durable_retry_returns_vendor_pause_before_page_lease_timeout() {
 
 #[tokio::test]
 async fn client_transport_uses_the_hardened_client_and_exposes_only_safe_error_kind() {
-    let client = OzonClient::new(
-        "http://127.0.0.1:1".to_owned(),
+    let client = OzonClient::new_for_test(
+        "http://127.0.0.1:1",
         std::time::Duration::from_millis(1),
         BTreeMap::default(),
     )
@@ -559,7 +559,7 @@ async fn client_transport_uses_the_hardened_client_and_exposes_only_safe_error_k
         stream.write_all(body).await.unwrap();
     });
     let store = StoreId::from("configured");
-    let client = OzonClient::new(
+    let client = OzonClient::new_for_test(
         base_url,
         std::time::Duration::from_secs(1),
         BTreeMap::from([(

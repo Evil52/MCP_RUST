@@ -9,9 +9,9 @@ impl OzonMcp {
     /// Removes all marketplace dispatch routes and credentials from this instance.
     /// The remaining routes access registry metadata, prepared snapshots and the
     /// narrowly scoped local refresh queue. This transition cannot be reversed.
-    pub fn into_reporting_only(mut self) -> Result<Self, reqwest::Error> {
+    pub fn into_reporting_only(mut self) -> Result<Self, crate::ozon::OzonClientBuildError> {
         self.client = OzonClient::new(
-            crate::config::DEFAULT_OZON_API_BASE_URL.to_owned(),
+            crate::config::DEFAULT_OZON_API_BASE_URL,
             Duration::from_secs(30),
             BTreeMap::new(),
         )?;

@@ -1,3 +1,4 @@
+use crate::origin::Origin;
 use crate::seller_oauth::{OAuthError, SecretToken, SellerGrant};
 mod oauth;
 mod proxy;
@@ -16,7 +17,6 @@ use std::{
 use reqwest::{
     Client, Method, Proxy, Response, StatusCode,
     header::{AUTHORIZATION, HeaderMap, HeaderValue},
-    redirect::Policy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,7 +30,6 @@ use mcp_transport::{
     marketplace_quota::{QuotaError, SharedQuota},
 };
 
-const PERFORMANCE_API_BASE_URL: &str = "https://api-performance.ozon.ru";
 const TOKEN_PATH: &str = "/api/client/token";
 pub const CAMPAIGNS_PATH: &str = "/api/client/campaign";
 pub const DAILY_STATS_PATH: &str = "/api/client/statistics/daily/json";
@@ -427,7 +426,7 @@ enum RequestAttempt {
 #[derive(Debug, Clone)]
 pub struct PerformanceClient {
     http: Client,
-    base_url: String,
+    origin: Origin,
     interval: Duration,
     logical_timeout: Duration,
     accounts: Arc<BTreeMap<StoreId, Arc<AccountState>>>,
@@ -450,6 +449,14 @@ impl PerformanceClient {
         timeout: Duration,
         grants: BTreeMap<StoreId, SellerGrant>,
     ) -> Result<Self, OAuthError> {
+        Self::oauth_at(Origin::Performance, timeout, grants)
+    }
+
+    pub(crate) fn oauth_at(
+        origin: Origin,
+        timeout: Duration,
+        grants: BTreeMap<StoreId, SellerGrant>,
+    ) -> Result<Self, OAuthError> {
         SellerGrant::validate_map(&grants)?;
         let credentials = grants
             .iter()
@@ -463,7 +470,16 @@ impl PerformanceClient {
                 )
             })
             .collect();
-        let mut client = Self::new(timeout, credentials).map_err(|_| OAuthError::Configuration)?;
+        let mut client = Self::build(
+            origin,
+            timeout,
+            MIN_REQUEST_INTERVAL,
+            credentials,
+            concat!("mcp-ozon/", env!("CARGO_PKG_VERSION")),
+            None,
+            None,
+        )
+        .map_err(|_| OAuthError::Configuration)?;
         let accounts = Arc::get_mut(&mut client.accounts).ok_or(OAuthError::Configuration)?;
         for (store, grant) in grants {
             let state = accounts
@@ -475,18 +491,12 @@ impl PerformanceClient {
         Ok(client)
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_test_origin(&mut self, origin: String) {
-        self.base_url = origin;
-        self.interval = Duration::ZERO;
-    }
-
     pub fn new(
         timeout: Duration,
         credentials: BTreeMap<StoreId, PerformanceCredentials>,
     ) -> Result<Self, PerformanceClientBuildError> {
         Self::build(
-            PERFORMANCE_API_BASE_URL.to_owned(),
+            Origin::Performance,
             timeout,
             MIN_REQUEST_INTERVAL,
             credentials,
@@ -507,7 +517,7 @@ impl PerformanceClient {
     }
 
     fn build(
-        base_url: String,
+        origin: Origin,
         timeout: Duration,
         interval: Duration,
         credentials: BTreeMap<StoreId, PerformanceCredentials>,
@@ -531,12 +541,10 @@ impl PerformanceClient {
         {
             return Err(PerformanceClientBuildError::SharedClientId);
         }
-        let http = Client::builder()
+        let http = origin
+            .client_builder()
             .timeout(timeout)
             .connect_timeout(timeout.min(MAX_CONNECT_TIMEOUT))
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
             .user_agent(user_agent)
             .pool_idle_timeout(Duration::from_secs(90))
             .pool_max_idle_per_host(MAX_GLOBAL_IN_FLIGHT)
@@ -552,7 +560,7 @@ impl PerformanceClient {
         .map_err(PerformanceClientBuildError::Http)?;
         Ok(Self {
             http,
-            base_url,
+            origin,
             interval,
             logical_timeout: timeout,
             accounts: Arc::new(accounts),
@@ -567,12 +575,12 @@ impl PerformanceClient {
     #[doc(hidden)]
     #[must_use]
     pub fn new_for_test(
-        base_url: String,
+        base_url: impl AsRef<str>,
         timeout: Duration,
         credentials: BTreeMap<StoreId, PerformanceCredentials>,
     ) -> Self {
         Self::build(
-            base_url,
+            Origin::fixture(base_url.as_ref()).expect("loopback fixture address"),
             timeout,
             Duration::ZERO,
             credentials,
@@ -864,7 +872,7 @@ impl PerformanceClient {
         authorization.set_sensitive(true);
         let mut request = self
             .http
-            .request(method.clone(), format!("{}{path}", self.base_url))
+            .request(method.clone(), self.origin.url(path))
             .header(AUTHORIZATION, authorization);
         if !query.is_empty() {
             request = request.query(query);

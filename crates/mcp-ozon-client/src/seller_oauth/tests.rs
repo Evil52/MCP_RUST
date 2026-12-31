@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::{OAuthApp, OAuthError, STATE_TTL, SellerGrant, TokenStore};
 use crate::{
+    origin::Origin,
     ozon::{OzonClient, OzonError},
     ozon_performance::{PerformanceClient, PerformanceError},
     test_support::mock_http,
@@ -19,6 +20,18 @@ use crate::{
 
 const SCOPE: &str = "seller-api.product-read-only";
 const TIMEOUT: Duration = Duration::from_secs(3);
+
+#[tokio::test]
+async fn https_only_seller_token_exchange() {
+    let app = OAuthApp::new(
+        "app".into(),
+        "synthetic-secret".into(),
+        "https://example.test/ozon/callback".into(),
+        vec![SCOPE.into()],
+    )
+    .unwrap();
+    crate::assert_https_only(&app.0.http, reqwest::Method::POST, "/oauth/token").await;
+}
 
 #[derive(Default)]
 struct Memory(Mutex<BTreeMap<String, String>>);
@@ -41,15 +54,14 @@ impl TokenStore for Memory {
 }
 
 fn app(origin: &str) -> OAuthApp {
-    let mut app = OAuthApp::new(
+    OAuthApp::at(
+        Origin::fixture(origin).unwrap(),
         "app".into(),
         "synthetic-secret".into(),
         "https://example.test/ozon/callback".into(),
         vec![SCOPE.into()],
     )
-    .unwrap();
-    Arc::get_mut(&mut app.0).unwrap().token_url = format!("{origin}/oauth/token");
-    app
+    .unwrap()
 }
 
 fn store() -> StoreId {
@@ -268,10 +280,9 @@ async fn both_clients_share_bearer_and_disconnect_without_legacy_fallback() {
         (403, "{}".into()),
     ]);
     let grants = BTreeMap::from([(store(), grant.clone())]);
-    let mut seller = OzonClient::new_oauth(TIMEOUT, grants.clone()).unwrap();
-    seller.set_test_origin(origin.clone());
-    let mut performance = PerformanceClient::new_oauth(TIMEOUT, grants).unwrap();
-    performance.set_test_origin(origin);
+    let local = Origin::fixture(&origin).unwrap();
+    let seller = OzonClient::oauth_at(local, TIMEOUT, grants.clone()).unwrap();
+    let performance = PerformanceClient::oauth_at(local, TIMEOUT, grants).unwrap();
     seller
         .post(&store(), "/v3/product/list", json!({}))
         .await

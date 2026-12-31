@@ -1,6 +1,7 @@
 //! Exercise the real operator CLI with ephemeral local fixtures. Never inherit
 //! production settings or a seller token, even in a developer shell.
 #![cfg(all(unix, feature = "runtime-binaries"))]
+use axum::http::StatusCode;
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -164,6 +165,26 @@ fn maintenance_preserves_ledger_and_rejects_wrong_token_without_disclosure() {
     assert!(t.root.join("north/DISABLED").is_file());
 }
 
+fn assert_probe_status(response: &str, expected: StatusCode) {
+    let actual = response
+        .strip_prefix("HTTP/1.1 ")
+        .and_then(|line| line.split_once(' '))
+        .and_then(|(code, _)| StatusCode::from_bytes(code.as_bytes()).ok());
+    // Only the test's expectation belongs in logs, even if the worker returned a token.
+    assert!(actual == Some(expected), "expected HTTP/1.1 {expected}");
+}
+
+#[test]
+fn mismatched_status_never_prints_the_response() {
+    let response =
+        "HTTP/1.1 503 synthetic-reason\r\nX-Test: synthetic-header\r\n\r\nsynthetic-body";
+    let panic =
+        std::panic::catch_unwind(|| assert_probe_status(response, StatusCode::UNAUTHORIZED))
+            .expect_err("wrong HTTP status must fail the probe");
+    let diagnostic = panic.downcast_ref::<String>().expect("formatted failure");
+    assert!(!diagnostic.contains("synthetic-"));
+}
+
 #[test]
 fn wb_only_worker_refuses_unauthenticated_http_and_respects_stop() {
     let mut t = Temp::new();
@@ -194,21 +215,21 @@ fn wb_only_worker_refuses_unauthenticated_http_and_respects_stop() {
         assert!(worker.0.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(8));
         std::thread::sleep(Duration::from_millis(40));
     };
-    let probe = |mut stream: TcpStream, host: &str, status: &str| {
+    let probe = |mut stream: TcpStream, host: &str, status: StatusCode| {
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         write!(stream,"POST /mcp HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}").unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
-        assert!(response.starts_with(status), "{response}");
+        assert_probe_status(&response, status);
         assert!(!response.contains(&token));
     };
-    probe(conn, "south.example.org", "HTTP/1.1 403");
+    probe(conn, "south.example.org", StatusCode::FORBIDDEN);
     probe(
         TcpStream::connect(addr).unwrap(),
         "north.example.org",
-        "HTTP/1.1 401",
+        StatusCode::UNAUTHORIZED,
     );
     t.run(&["rewrap"], false);
     t.run(&["disable"], true);

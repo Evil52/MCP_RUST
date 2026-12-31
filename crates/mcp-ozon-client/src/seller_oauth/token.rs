@@ -144,7 +144,7 @@ impl SellerGrant {
         let now = Utc::now().timestamp();
         let mut response = app
             .http
-            .post(&app.token_url)
+            .post(app.token_url.as_str())
             .form(&form)
             .send()
             .await
