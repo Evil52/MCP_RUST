@@ -115,8 +115,9 @@ activate_release() {
 recover_release() {
   if [[ -z "$previous_sha" ]]; then
     echo 'First deployment failed, no previous release. Stopping the new project.' >&2
-    compose_release "$sha" "$candidate_image" stop
-    return
+    # A bare return in an EXIT trap can inherit the original failure on Bash 5.2.
+    compose_release "$sha" "$candidate_image" stop || return 1
+    return 0
   fi
   echo "Deployment failed, restoring $previous_sha from run $previous_run." >&2
   activate_release "$previous_sha" "$previous_image" || return 1

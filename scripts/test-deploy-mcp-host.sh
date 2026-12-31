@@ -152,9 +152,12 @@ test_host() {
       [[ "$(tail -2 "$root/trace")" == $'up 22\npublic 22' ]] ;;
     initial)
       [[ ! -e "$root/current" && "$(cat "$root/live")" == stopped ]]
+      [[ "$(tail -1 "$root/trace")" == "stop 22" ]]
+      if grep -q 'rollback failed' "$root/log"; then return 1; fi
       grep -q 'no previous release' "$root/log" ;;
     stop_failed)
       [[ ! -e "$root/current" ]]
+      [[ "$(tail -1 "$root/trace")" == "stop 22" ]]
       grep -q 'rollback failed' "$root/log" ;;
     malformed|invalid|untracked|bad_target)
       [[ ! -e "$root/live" ]] ;;
