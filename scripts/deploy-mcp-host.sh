@@ -89,6 +89,14 @@ prepare_release() {
     MCP_RELEASE_IMAGE_LOCK="$evidence/release-images.json" \
     bash "$checkout/scripts/verify-release-images.sh" server)"
   verified_image="$(jq -er --arg sha "$revision" 'select(.git_sha == $sha) | .images.server' <<<"$record")"
+  # Git honours umask 077. The edge runs as UID 10002 and only sees this
+  # public, tracked file as a read-only mount, not the private release tree.
+  local edge_config="$checkout/deploy/Caddyfile"
+  if [[ -L "$checkout" || -L "$checkout/deploy" || -L "$edge_config" || ! -f "$edge_config" ]]; then
+    echo 'Expected a regular release Caddyfile.' >&2
+    exit 1
+  fi
+  chmod 0644 "$edge_config"
   compose_release "$revision" "$verified_image" config --quiet
   if [[ "$downloaded" == true ]]; then
     mkdir -p "$archive"

@@ -63,7 +63,13 @@ esac
 case " $* " in
   *" ps "*)
     if [[ "$SCENARIO" == untracked ]]; then echo "existing"; fi ;;
-  *" config "*) ;;
+  *" config "*)
+    # The unprivileged edge has a different UID and sees only this bind mount.
+    config="$MCP_DEPLOY_ROOT/releases/$sha/deploy/Caddyfile"
+    if [[ -z "$(find "$config" -type f -perm 0644 -print)" ]]; then
+      echo "Caddy cannot read release $run as UID 10002" >&2
+      exit 92
+    fi ;;
   *" up "*)
     [[ " $* " == *" --no-build "* && " $* " == *" --wait "* ]]
     echo "up $run" >>"$TRACE"
@@ -111,7 +117,8 @@ test_host() {
   : >"$root/trace"
   for run in 11 22; do
     if [[ "$run" == 11 ]]; then sha="$OLD_SHA"; else sha="$NEW_SHA"; fi
-    mkdir -p "$root/releases/$sha/scripts"
+    mkdir -p "$root/releases/$sha/scripts" "$root/releases/$sha/deploy"
+    (umask 077; printf '# fixture\n' >"$root/releases/$sha/deploy/Caddyfile")
     cp "$work/verify" "$root/releases/$sha/scripts/verify-release-images.sh"
     if [[ "$scenario" == bootstrap ]]; then continue; fi
     mkdir -p "$root/archive/$run"
@@ -125,6 +132,10 @@ test_host() {
   esac
   if [[ "$scenario" == invalid ]]; then echo invalid >"$root/archive/11/release-images.json"; fi
   if [[ "$scenario" == bad_target ]]; then echo invalid >"$root/archive/22/release-images.json"; fi
+  if [[ "$scenario" == linked_config ]]; then
+    chmod 0600 "$root/host.env"
+    ln -sf "$root/host.env" "$root/releases/$OLD_SHA/deploy/Caddyfile"
+  fi
   env -i PATH="$work/bin:$PATH" MCP_DEPLOY_ROOT="$root" MCP_PUBLIC_HOST=mcp.example.org \
     MCP_DEPLOY_PROJECT=fixture MCP_DEPLOY_SETTINGS="$root/host.env" TRACE="$root/trace" \
     OLD_SHA="$OLD_SHA" NEW_SHA="$NEW_SHA" OLD_IMAGE="$OLD_IMAGE" NEW_IMAGE="$NEW_IMAGE" \
@@ -133,6 +144,8 @@ test_host() {
   printf 'testing %s (exit %s)\n' "$scenario" "$rc"
   if [[ "$expected" != "$rc" ]]; then cat "$root/log" >&2; return 1; fi
   case "$scenario" in
+    linked_config)
+      [[ ! -e "$root/live" && -n "$(find "$root/host.env" -type f -perm 0600 -print)" ]] ;;
     success|bootstrap)
       [[ "$(cat "$root/current")" == "$NEW_SHA 22" ]]
       [[ "$(cat "$root/archive/22/release-images.json")" == 22 ]]
@@ -171,4 +184,5 @@ test_host invalid 1
 test_host bad_target 1
 test_host malformed 1
 test_host ambiguous 1
+test_host linked_config 1
 echo 'Host deployment and rollback contract passed.'
