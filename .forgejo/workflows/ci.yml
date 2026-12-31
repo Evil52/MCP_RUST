@@ -43,12 +43,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 
       - name: Reject accidentally committed local secrets
-        run: |
-          prohibited_files='(^|/)(\.env|\.position\.env|\.sonar\.env|\.sonar-stack\.env|sonar\.env|config/access(\.canary)?\.json)$'
-          if git ls-files | grep -E "$prohibited_files"; then
-            echo "Local secret or private configuration files must never be committed." >&2
-            exit 1
-          fi
+        run: bash scripts/check-tracked-secrets.sh
 
       - name: Validate workflows with actionlint
         run: |

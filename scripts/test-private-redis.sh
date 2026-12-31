@@ -33,8 +33,8 @@ test "$(redis set mcp:cache:fixture value EX 10)" = OK
 test "$(redis get mcp:cache:fixture)" = value
 ttl="$(redis ttl mcp:cache:fixture)"
 [[ "$ttl" =~ ^[0-9]+$ && "$ttl" -le 10 ]]
-redis get another:namespace | grep -q '^NOPERM'
-redis config get maxmemory | grep -q '^NOPERM'
+redis get another:namespace | grep '^NOPERM' >/dev/null
+redis config get maxmemory | grep '^NOPERM' >/dev/null
 test "$(redis set mcp:cache:expiring value EX 1)" = OK
 sleep 2
 test -z "$(redis get mcp:cache:expiring)"
@@ -48,5 +48,5 @@ for _ in {1..15}; do
 done
 test "$(redis ping)" = PONG
 test -z "$(redis get mcp:cache:before-restart)"
-redis get another:namespace | grep -q '^NOPERM'
+redis get another:namespace | grep '^NOPERM' >/dev/null
 test "$(redis set mcp:cache:restored value EX 30)" = OK
