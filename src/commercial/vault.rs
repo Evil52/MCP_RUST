@@ -1,0 +1,213 @@
+//! Single-writer, per-tenant sealed records. Only the operator provisions keys.
+//! The first key seals new records. Optional old keys allow a rolling rewrap.
+use anyhow::{Context as _, Result, ensure};
+use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use mcp_ozon_client::seller_oauth::{OAuthError, TokenStore};
+use sha2::{Digest as _, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Read as _, Write as _},
+    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+    path::{Path, PathBuf},
+};
+use zeroize::Zeroizing;
+
+const MAX_RECORD: usize = 8 * 1024 * 1024;
+const NONCE: usize = 12;
+
+pub(super) struct Vault {
+    tenant: String,
+    dir: PathBuf,
+    keys: Vec<LessSafeKey>,
+    _lease: File,
+}
+fn private(path: &Path, directory: bool) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(
+        (if directory {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        }) && metadata.permissions().mode().trailing_zeros() >= 6,
+        "expected private, non-symlink tenant state (0700) or key file (0600)"
+    );
+    Ok(())
+}
+
+pub(super) fn secret_bytes(path: &Path, max: usize) -> Result<Zeroizing<Vec<u8>>> {
+    private(path, false)?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    File::open(path)?
+        .take((max + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= max,
+        "invalid secret length"
+    );
+    Ok(bytes)
+}
+
+impl Vault {
+    pub(super) fn open(tenant: &str, dir: &Path, key_file: &Path) -> Result<Self> {
+        private(dir, true)?;
+        ensure!(
+            dir.file_name().and_then(|s| s.to_str()) == Some(tenant),
+            "state directory must end with the tenant identifier"
+        );
+        ensure!(
+            !key_file.canonicalize()?.starts_with(dir.canonicalize()?),
+            "mount the master key separately"
+        );
+        let bytes = secret_bytes(key_file, 1024)?;
+        let mut keys = Vec::new();
+        for line in std::str::from_utf8(&bytes)
+            .context("invalid key file")?
+            .lines()
+        {
+            let raw = Zeroizing::new(STANDARD.decode(line).ok().context("invalid base64 key")?);
+            let key = UnboundKey::new(&AES_256_GCM, &raw)
+                .ok()
+                .context("expected a 256-bit key")?;
+            keys.push(LessSafeKey::new(key));
+        }
+        ensure!((1..=4).contains(&keys.len()), "expected one to four keys");
+        let lease = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(dir.join("worker.lock"))?;
+        lease
+            .try_lock()
+            .context("tenant is already in use; stop its worker first")?;
+        Ok(Self {
+            tenant: tenant.to_owned(),
+            dir: dir.to_owned(),
+            keys,
+            _lease: lease,
+        })
+    }
+    fn name(slot: &str) -> String {
+        let id = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(Sha256::digest(slot.as_bytes()));
+        format!("{id}.sealed")
+    }
+    fn aad(&self, name: &str) -> String {
+        format!("marketplace-v1/{}/{name}", self.tenant)
+    }
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+    fn unseal(&self, name: &str) -> Result<Zeroizing<Vec<u8>>> {
+        let record = secret_bytes(&self.dir.join(name), MAX_RECORD + NONCE + 16)?;
+        let (prefix, data) = record.split_at_checked(NONCE).context("truncated record")?;
+        let nonce: [u8; NONCE] = prefix.try_into()?;
+        for key in &self.keys {
+            let mut plain = Zeroizing::new(data.to_vec());
+            if let Ok(bytes) = key.open_in_place(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(self.aad(name).as_bytes()),
+                &mut plain,
+            ) {
+                let length = bytes.len();
+                plain.truncate(length);
+                return Ok(plain);
+            }
+        }
+        anyhow::bail!("record authentication failed")
+    }
+    fn seal(&self, name: &str, value: &[u8]) -> Result<()> {
+        ensure!(
+            !value.is_empty() && value.len() <= MAX_RECORD,
+            "invalid record size"
+        );
+        let mut nonce = [0; NONCE];
+        getrandom::fill(&mut nonce)
+            .ok()
+            .context("nonce generation failed")?;
+        let mut buf = Zeroizing::new(value.to_vec());
+        self.keys[0]
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(self.aad(name).as_bytes()),
+                &mut *buf,
+            )
+            .ok()
+            .context("record encryption failed")?;
+        let temp = self.dir.join(format!(
+            ".{name}.{}",
+            getrandom::u64().ok().context("randomness unavailable")?
+        ));
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temp)?;
+        let result = (|| -> Result<()> {
+            file.write_all(&nonce)?;
+            file.write_all(&buf)?;
+            file.sync_all()?;
+            fs::rename(&temp, self.dir.join(name))?;
+            File::open(&self.dir)?.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result
+    }
+    pub(super) fn load_bytes(&self, slot: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        let name = Self::name(slot);
+        match fs::symlink_metadata(self.dir.join(&name)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+            Ok(_) => self.unseal(&name).map(Some),
+        }
+    }
+    pub(super) fn put(&self, slot: &str, value: &[u8]) -> Result<()> {
+        self.seal(&Self::name(slot), value)
+    }
+    pub(super) fn remove(&self, slot: &str) -> Result<()> {
+        match fs::remove_file(self.dir.join(Self::name(slot))) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+            Ok(()) => Ok(File::open(&self.dir)?.sync_all()?),
+        }
+    }
+    pub(super) fn rewrap(&self) -> Result<()> {
+        for entry in fs::read_dir(&self.dir)? {
+            let name = entry?.file_name();
+            if let Some(record) = name.to_str().filter(|s| s.ends_with(".sealed")) {
+                self.seal(record, &self.unseal(record)?)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl TokenStore for Vault {
+    fn load(&self, key: &str) -> Result<Option<String>, OAuthError> {
+        let data = self
+            .load_bytes(&format!("ozon/{key}"))
+            .map_err(|_| OAuthError::Storage)?;
+        data.map(|d| {
+            std::str::from_utf8(&d)
+                .map(str::to_owned)
+                .map_err(|_| OAuthError::Storage)
+        })
+        .transpose()
+    }
+    fn save(&self, key: &str, value: Option<&str>) -> Result<(), OAuthError> {
+        let name = format!("ozon/{key}");
+        value
+            .map_or_else(
+                || self.remove(&name),
+                |data| self.put(&name, data.as_bytes()),
+            )
+            .map_err(|_| OAuthError::Storage)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests;

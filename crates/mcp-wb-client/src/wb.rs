@@ -1,3 +1,5 @@
+mod access;
+pub use access::WbAccess;
 mod constants;
 mod coverage_policy;
 mod error;
@@ -174,6 +176,7 @@ pub struct WbClient {
     http: Client,
     base_urls: BaseUrls,
     accounts: Arc<BTreeMap<String, WbCredentials>>,
+    access: Arc<BTreeMap<String, access::Policy>>,
     limiters: Arc<BTreeMap<String, Arc<TokenLimiter>>>,
     global_in_flight: Arc<Semaphore>,
     logical_timeout: Duration,
@@ -320,7 +323,16 @@ impl WbClient {
                 (account.clone(), Arc::clone(limiter))
             })
             .collect();
+        let access = accounts
+            .iter()
+            .filter_map(|(name, creds)| {
+                access::Policy::personal(&creds.token, None)
+                    .ok()
+                    .map(|policy| (name.clone(), policy))
+            })
+            .collect();
         Ok(Self {
+            access: Arc::new(access),
             http,
             base_urls,
             accounts: Arc::new(accounts),

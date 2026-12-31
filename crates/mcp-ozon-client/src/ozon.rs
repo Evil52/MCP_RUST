@@ -1,3 +1,4 @@
+use crate::seller_oauth::{OAuthError, SellerGrant};
 mod policy;
 pub use policy::{
     ANALYTICS_DATA_PATH, PREVIEW_READ_ONLY_ENDPOINT_ALLOWLIST, READ_ONLY_ENDPOINT_ALLOWLIST,
@@ -262,6 +263,7 @@ pub struct OzonClient {
     base_url: String,
     request_deadline: Duration,
     stores: Arc<BTreeMap<StoreId, StoreCredentials>>,
+    grants: Arc<BTreeMap<StoreId, SellerGrant>>,
     rate_limiters: Arc<BTreeMap<StoreId, Arc<RateLimiter>>>,
     global_in_flight: Arc<Semaphore>,
     analytics_cache: Arc<AnalyticsCache>,
@@ -269,6 +271,36 @@ pub struct OzonClient {
 }
 
 impl OzonClient {
+    /// OAuth-only transport with a fixed origin. The public seller ID still
+    /// provides the shared rate-limit key. Never accept a fallback API key.
+    pub fn new_oauth(
+        timeout: Duration,
+        grants: BTreeMap<StoreId, SellerGrant>,
+    ) -> Result<Self, OAuthError> {
+        SellerGrant::validate_map(&grants)?;
+        let stores = grants
+            .iter()
+            .map(|(store, grant)| {
+                (
+                    store.clone(),
+                    StoreCredentials {
+                        client_id: grant.seller_id().to_owned(),
+                        api_key: String::new(),
+                    },
+                )
+            })
+            .collect();
+        let mut client = Self::new("https://api-seller.ozon.ru".to_owned(), timeout, stores)
+            .map_err(|_| OAuthError::Configuration)?;
+        client.grants = Arc::new(grants);
+        Ok(client)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_origin(&mut self, origin: String) {
+        self.base_url = origin;
+    }
+
     pub fn new(
         base_url: String,
         timeout: Duration,
@@ -361,6 +393,7 @@ impl OzonClient {
             base_url,
             request_deadline: timeout.saturating_add(MAX_TOTAL_RETRY_OVERHEAD),
             stores: Arc::new(stores),
+            grants: Arc::default(),
             rate_limiters: Arc::new(rate_limiters),
             global_in_flight: Arc::new(Semaphore::new(MAX_GLOBAL_IN_FLIGHT_REQUESTS)),
             analytics_cache: Arc::new(AnalyticsCache::default()),
@@ -426,7 +459,7 @@ impl OzonClient {
             _ => Duration::ZERO,
         };
         let deadline = TokioInstant::now() + self.request_deadline.saturating_add(pacing_allowance);
-        let pending = if path == ANALYTICS_DATA_PATH {
+        let pending = if path == ANALYTICS_DATA_PATH && !self.grants.contains_key(store) {
             let key = analytics_cache::key(store, payload);
             let lookup = timeout_at(deadline, self.analytics_cache.lookup(&key))
                 .await

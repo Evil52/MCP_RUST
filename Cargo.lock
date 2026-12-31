@@ -1120,11 +1120,13 @@ name = "mcp-ozon"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "chrono",
  "dotenvy",
  "flate2",
+ "getrandom 0.4.4",
  "http-body",
  "hyper",
  "hyper-util",
@@ -1149,6 +1151,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
  "zip",
 ]
 
@@ -1157,17 +1160,21 @@ name = "mcp-ozon-client"
 version = "0.2.1"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "chrono",
  "flate2",
+ "getrandom 0.4.4",
  "mcp-marketplace-types",
  "mcp-transport",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]

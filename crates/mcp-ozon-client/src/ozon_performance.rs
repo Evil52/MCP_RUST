@@ -1,3 +1,4 @@
+use crate::seller_oauth::{OAuthError, SellerGrant};
 mod oauth;
 mod proxy;
 mod quota;
@@ -178,6 +179,10 @@ pub enum PerformanceError {
     EndpointNotAllowed { method: Method, path: String },
     #[error("для магазина {0} не настроены Performance Client ID и Client Secret")]
     MissingCredentials(StoreId),
+    #[error("запрос отклонён политикой бюджета")]
+    BudgetDenied,
+    #[error("доступ OAuth Ozon недоступен")]
+    ConsentUnavailable,
     #[error("Ozon Performance API отклонил авторизацию (HTTP 401, request-id: {request_id:?})")]
     Unauthorized { request_id: Option<String> },
     #[error("доступ к Ozon Performance API запрещён (HTTP 403, request-id: {request_id:?})")]
@@ -242,8 +247,10 @@ impl PerformanceError {
         match self {
             Self::EndpointNotAllowed { .. } => PerformanceErrorKind::EndpointNotAllowed,
             Self::MissingCredentials(_) => PerformanceErrorKind::MissingCredentials,
-            Self::Unauthorized { .. } => PerformanceErrorKind::Unauthorized,
-            Self::Forbidden { .. } => PerformanceErrorKind::Forbidden,
+            Self::Unauthorized { .. } | Self::ConsentUnavailable => {
+                PerformanceErrorKind::Unauthorized
+            }
+            Self::Forbidden { .. } | Self::BudgetDenied => PerformanceErrorKind::Forbidden,
             Self::RateLimited { .. } | Self::SharedQuota(QuotaError::Limited { .. }) => {
                 PerformanceErrorKind::RateLimited
             }
@@ -269,6 +276,8 @@ impl PerformanceError {
             | Self::ResponseTooLarge { request_id, .. } => request_id.as_deref(),
             Self::EndpointNotAllowed { .. }
             | Self::SharedQuota(_)
+            | Self::BudgetDenied
+            | Self::ConsentUnavailable
             | Self::MissingCredentials(_)
             | Self::Timeout
             | Self::Network
@@ -389,6 +398,8 @@ impl PerformanceWritePacingGuard {
 
 #[derive(Debug)]
 struct AccountState {
+    store: StoreId,
+    grant: Option<SellerGrant>,
     credentials: PerformanceCredentials,
     token: Mutex<TokenSlot>,
     pacing: PerformanceRequestPacer,
@@ -399,8 +410,14 @@ struct AccountState {
 }
 
 impl AccountState {
-    fn new(credentials: PerformanceCredentials, pacing: PerformanceRequestPacer) -> Self {
+    fn new(
+        store: StoreId,
+        credentials: PerformanceCredentials,
+        pacing: PerformanceRequestPacer,
+    ) -> Self {
         Self {
+            store,
+            grant: None,
             credentials,
             token: Mutex::new(TokenSlot::default()),
             pacing,
@@ -444,6 +461,42 @@ pub struct PerformanceClient {
 }
 
 impl PerformanceClient {
+    /// Use the seller's grant for Performance with no client credentials fallback.
+    pub fn new_oauth(
+        timeout: Duration,
+        grants: BTreeMap<StoreId, SellerGrant>,
+    ) -> Result<Self, OAuthError> {
+        SellerGrant::validate_map(&grants)?;
+        let credentials = grants
+            .iter()
+            .map(|(store, grant)| {
+                (
+                    store.clone(),
+                    PerformanceCredentials {
+                        client_id: grant.seller_id().to_owned(),
+                        client_secret: String::new(),
+                    },
+                )
+            })
+            .collect();
+        let mut client = Self::new(timeout, credentials).map_err(|_| OAuthError::Configuration)?;
+        let accounts = Arc::get_mut(&mut client.accounts).ok_or(OAuthError::Configuration)?;
+        for (store, grant) in grants {
+            let state = accounts
+                .get_mut(&store)
+                .and_then(Arc::get_mut)
+                .ok_or(OAuthError::Configuration)?;
+            state.grant = Some(grant);
+        }
+        Ok(client)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_origin(&mut self, origin: String) {
+        self.base_url = origin;
+        self.interval = Duration::ZERO;
+    }
+
     pub fn new(
         timeout: Duration,
         credentials: BTreeMap<StoreId, PerformanceCredentials>,
@@ -504,7 +557,10 @@ impl PerformanceClient {
                 return Err(PerformanceClientBuildError::SharedClientId);
             }
             let pacing = shared_pacing.cloned().unwrap_or_default();
-            accounts.insert(store, Arc::new(AccountState::new(credentials, pacing)));
+            accounts.insert(
+                store.clone(),
+                Arc::new(AccountState::new(store, credentials, pacing)),
+            );
         }
         Ok(Self {
             http,
@@ -702,7 +758,14 @@ impl PerformanceClient {
             RequestAttempt::Unauthorized { .. } => {}
         }
 
-        self.invalidate_token_if_current(state, &token).await;
+        if let Some(grant) = &state.grant {
+            grant
+                .invalidate(&token)
+                .await
+                .map_err(|_| PerformanceError::ConsentUnavailable)?;
+        } else {
+            self.invalidate_token_if_current(state, &token).await;
+        }
         let refreshed_token = self.access_token(state).await?;
         match self
             .request_attempt(state, method, path, &query, body.as_ref(), &refreshed_token)
@@ -772,6 +835,17 @@ impl PerformanceClient {
 
             self.admit_shared_request(state, "api", MIN_REQUEST_INTERVAL)
                 .await?;
+            let endpoint = if !is_allowed_campaign_resource_path(path) {
+                path
+            } else if path.ends_with("/objects") {
+                CAMPAIGN_OBJECTS_PATH_TEMPLATE
+            } else {
+                CAMPAIGN_PRODUCTS_PATH_TEMPLATE
+            };
+            if !mcp_transport::meter::reserve("performance", state.store.0.as_str(), endpoint).await
+            {
+                return Err(PerformanceError::BudgetDenied);
+            }
             let response = self.send_request(&method, path, query, body, token).await?;
             self.defer_shared_response(state, "api", &response).await?;
             if response.status() == StatusCode::UNAUTHORIZED {

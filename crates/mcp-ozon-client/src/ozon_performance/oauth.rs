@@ -44,6 +44,12 @@ impl PerformanceClient {
         &self,
         state: &AccountState,
     ) -> Result<String, PerformanceError> {
+        if let Some(grant) = &state.grant {
+            return grant
+                .access_token()
+                .await
+                .map_err(|_| PerformanceError::ConsentUnavailable);
+        }
         let mut slot = state.token.lock().await;
         let now = Instant::now();
         if let Some(token) = slot.cached.as_ref()

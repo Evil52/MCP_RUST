@@ -6,3 +6,5 @@ pub mod ozon_performance;
 
 #[cfg(test)]
 use mcp_transport::test_support;
+
+pub mod seller_oauth;

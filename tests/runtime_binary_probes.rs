@@ -2,8 +2,9 @@
 
 use std::process::Command;
 
-const RUNTIME_BINARY_NAMES: [&str; 10] = [
+const RUNTIME_BINARY_NAMES: [&str; 11] = [
     "mcp-ozon",
+    "mcp-marketplace-demo",
     "mcp-ozon-control",
     "position-collector",
     "report-worker",
@@ -55,6 +56,11 @@ runtime_probe!(
 );
 
 runtime_probe!(mcp_ozon_probe, "CARGO_BIN_EXE_mcp-ozon", "mcp-ozon");
+runtime_probe!(
+    marketplace_demo_probe,
+    "CARGO_BIN_EXE_mcp-marketplace-demo",
+    "mcp-marketplace-demo"
+);
 runtime_probe!(
     mcp_ozon_control_probe,
     "CARGO_BIN_EXE_mcp-ozon-control",

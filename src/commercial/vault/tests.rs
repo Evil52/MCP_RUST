@@ -1,0 +1,182 @@
+use std::os::unix::fs::{DirBuilderExt as _, symlink};
+
+use super::*;
+
+const TEST_TENANT: &str = "north";
+const SLOT: &str = "synthetic/slot";
+const MESSAGE: &[u8] = b"example for an offline test";
+
+pub(in super::super) struct Fixture {
+    root: PathBuf,
+    dir: PathBuf,
+    key: PathBuf,
+}
+
+impl Fixture {
+    pub(in super::super) fn new() -> Self {
+        let nonce = getrandom::u64().unwrap();
+        let root = std::env::temp_dir().join(format!("mcp-fixture-{nonce:x}"));
+        let dir = root.join(TEST_TENANT);
+        let key = root.join("test-key");
+        for path in [&root, &dir] {
+            fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+        }
+        let fixture = Self { root, dir, key };
+        fixture.keys(&[1]);
+        fixture
+    }
+
+    fn keys(&self, bytes: &[u8]) {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .create(true)
+            .mode(0o600)
+            .open(&self.key)
+            .unwrap();
+        for byte in bytes {
+            writeln!(file, "{}", STANDARD.encode([*byte; 32])).unwrap();
+        }
+    }
+
+    pub(in super::super) fn open(&self) -> Vault {
+        Vault::open(TEST_TENANT, &self.dir, &self.key).unwrap()
+    }
+
+    pub(in super::super) fn record(&self, slot: &str) -> PathBuf {
+        self.dir.join(Vault::name(slot))
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn round_trip_and_removal_survive_reopening_without_plaintext_files() {
+    let f = Fixture::new();
+    let vault = f.open();
+    assert!(vault.load_bytes(SLOT).unwrap().is_none());
+    assert!(vault.put(SLOT, &[]).is_err());
+    vault.put(SLOT, MESSAGE).unwrap();
+    let path = f.record(SLOT);
+    let sealed = fs::read(&path).unwrap();
+    assert!(!sealed.windows(MESSAGE.len()).any(|s| s == MESSAGE));
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    vault.put(SLOT, MESSAGE).unwrap();
+    assert_ne!(sealed, fs::read(&path).unwrap());
+    drop(vault);
+    let reopened = f.open();
+    assert_eq!(&**reopened.load_bytes(SLOT).unwrap().unwrap(), MESSAGE);
+    reopened.remove(SLOT).unwrap();
+    reopened.remove(SLOT).unwrap();
+    assert!(reopened.load_bytes(SLOT).unwrap().is_none());
+}
+
+#[test]
+fn token_storage_is_namespaced_and_rejects_unreadable_values() {
+    let f = Fixture::new();
+    let vault = f.open();
+    vault.put(SLOT, MESSAGE).unwrap();
+    assert_eq!(vault.load(SLOT).unwrap(), None);
+    vault.save(SLOT, Some("example")).unwrap();
+    assert_eq!(vault.load(SLOT).unwrap().as_deref(), Some("example"));
+    vault.put(&format!("ozon/{SLOT}"), &[0xff]).unwrap();
+    assert!(matches!(vault.load(SLOT), Err(OAuthError::Storage)));
+    vault.save(SLOT, None).unwrap();
+    assert_eq!(vault.load(SLOT).unwrap(), None);
+    assert_eq!(&**vault.load_bytes(SLOT).unwrap().unwrap(), MESSAGE);
+}
+
+#[test]
+fn rejects_public_files_symlinks_and_keys_inside_state() {
+    let f = Fixture::new();
+    let fails = || Vault::open(TEST_TENANT, &f.dir, &f.key).is_err();
+    fs::set_permissions(&f.dir, fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(fails());
+    fs::set_permissions(&f.dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&f.key, fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(fails());
+    fs::set_permissions(&f.key, fs::Permissions::from_mode(0o600)).unwrap();
+    let copy = f.dir.join("master");
+    fs::copy(&f.key, &copy).unwrap();
+    assert!(Vault::open(TEST_TENANT, &f.dir, &copy).is_err());
+    let link = f.root.join("alias");
+    symlink(&f.key, &link).unwrap();
+    assert!(Vault::open(TEST_TENANT, &f.dir, &link).is_err());
+    let vault = f.open();
+    vault.put(SLOT, MESSAGE).unwrap();
+    let path = f.record(SLOT);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(vault.load_bytes(SLOT).is_err());
+    fs::remove_file(&path).unwrap();
+    symlink(&f.key, &path).unwrap();
+    assert!(vault.load_bytes(SLOT).is_err());
+}
+
+#[test]
+fn corrupted_truncated_and_swapped_records_are_rejected_even_with_shared_master_key() {
+    let f = Fixture::new();
+    let north = f.open();
+    north.put(SLOT, MESSAGE).unwrap();
+    let path = f.record(SLOT);
+    let south_dir = f.root.join("south");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&south_dir)
+        .unwrap();
+    let south = Vault::open("south", &south_dir, &f.key).unwrap();
+    fs::copy(&path, south_dir.join(Vault::name(SLOT))).unwrap();
+    assert!(south.load_bytes(SLOT).is_err());
+    fs::copy(&path, f.record("different")).unwrap();
+    assert!(north.load_bytes("different").is_err());
+    let mut sealed = fs::read(&path).unwrap();
+    sealed[NONCE] ^= 1;
+    fs::write(&path, &sealed).unwrap();
+    assert!(north.load_bytes(SLOT).is_err());
+    fs::write(&path, &sealed[..NONCE - 1]).unwrap();
+    assert!(north.load_bytes(SLOT).is_err());
+    assert!(north.rewrap().is_err());
+}
+
+#[test]
+fn first_key_rewraps_all_slots_and_retires_old_key() {
+    let f = Fixture::new();
+    let vault = f.open();
+    vault.put(SLOT, MESSAGE).unwrap();
+    vault.save("store", Some("test")).unwrap();
+    drop(vault);
+    f.keys(&[2]);
+    assert!(f.open().load_bytes(SLOT).is_err());
+    f.keys(&[2, 1]);
+    f.open().rewrap().unwrap();
+    f.keys(&[2]);
+    let rotated = f.open();
+    assert_eq!(&**rotated.load_bytes(SLOT).unwrap().unwrap(), MESSAGE);
+    assert_eq!(rotated.load("store").unwrap().as_deref(), Some("test"));
+    drop(rotated);
+    f.keys(&[1]);
+    assert!(f.open().load_bytes(SLOT).is_err());
+}
+
+#[test]
+fn writer_lock_excludes_a_second_worker_and_invalid_key_files_fail_closed() {
+    let f = Fixture::new();
+    let vault = f.open();
+    let open = || Vault::open(TEST_TENANT, &f.dir, &f.key);
+    assert!(open().is_err());
+    drop(vault);
+    assert!(open().is_ok());
+    assert!(Vault::open("south", &f.dir, &f.key).is_err());
+    f.keys(&[1, 2, 3, 4, 5]);
+    assert!(open().is_err());
+    for bytes in [b"".as_slice(), b"###", b"AA==", &[0xff], &[42; 1025]] {
+        fs::write(&f.key, bytes).unwrap();
+        assert!(open().is_err());
+    }
+}

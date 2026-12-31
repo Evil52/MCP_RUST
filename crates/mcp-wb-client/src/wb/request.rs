@@ -53,17 +53,17 @@ impl WbClient {
         };
         let endpoint = endpoint_policy.label;
         let request_class = endpoint_policy.request_class;
-        let base_url = self.base_urls.base_url(endpoint_policy.host);
+        let credentials = self
+            .accounts
+            .get(account)
+            .ok_or_else(|| WbError::MissingCredentials(account.to_owned()))?;
+        let base_url = self.endpoint_base(account, endpoint_policy)?;
         let mut url = Url::parse(&format!("{base_url}{path}"))
             .expect("static production or validated test WB base URL");
         if let Some(query) = query {
             url.query_pairs_mut().extend_pairs(query);
         }
         let url = url.to_string();
-        let credentials = self
-            .accounts
-            .get(account)
-            .ok_or_else(|| WbError::MissingCredentials(account.to_owned()))?;
         let limiter = self
             .limiters
             .get(account)
@@ -110,6 +110,7 @@ impl WbClient {
             } else {
                 self.policy.recent_interval(request_class, token)
             };
+            let interval = self.access_interval(context.account, request_class, interval);
             limiter
                 .wait_until_ready(request_class, retry, context.deadline)
                 .await?;
@@ -130,6 +131,8 @@ impl WbClient {
             if let Some(key) = quota_key {
                 let shared_interval = ClientPolicy::production(self.logical_timeout)
                     .recent_interval(request_class, token);
+                let shared_interval =
+                    self.access_interval(context.account, request_class, shared_interval);
                 match self.shared_quota.admit(key, shared_interval).await {
                     Ok(()) => {}
                     Err(QuotaError::Limited { retry_after })
@@ -175,6 +178,12 @@ impl WbClient {
             request = request.json(payload);
         }
 
+        if !mcp_transport::meter::reserve("wb", context.account, context.endpoint).await {
+            return Err(WbError::InvalidArguments {
+                field: "wb_budget_denied",
+            });
+        }
+        let request = self.authorize_attempt(context.account, request)?;
         let started = Instant::now();
         match request.send().await {
             Ok(response) => {

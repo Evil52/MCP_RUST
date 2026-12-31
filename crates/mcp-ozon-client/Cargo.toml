@@ -12,6 +12,10 @@ workspace = true
 test-support = []
 
 [dependencies]
+base64 = "0.23"
+getrandom = "0.4"
+sha2 = "0.11"
+zeroize = "1"
 chrono = "0.4"
 mcp-marketplace-types = { version = "=0.1.0", path = "../mcp-marketplace-types" }
 mcp-transport = { version = "=0.1.0", path = "../mcp-transport" }

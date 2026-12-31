@@ -3,7 +3,7 @@
   "legacy_file_lines": {
     "src/auth.rs": 1676,
     "src/bin/wb-automation.rs": 1824,
-    "src/config.rs": 3305,
+    "src/config.rs": 3302,
     "src/control/automation_executor.rs": 3867,
     "src/control/automation_observer.rs": 1187,
     "src/control/automation_postgres.rs": 1970,

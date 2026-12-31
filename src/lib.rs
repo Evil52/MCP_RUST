@@ -10,6 +10,8 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub mod auth;
+#[cfg(unix)]
+pub mod commercial;
 pub mod config;
 #[cfg(unix)]
 pub mod control;
