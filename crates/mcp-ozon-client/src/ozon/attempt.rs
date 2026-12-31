@@ -74,7 +74,7 @@ impl OzonClient {
                 .access_token()
                 .await
                 .map_err(|_| AttemptFailure::terminal(OzonError::ConsentUnavailable))?;
-            (request.bearer_auth(&token), Some((grant, token)))
+            (request.bearer_auth(token.as_str()), Some((grant, token)))
         } else {
             (
                 request
@@ -83,7 +83,7 @@ impl OzonClient {
                 None,
             )
         };
-        if !mcp_transport::meter::reserve("ozon", store.0.as_str(), path).await {
+        if !self.budget.reserve("ozon", store.0.as_str(), path).await {
             return Err(AttemptFailure::terminal(OzonError::BudgetDenied));
         }
         let response = request.send().await;
@@ -104,7 +104,7 @@ impl OzonClient {
             && let Some((grant, used)) = bearer
         {
             grant
-                .invalidate(&used)
+                .invalidate(used.as_str())
                 .await
                 .map_err(|_| AttemptFailure::terminal(OzonError::ConsentUnavailable))?;
         }

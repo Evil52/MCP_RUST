@@ -12,7 +12,7 @@ use crate::{
     server::OzonMcp,
 };
 use anyhow::{Context as _, Result, ensure};
-use billing::{Meter, Policy};
+use billing::{Accounts, Meter, Policy};
 use mcp_ozon_client::{
     ozon::OzonClient,
     ozon_performance::PerformanceClient,
@@ -84,9 +84,13 @@ fn read_profile() -> Result<Profile> {
     serde_json::from_slice(&bytes)
         .map_err(|_| anyhow::anyhow!("invalid tenant config; check fields and types"))
 }
-fn secret(vault: &Vault, slot: &str) -> Result<Zeroizing<String>> {
+fn secret(vault: &Vault, slot: &str) -> Result<String> {
     let bytes = vault.load_bytes(slot)?.context("missing tenant secret")?;
-    Ok(Zeroizing::new(std::str::from_utf8(&bytes)?.to_owned()))
+    vault::secret_string(bytes)
+}
+
+fn wb_service_secret(vault: &Vault) -> Result<Zeroizing<String>> {
+    secret(vault, "wb-service-secret").map(Zeroizing::new)
 }
 impl Profile {
     fn validate(&self) -> Result<()> {
@@ -207,7 +211,7 @@ impl Profile {
         if let Some(o) = &self.ozon {
             let app = OAuthApp::new(
                 o.client_id.clone(),
-                secret(vault, "ozon-client-secret")?.to_string(),
+                secret(vault, "ozon-client-secret")?,
                 o.redirect_uri.clone(),
                 o.scopes.clone(),
             )?;
@@ -235,15 +239,15 @@ impl Profile {
         let key = self
             .wb_service_id
             .as_ref()
-            .map(|_| secret(vault, "wb-service-secret"))
+            .map(|_| wb_service_secret(vault))
             .transpose()?;
         let mut accounts = BTreeMap::new();
         for a in &registry.accounts {
             if let Some(w) = &a.wildberries {
-                let token = secret(vault, &format!("wb-token/{}", a.id))?;
+                let sid = w.seller_sid.as_deref().context("missing SID")?;
                 let access = WbAccess::cloud(
-                    token.to_string(),
-                    w.seller_sid.as_deref().context("missing SID")?,
+                    secret(vault, &format!("wb-token/{}", a.id))?,
+                    sid,
                     self.wb_service_id.as_deref(),
                     key.as_ref().map(|k| k.as_str()),
                 )?;
@@ -254,16 +258,22 @@ impl Profile {
     }
 }
 
-fn allowed_accounts(registry: &AccessRegistry) -> BTreeSet<(String, String)> {
-    let mut accounts = BTreeSet::new();
+fn allowed_accounts(registry: &AccessRegistry) -> Accounts {
+    let mut accounts = Accounts::new();
     for a in &registry.accounts {
         if let Some(o) = &a.ozon {
-            accounts.insert(("ozon".into(), o.store_id.0.clone()));
+            accounts
+                .entry("ozon")
+                .or_default()
+                .insert(o.store_id.0.clone());
             if o.performance.is_some() {
-                accounts.insert(("performance".into(), o.store_id.0.clone()));
+                accounts
+                    .entry("performance")
+                    .or_default()
+                    .insert(o.store_id.0.clone());
             }
         } else if a.wildberries.is_some() {
-            accounts.insert(("wb".into(), a.id.clone()));
+            accounts.entry("wb").or_default().insert(a.id.clone());
         }
     }
     accounts
@@ -300,14 +310,21 @@ pub async fn start() -> Result<(AppConfig, OzonMcp)> {
     let grants = profile.grants(&registry, &vault)?;
     let access = profile.wb_access(&registry, &vault)?;
     let accounts = allowed_accounts(&registry);
-    let pgrants = grants
+    // Both clients share a single refresh lock and token cache per store.
+    let performance_grants = grants
         .iter()
-        .filter(|(k, _)| accounts.contains(&("performance".into(), k.0.clone())))
-        .map(|(k, g)| (k.clone(), g.clone()))
+        .filter(|(store, _)| {
+            accounts
+                .get("performance")
+                .is_some_and(|ids| ids.contains(&store.0))
+        })
+        .map(|(store, grant)| (store.clone(), grant.clone()))
         .collect();
-    let ozon = OzonClient::new_oauth(cfg.request_timeout, grants)?;
-    let performance = PerformanceClient::new_oauth(cfg.request_timeout, pgrants)?;
-    let wb = WbClient::from_access(cfg.request_timeout, access)?;
+    let budget = meter::Budget::new(Arc::new(Meter::open(profile.billing, accounts, vault)?));
+    let ozon = OzonClient::new_oauth(cfg.request_timeout, grants)?.with_budget(budget.clone());
+    let performance = PerformanceClient::new_oauth(cfg.request_timeout, performance_grants)?
+        .with_budget(budget.clone());
+    let wb = WbClient::from_access(cfg.request_timeout, access)?.with_budget(budget);
     let AuthConfig::Jwt(jwt) = &cfg.auth else {
         anyhow::bail!("tenant requires JWT")
     };
@@ -315,7 +332,5 @@ pub async fn start() -> Result<(AppConfig, OzonMcp)> {
     let server = OzonMcp::new_authenticated(ozon, cfg.registry.clone(), auth)
         .with_wildberries_client(wb)
         .with_performance_client(performance);
-    meter::install(Arc::new(Meter::open(profile.billing, accounts, vault)?))
-        .map_err(anyhow::Error::msg)?;
     Ok((cfg, server))
 }

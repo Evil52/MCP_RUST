@@ -1,4 +1,4 @@
-//! Separate process because the production worker's admission policy is immutable.
+//! One budget covers Seller and Performance requests for this worker.
 
 use std::{
     collections::BTreeMap,
@@ -24,7 +24,7 @@ impl meter::Admission for Log {
 #[tokio::test]
 async fn each_attempt_including_retry_reserves_before_departure() {
     let log = Arc::new(Log::default());
-    meter::install(log.clone()).unwrap();
+    let policy = meter::Budget::new(Arc::clone(&log) as Arc<dyn meter::Admission>);
     let store = StoreId("test-shop".into());
     let (url, requests) = mock_http(vec![(502, "{}".into())]);
     let client = OzonClient::new(
@@ -38,7 +38,8 @@ async fn each_attempt_including_retry_reserves_before_departure() {
             },
         )]),
     )
-    .unwrap();
+    .unwrap()
+    .with_budget(policy.clone());
     let err = client
         .post(&store, "/v3/product/list", serde_json::json!({}))
         .await
@@ -73,7 +74,11 @@ async fn each_attempt_including_retry_reserves_before_departure() {
                 },
             )]),
         );
-        let err = performance.campaign_objects(&store, 123).await.unwrap_err();
+        let err = performance
+            .with_budget(policy)
+            .campaign_objects(&store, 123)
+            .await
+            .unwrap_err();
         assert!(matches!(err, PerformanceError::BudgetDenied));
         assert_eq!(requests.try_iter().count(), 1);
         assert_eq!(

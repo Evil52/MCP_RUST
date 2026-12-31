@@ -268,9 +268,17 @@ pub struct OzonClient {
     global_in_flight: Arc<Semaphore>,
     analytics_cache: Arc<AnalyticsCache>,
     shared_quota: SharedQuota,
+    budget: mcp_transport::meter::Budget,
 }
 
 impl OzonClient {
+    /// Share the tenant's request budget across this client's attempts.
+    #[must_use]
+    pub fn with_budget(mut self, budget: mcp_transport::meter::Budget) -> Self {
+        self.budget = budget;
+        self
+    }
+
     /// OAuth-only transport with a fixed origin. The public seller ID still
     /// provides the shared rate-limit key. Never accept a fallback API key.
     pub fn new_oauth(
@@ -398,6 +406,7 @@ impl OzonClient {
             global_in_flight: Arc::new(Semaphore::new(MAX_GLOBAL_IN_FLIGHT_REQUESTS)),
             analytics_cache: Arc::new(AnalyticsCache::default()),
             shared_quota: SharedQuota::from_env(),
+            budget: mcp_transport::meter::Budget::default(),
         })
     }
 

@@ -182,6 +182,7 @@ pub struct WbClient {
     logical_timeout: Duration,
     policy: ClientPolicy,
     shared_quota: SharedQuota,
+    budget: mcp_transport::meter::Budget,
 }
 
 #[derive(Clone, Copy)]
@@ -206,6 +207,13 @@ enum AttemptOutcome {
 }
 
 impl WbClient {
+    /// Share the tenant's request budget across this client's attempts.
+    #[must_use]
+    pub fn with_budget(mut self, budget: mcp_transport::meter::Budget) -> Self {
+        self.budget = budget;
+        self
+    }
+
     #[must_use]
     pub fn new(timeout: Duration, accounts: BTreeMap<String, WbCredentials>) -> Self {
         Self::build(
@@ -341,6 +349,7 @@ impl WbClient {
             logical_timeout: policy.logical_timeout,
             policy,
             shared_quota: SharedQuota::from_env(),
+            budget: mcp_transport::meter::Budget::default(),
         })
     }
 

@@ -1,10 +1,20 @@
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
 use super::{
     AccountState, CachedToken, Duration, HeaderValue, Instant, MAX_ACCESS_TOKEN_BYTES,
     MAX_TOKEN_BODY_BYTES, MAX_TOKEN_LIFETIME, PerformanceClient, PerformanceError,
-    PerformanceErrorKind, TOKEN_EXPIRY_SKEW, TOKEN_FAILURE_COOLDOWN, TOKEN_PATH, TokenCooldown,
-    TokenResponse, TokenSlot, classify_status, classify_transport, json, read_body,
+    PerformanceErrorKind, SecretToken, TOKEN_EXPIRY_SKEW, TOKEN_FAILURE_COOLDOWN, TOKEN_PATH,
+    TokenCooldown, TokenResponse, TokenSlot, classify_status, classify_transport, read_body,
     safe_request_id,
 };
+
+#[derive(serde::Serialize)]
+struct TokenRequest<'a> {
+    client_id: &'a str,
+    client_secret: &'a str,
+    grant_type: &'static str,
+}
 
 /// Dropping a cancelled refresh must suppress the next single-flight waiter
 /// just as a returned transport error would. Start the delay at completion.
@@ -30,7 +40,7 @@ impl PerformanceClient {
         if slot
             .cached
             .as_ref()
-            .is_some_and(|cached| cached.value == used_token)
+            .is_some_and(|cached| cached.value.as_str() == used_token)
         {
             slot.cached = None;
         }
@@ -43,11 +53,12 @@ impl PerformanceClient {
     pub(super) async fn access_token(
         &self,
         state: &AccountState,
-    ) -> Result<String, PerformanceError> {
+    ) -> Result<Arc<SecretToken>, PerformanceError> {
         if let Some(grant) = &state.grant {
             return grant
                 .access_token()
                 .await
+                .map(Arc::new)
                 .map_err(|_| PerformanceError::ConsentUnavailable);
         }
         let mut slot = state.token.lock().await;
@@ -55,8 +66,10 @@ impl PerformanceClient {
         if let Some(token) = slot.cached.as_ref()
             && token.refresh_at > now
         {
-            return Ok(token.value.clone());
+            return Ok(Arc::clone(&token.value));
         }
+        // A cooldown or cancelled exchange must not retain an expired bearer.
+        slot.cached = None;
         // Preserve the vendor delay, including when it exceeds the fallback
         // token-failure cooldown or shared PostgreSQL coordination is disabled.
         state.oauth_cooldown.check().await?;
@@ -82,8 +95,9 @@ impl PerformanceClient {
         };
         match self.request_token(state).await {
             Ok((value, refresh_at)) => {
+                let value = Arc::new(value);
                 refresh.slot.cached = Some(CachedToken {
-                    value: value.clone(),
+                    value: Arc::clone(&value),
                     refresh_at,
                 });
                 refresh.slot.cooldown = None;
@@ -104,17 +118,17 @@ impl PerformanceClient {
     async fn request_token(
         &self,
         state: &AccountState,
-    ) -> Result<(String, Instant), PerformanceError> {
+    ) -> Result<(SecretToken, Instant), PerformanceError> {
         self.admit_shared_request(state, "oauth", TOKEN_FAILURE_COOLDOWN)
             .await?;
         let response = self
             .http
             .post(format!("{}{}", self.base_url, TOKEN_PATH))
-            .json(&json!({
-                "client_id": state.credentials.client_id,
-                "client_secret": state.credentials.client_secret,
-                "grant_type": "client_credentials",
-            }))
+            .json(&TokenRequest {
+                client_id: &state.credentials.client_id,
+                client_secret: &state.credentials.client_secret,
+                grant_type: "client_credentials",
+            })
             .send()
             .await
             .map_err(|error| classify_transport(&error))?;
@@ -129,19 +143,23 @@ impl PerformanceClient {
                 crate::ozon::retry_after_duration(response.headers()),
             ));
         }
-        let bytes = read_body(response, MAX_TOKEN_BODY_BYTES, request_id.clone()).await?;
+        let bytes =
+            Zeroizing::new(read_body(response, MAX_TOKEN_BODY_BYTES, request_id.clone()).await?);
         let token: TokenResponse = serde_json::from_slice(&bytes)
             .map_err(|source| PerformanceError::InvalidJson { request_id, source })?;
-        if token.access_token.is_empty()
-            || token.access_token.len() > MAX_ACCESS_TOKEN_BYTES
+        if token.access_token.as_str().is_empty()
+            || token.access_token.as_str().len() > MAX_ACCESS_TOKEN_BYTES
             || token.expires_in == 0
             || Duration::from_secs(token.expires_in) > MAX_TOKEN_LIFETIME
             || !token.token_type.eq_ignore_ascii_case("bearer")
         {
             return Err(PerformanceError::InvalidToken);
         }
-        let mut authorization = HeaderValue::from_str(&format!("Bearer {}", token.access_token))
-            .map_err(|_| PerformanceError::InvalidToken)?;
+        let mut authorization = HeaderValue::from_str(&Zeroizing::new(format!(
+            "Bearer {}",
+            token.access_token.as_str()
+        )))
+        .map_err(|_| PerformanceError::InvalidToken)?;
         authorization.set_sensitive(true);
         let lifetime = Duration::from_secs(token.expires_in);
         let refresh_after = lifetime.saturating_sub(TOKEN_EXPIRY_SKEW);

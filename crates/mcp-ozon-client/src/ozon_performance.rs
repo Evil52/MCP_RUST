@@ -1,7 +1,10 @@
-use crate::seller_oauth::{OAuthError, SellerGrant};
+use crate::seller_oauth::{OAuthError, SecretToken, SellerGrant};
 mod oauth;
 mod proxy;
 mod quota;
+mod routes;
+use routes::Route;
+pub use routes::{READ_ONLY_ENDPOINT_ALLOWLIST, is_read_only_request_allowed};
 
 use std::{
     collections::BTreeMap,
@@ -19,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::sync::{Mutex, OwnedMutexGuard, Semaphore, SemaphorePermit};
+use zeroize::Zeroizing;
 
 use mcp_marketplace_types::{PerformanceCredentials, StoreId};
 use mcp_transport::{
@@ -54,48 +58,6 @@ const MAX_IN_FLIGHT_PER_CLIENT: usize = 2;
 const MAX_GLOBAL_IN_FLIGHT: usize = 8;
 const MAX_OAUTH_IN_FLIGHT: usize = 2;
 const MAX_REQUEST_ID_BYTES: usize = 128;
-
-/// Exact fixed business endpoints that may leave this process.
-///
-/// The two
-/// campaign-ID routes are admitted separately by a structural matcher. The
-/// OAuth token endpoint is deliberately internal and is never model-callable.
-pub const READ_ONLY_ENDPOINT_ALLOWLIST: &[(Method, &str)] = &[
-    (Method::GET, CAMPAIGNS_PATH),
-    (Method::GET, DAILY_STATS_PATH),
-    (Method::GET, EXPENSES_PATH),
-    (Method::GET, LIMITS_PATH),
-    (Method::POST, PRODUCT_SKU_STATS_PATH),
-];
-
-#[must_use]
-pub fn is_read_only_request_allowed(method: &Method, path: &str) -> bool {
-    READ_ONLY_ENDPOINT_ALLOWLIST
-        .iter()
-        .any(|(allowed_method, allowed_path)| allowed_method == method && *allowed_path == path)
-        || (*method == Method::GET && is_allowed_campaign_resource_path(path))
-}
-
-/// Matches only the two read-only campaign routes whose identifier is dynamic.
-///
-/// Requiring a canonical, positive `u64` segment and an exact suffix prevents
-/// path traversal, percent-encoded aliases and mutating sub-routes from being
-/// smuggled through the dynamic part of the allowlist.
-fn is_allowed_campaign_resource_path(path: &str) -> bool {
-    let Some(remainder) = path.strip_prefix(CAMPAIGN_RESOURCE_PREFIX) else {
-        return false;
-    };
-    let Some((campaign_id, resource)) = remainder.split_once('/') else {
-        return false;
-    };
-    let Ok(parsed_campaign_id) = campaign_id.parse::<u64>() else {
-        return false;
-    };
-    if parsed_campaign_id == 0 || parsed_campaign_id.to_string() != campaign_id {
-        return false;
-    }
-    matches!(resource, "objects" | "v2/products")
-}
 
 #[derive(Debug, Clone)]
 pub struct CampaignsQuery {
@@ -289,7 +251,7 @@ impl PerformanceError {
 }
 
 struct CachedToken {
-    value: String,
+    value: Arc<SecretToken>,
     refresh_at: Instant,
 }
 
@@ -396,11 +358,22 @@ impl PerformanceWritePacingGuard {
     }
 }
 
+struct AccountCredentials {
+    client_id: Zeroizing<String>,
+    client_secret: Zeroizing<String>,
+}
+
+impl fmt::Debug for AccountCredentials {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("AccountCredentials([REDACTED])")
+    }
+}
+
 #[derive(Debug)]
 struct AccountState {
     store: StoreId,
     grant: Option<SellerGrant>,
-    credentials: PerformanceCredentials,
+    credentials: AccountCredentials,
     token: Mutex<TokenSlot>,
     pacing: PerformanceRequestPacer,
     api_cooldown: quota::ResponseCooldown,
@@ -418,7 +391,10 @@ impl AccountState {
         Self {
             store,
             grant: None,
-            credentials,
+            credentials: AccountCredentials {
+                client_id: Zeroizing::new(credentials.client_id),
+                client_secret: Zeroizing::new(credentials.client_secret),
+            },
             token: Mutex::new(TokenSlot::default()),
             pacing,
             api_cooldown: quota::ResponseCooldown::default(),
@@ -458,9 +434,17 @@ pub struct PerformanceClient {
     global_in_flight: Arc<Semaphore>,
     oauth_in_flight: Arc<Semaphore>,
     shared_quota: SharedQuota,
+    budget: mcp_transport::meter::Budget,
 }
 
 impl PerformanceClient {
+    /// Share the tenant's request budget across this client's attempts.
+    #[must_use]
+    pub fn with_budget(mut self, budget: mcp_transport::meter::Budget) -> Self {
+        self.budget = budget;
+        self
+    }
+
     /// Use the seller's grant for Performance with no client credentials fallback.
     pub fn new_oauth(
         timeout: Duration,
@@ -531,6 +515,22 @@ impl PerformanceClient {
         explicit_https_proxy: Option<&str>,
         shared_pacing: Option<&PerformanceRequestPacer>,
     ) -> Result<Self, PerformanceClientBuildError> {
+        // Take ownership before any fallible setup so errors wipe all accounts.
+        let mut accounts = BTreeMap::new();
+        for (store, credentials) in credentials {
+            let pacing = shared_pacing.cloned().unwrap_or_default();
+            accounts.insert(
+                store.clone(),
+                Arc::new(AccountState::new(store, credentials, pacing)),
+            );
+        }
+        let mut client_ids = std::collections::BTreeSet::new();
+        if accounts
+            .values()
+            .any(|state| !client_ids.insert(state.credentials.client_id.as_str()))
+        {
+            return Err(PerformanceClientBuildError::SharedClientId);
+        }
         let http = Client::builder()
             .timeout(timeout)
             .connect_timeout(timeout.min(MAX_CONNECT_TIMEOUT))
@@ -550,18 +550,6 @@ impl PerformanceClient {
         }
         .build()
         .map_err(PerformanceClientBuildError::Http)?;
-        let mut client_ids = std::collections::BTreeSet::new();
-        let mut accounts = BTreeMap::new();
-        for (store, credentials) in credentials {
-            if !client_ids.insert(credentials.client_id.clone()) {
-                return Err(PerformanceClientBuildError::SharedClientId);
-            }
-            let pacing = shared_pacing.cloned().unwrap_or_default();
-            accounts.insert(
-                store.clone(),
-                Arc::new(AccountState::new(store, credentials, pacing)),
-            );
-        }
         Ok(Self {
             http,
             base_url,
@@ -571,6 +559,7 @@ impl PerformanceClient {
             global_in_flight: Arc::new(Semaphore::new(MAX_GLOBAL_IN_FLIGHT)),
             oauth_in_flight: Arc::new(Semaphore::new(MAX_OAUTH_IN_FLIGHT)),
             shared_quota: SharedQuota::from_env(),
+            budget: mcp_transport::meter::Budget::default(),
         })
     }
 
@@ -716,15 +705,10 @@ impl PerformanceClient {
         query: Vec<(&'static str, String)>,
         body: Option<Value>,
     ) -> Result<Value, PerformanceError> {
-        if !is_read_only_request_allowed(&method, path) {
-            return Err(PerformanceError::EndpointNotAllowed {
-                method,
-                path: path.to_owned(),
-            });
-        }
+        let route = Route::new(method, path)?;
         tokio::time::timeout(
             self.logical_timeout,
-            self.request_within_deadline(method, store, path, query, body),
+            self.request_within_deadline(&route, store, query, body),
         )
         .await
         .map_err(|_| PerformanceError::Timeout)?
@@ -732,9 +716,8 @@ impl PerformanceClient {
 
     async fn request_within_deadline(
         &self,
-        method: Method,
+        route: &Route<'_>,
         store: &StoreId,
-        path: &str,
         query: Vec<(&'static str, String)>,
         body: Option<Value>,
     ) -> Result<Value, PerformanceError> {
@@ -747,11 +730,11 @@ impl PerformanceClient {
 
         // Preserve fail-fast overload semantics without retaining any permit
         // while OAuth single-flight or account pacing may wait.
-        drop(self.try_request_permits(state, path)?);
+        drop(self.try_request_permits(state, route.path)?);
 
         let token = self.access_token(state).await?;
         match self
-            .request_attempt(state, method.clone(), path, &query, body.as_ref(), &token)
+            .request_attempt(state, route, &query, body.as_ref(), token.as_str())
             .await?
         {
             RequestAttempt::Complete(value) => return Ok(value),
@@ -760,15 +743,23 @@ impl PerformanceClient {
 
         if let Some(grant) = &state.grant {
             grant
-                .invalidate(&token)
+                .invalidate(token.as_str())
                 .await
                 .map_err(|_| PerformanceError::ConsentUnavailable)?;
         } else {
-            self.invalidate_token_if_current(state, &token).await;
+            self.invalidate_token_if_current(state, token.as_str())
+                .await;
         }
+        drop(token);
         let refreshed_token = self.access_token(state).await?;
         match self
-            .request_attempt(state, method, path, &query, body.as_ref(), &refreshed_token)
+            .request_attempt(
+                state,
+                route,
+                &query,
+                body.as_ref(),
+                refreshed_token.as_str(),
+            )
             .await?
         {
             RequestAttempt::Complete(value) => Ok(value),
@@ -814,8 +805,7 @@ impl PerformanceClient {
     async fn request_attempt(
         &self,
         state: &AccountState,
-        method: Method,
-        path: &str,
+        route: &Route<'_>,
         query: &[(&'static str, String)],
         body: Option<&Value>,
         token: &str,
@@ -823,7 +813,7 @@ impl PerformanceClient {
         loop {
             state.api_cooldown.check().await?;
             state.wait_until_ready().await;
-            let permits = self.try_request_permits(state, path)?;
+            let permits = self.try_request_permits(state, route.path)?;
 
             // Another ready waiter may have claimed the account slot between
             // the non-blocking readiness check and permit acquisition. Never
@@ -835,18 +825,16 @@ impl PerformanceClient {
 
             self.admit_shared_request(state, "api", MIN_REQUEST_INTERVAL)
                 .await?;
-            let endpoint = if !is_allowed_campaign_resource_path(path) {
-                path
-            } else if path.ends_with("/objects") {
-                CAMPAIGN_OBJECTS_PATH_TEMPLATE
-            } else {
-                CAMPAIGN_PRODUCTS_PATH_TEMPLATE
-            };
-            if !mcp_transport::meter::reserve("performance", state.store.0.as_str(), endpoint).await
+            if !self
+                .budget
+                .reserve("performance", state.store.0.as_str(), route.label)
+                .await
             {
                 return Err(PerformanceError::BudgetDenied);
             }
-            let response = self.send_request(&method, path, query, body, token).await?;
+            let response = self
+                .send_request(&route.method, route.path, query, body, token)
+                .await?;
             self.defer_shared_response(state, "api", &response).await?;
             if response.status() == StatusCode::UNAUTHORIZED {
                 let request_id = safe_request_id(response.headers());
@@ -871,7 +859,7 @@ impl PerformanceClient {
         body: Option<&Value>,
         token: &str,
     ) -> Result<Response, PerformanceError> {
-        let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))
+        let mut authorization = HeaderValue::from_str(&Zeroizing::new(format!("Bearer {token}")))
             .map_err(|_| PerformanceError::InvalidToken)?;
         authorization.set_sensitive(true);
         let mut request = self
@@ -893,7 +881,7 @@ impl PerformanceClient {
 
 #[derive(Deserialize)]
 struct TokenResponse {
-    access_token: String,
+    access_token: SecretToken,
     token_type: String,
     expires_in: u64,
 }

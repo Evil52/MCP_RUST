@@ -11,7 +11,7 @@ use std::{
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 const MAX_RECORD: usize = 8 * 1024 * 1024;
 const NONCE: usize = 12;
@@ -186,17 +186,22 @@ impl Vault {
     }
 }
 
+/// Transfer the plaintext allocation to its new owner, erasing rejected input.
+pub(super) fn secret_string(mut bytes: Zeroizing<Vec<u8>>) -> Result<String> {
+    String::from_utf8(std::mem::take(&mut *bytes)).map_err(|error| {
+        error.into_bytes().zeroize();
+        anyhow::anyhow!("invalid UTF-8 in tenant secret")
+    })
+}
+
 impl TokenStore for Vault {
     fn load(&self, key: &str) -> Result<Option<String>, OAuthError> {
         let data = self
             .load_bytes(&format!("ozon/{key}"))
             .map_err(|_| OAuthError::Storage)?;
-        data.map(|d| {
-            std::str::from_utf8(&d)
-                .map(str::to_owned)
-                .map_err(|_| OAuthError::Storage)
-        })
-        .transpose()
+        data.map(secret_string)
+            .transpose()
+            .map_err(|_| OAuthError::Storage)
     }
     fn save(&self, key: &str, value: Option<&str>) -> Result<(), OAuthError> {
         let name = format!("ozon/{key}");

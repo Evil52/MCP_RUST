@@ -48,7 +48,7 @@ fn app(origin: &str) -> OAuthApp {
         vec![SCOPE.into()],
     )
     .unwrap();
-    app.token_url = format!("{origin}/oauth/token");
+    Arc::get_mut(&mut app.0).unwrap().token_url = format!("{origin}/oauth/token");
     app
 }
 
@@ -87,6 +87,54 @@ fn reply(seller: &str, aud: &str, scope: &str, rotation: usize) -> Value {
 
 fn success(rotation: usize) -> (u16, String) {
     (200, reply("123", "app", SCOPE, rotation).to_string())
+}
+
+#[test]
+fn ownership_grants_share_one_application_secret() {
+    let app = app("http://127.0.0.1:1");
+    let first = grant(&app, "a", Arc::default());
+    let second = app
+        .grant(
+            "a",
+            StoreId("other-shop".into()),
+            "456",
+            Arc::new(Memory::default()),
+        )
+        .unwrap();
+    assert!(
+        std::ptr::eq(
+            first.0.app.client_secret.as_str(),
+            second.0.app.client_secret.as_str(),
+        ),
+        "one application secret must back both grants"
+    );
+    let weak = Arc::downgrade(&app.0);
+    drop(app);
+    drop(first);
+    assert!(weak.upgrade().is_some());
+    drop(second);
+    assert!(weak.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn ownership_cached_bearer_debug_does_not_expose_a_token() {
+    let memory = Arc::new(Memory::default());
+    let grant = grant(&app("http://127.0.0.1:1"), "a", Arc::clone(&memory));
+    let reply = reply("123", "app", SCOPE, 1);
+    let record = json!({
+        "binding":grant.0.key,
+        "access_token":reply["access_token"],
+        "refresh_token":reply["refresh_token"],
+        "expires_at":Utc::now().timestamp() + 7200,
+    });
+    memory
+        .save(&grant.0.key, Some(&record.to_string()))
+        .unwrap();
+    let token = grant.access_token().await.unwrap();
+    assert!(
+        !format!("{token:?}").contains("header."),
+        "bearer debug leaked a token"
+    );
 }
 
 #[test]
@@ -191,15 +239,15 @@ async fn concurrent_refresh_rotates_once_and_never_replays_on_failure() {
     let grant = grant(&app(&url), "a", Arc::default());
     grant.exchange(&state(&grant), "code").await.unwrap();
     let first = grant.access_token().await.unwrap();
-    grant.invalidate(&first).await.unwrap();
+    grant.invalidate(first.as_str()).await.unwrap();
     let clone = grant.clone();
     let (left, right) = tokio::join!(grant.access_token(), clone.access_token());
     let next = left.unwrap();
     assert_eq!(next, right.unwrap());
     assert_ne!(first, next);
-    grant.invalidate(&first).await.unwrap();
+    grant.invalidate(first.as_str()).await.unwrap();
     assert_eq!(grant.access_token().await.unwrap(), next);
-    grant.invalidate(&next).await.unwrap();
+    grant.invalidate(next.as_str()).await.unwrap();
     assert_eq!(grant.access_token().await, Err(OAuthError::ConsentRequired));
     assert_eq!(grant.access_token().await, Err(OAuthError::ConsentRequired));
     let requests = requests.try_iter().collect::<Vec<_>>();

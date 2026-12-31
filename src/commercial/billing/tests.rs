@@ -26,11 +26,10 @@ fn policy() -> Policy {
     .unwrap()
 }
 
-fn accounts() -> BTreeSet<(String, String)> {
-    BTreeSet::from([
-        ("wb".to_owned(), "one".to_owned()),
-        ("wb".to_owned(), "two".to_owned()),
-        ("ozon".to_owned(), "three".to_owned()),
+fn accounts() -> Accounts {
+    Accounts::from([
+        ("wb", BTreeSet::from(["one".to_owned(), "two".to_owned()])),
+        ("ozon", BTreeSet::from(["three".to_owned()])),
     ])
 }
 

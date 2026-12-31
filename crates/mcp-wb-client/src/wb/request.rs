@@ -178,7 +178,11 @@ impl WbClient {
             request = request.json(payload);
         }
 
-        if !mcp_transport::meter::reserve("wb", context.account, context.endpoint).await {
+        if !self
+            .budget
+            .reserve("wb", context.account, context.endpoint)
+            .await
+        {
             return Err(WbError::InvalidArguments {
                 field: "wb_budget_denied",
             });

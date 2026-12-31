@@ -6,6 +6,16 @@ const TEST_TENANT: &str = "north";
 const SLOT: &str = "synthetic/slot";
 const MESSAGE: &[u8] = b"example for an offline test";
 
+#[test]
+fn decoding_reuses_the_decrypted_allocation_and_rejects_bad_utf8() {
+    let bytes = Zeroizing::new(MESSAGE.to_vec());
+    let allocation = bytes.as_ptr();
+    let decoded = Zeroizing::new(secret_string(bytes).unwrap());
+    assert_eq!(decoded.as_bytes(), MESSAGE);
+    assert_eq!(decoded.as_ptr(), allocation);
+    assert!(secret_string(Zeroizing::new(vec![0xff])).is_err());
+}
+
 pub(in super::super) struct Fixture {
     root: PathBuf,
     dir: PathBuf,

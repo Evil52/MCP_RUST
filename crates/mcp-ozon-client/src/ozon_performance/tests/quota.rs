@@ -17,7 +17,7 @@ async fn unavailable_shared_quota_blocks_oauth_and_cached_token_api_transport() 
                 .lock()
                 .await
                 .cached = Some(CachedToken {
-                value: "test-token".to_owned(),
+                value: Arc::new(SecretToken::synthetic("test-token")),
                 refresh_at: Instant::now() + Duration::from_secs(60),
             });
         }

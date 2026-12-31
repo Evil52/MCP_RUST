@@ -3,6 +3,30 @@ use std::fs;
 use vault::tests::Fixture;
 
 #[test]
+fn dropping_the_last_client_releases_the_ledger_and_vault_lease() {
+    let fixture = Fixture::new();
+    let profile: Profile =
+        serde_json::from_str(include_str!("../../config/commercial.example.json")).unwrap();
+    let vault = Arc::new(fixture.open());
+    Meter::initialize(&vault).unwrap();
+    let weak = Arc::downgrade(&vault);
+    {
+        let meter = Meter::open(profile.billing, Accounts::new(), vault).unwrap();
+        let client = WbClient::empty(std::time::Duration::from_secs(2))
+            .with_budget(meter::Budget::new(Arc::new(meter)));
+        let last = client.clone();
+        drop(client);
+        assert!(weak.upgrade().is_some());
+        drop(last);
+    }
+    assert!(
+        weak.upgrade().is_none(),
+        "orphaned budget retained the vault and its lock"
+    );
+    drop(fixture.open());
+}
+
+#[test]
 fn live_registry_pins_identity_grants_and_cannot_switch_organizations() {
     let f = Fixture::new();
     let mut profile: Profile =
@@ -24,9 +48,9 @@ fn live_registry_pins_identity_grants_and_cannot_switch_organizations() {
     );
     assert_eq!(
         allowed_accounts(&snapshot),
-        BTreeSet::from([
-            ("ozon".into(), "north_store".into()),
-            ("wb".into(), "north_wb".into())
+        Accounts::from([
+            ("ozon", BTreeSet::from(["north_store".into()])),
+            ("wb", BTreeSet::from(["north_wb".into()]))
         ])
     );
     for updated in [

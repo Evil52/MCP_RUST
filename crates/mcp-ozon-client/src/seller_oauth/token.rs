@@ -1,13 +1,37 @@
+use std::borrow::Cow;
+
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
 use mcp_transport::bounded_body::read_bounded;
 use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use super::{OAuthError, SellerGrant, valid_value};
 
 const REFRESH_SKEW: i64 = 60;
 const MAX_TOKEN_BODY: usize = 64 * 1024;
+
+/// Move-only bearer. The last owner clears its allocation on drop.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct SecretToken(Zeroizing<String>);
+
+impl SecretToken {
+    pub(crate) fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic(value: &str) -> Self {
+        Self(Zeroizing::new(value.to_owned()))
+    }
+}
+
+impl std::fmt::Debug for SecretToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretToken([REDACTED])")
+    }
+}
 
 pub(super) enum Exchange<'a> {
     Code(&'a str),
@@ -16,26 +40,20 @@ pub(super) enum Exchange<'a> {
 
 #[derive(Deserialize)]
 struct Reply {
-    access_token: String,
-    refresh_token: String,
+    access_token: SecretToken,
+    refresh_token: Zeroizing<String>,
     expires_in: i64,
     token_type: String,
     scope: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Record {
-    binding: String,
-    access_token: String,
-    refresh_token: String,
+struct Record<'a> {
+    // Borrow during issue. Deserialization owns the key so the JSON can be wiped immediately.
+    binding: Cow<'a, str>,
+    access_token: SecretToken,
+    refresh_token: Zeroizing<String>,
     expires_at: i64,
-}
-
-impl Drop for Record {
-    fn drop(&mut self) {
-        self.access_token.zeroize();
-        self.refresh_token.zeroize();
-    }
 }
 
 #[derive(Deserialize)]
@@ -57,11 +75,11 @@ impl SellerGrant {
 
     // Only inspect credentials from Ozon's pinned TLS endpoint or authenticated
     // storage. These consistency checks do not authenticate caller-supplied JWTs.
-    fn validate(&self, record: &Record) -> Result<i64, OAuthError> {
+    fn validate(&self, record: &Record<'_>) -> Result<i64, OAuthError> {
         if record.binding != self.0.key || !valid_value(&record.refresh_token) {
             return Err(OAuthError::InvalidToken);
         }
-        let mut parts = record.access_token.split('.');
+        let mut parts = record.access_token.as_str().split('.');
         let (Some(header), Some(payload), Some(signature), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
@@ -89,7 +107,7 @@ impl SellerGrant {
         Ok(record.expires_at.min(claims.exp))
     }
 
-    fn load(&self) -> Result<Record, OAuthError> {
+    fn load(&self) -> Result<Record<'static>, OAuthError> {
         let data = Zeroizing::new(
             self.0
                 .storage
@@ -102,12 +120,12 @@ impl SellerGrant {
         serde_json::from_str(&data).map_err(|_| OAuthError::InvalidToken)
     }
 
-    fn save(&self, record: &Record) -> Result<(), OAuthError> {
+    fn save(&self, record: &Record<'_>) -> Result<(), OAuthError> {
         let data = Zeroizing::new(serde_json::to_string(record).map_err(|_| OAuthError::Storage)?);
         self.0.storage.save(&self.0.key, Some(&data))
     }
 
-    pub(super) async fn issue(&self, flow: Exchange<'_>) -> Result<String, OAuthError> {
+    pub(super) async fn issue(&self, flow: Exchange<'_>) -> Result<SecretToken, OAuthError> {
         let app = &self.0.app;
         let mut form = vec![
             ("client_id", app.client_id.as_str()),
@@ -144,7 +162,7 @@ impl SellerGrant {
         );
         let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| OAuthError::InvalidToken)?;
         let record = Record {
-            binding: self.0.key.clone(),
+            binding: Cow::Borrowed(&self.0.key),
             access_token: reply.access_token,
             refresh_token: reply.refresh_token,
             expires_at: now
@@ -160,14 +178,14 @@ impl SellerGrant {
             self.check_scopes(scopes)?;
         }
         self.save(&record)?;
-        Ok(record.access_token.clone())
+        Ok(record.access_token)
     }
 
-    pub(crate) async fn access_token(&self) -> Result<String, OAuthError> {
+    pub(crate) async fn access_token(&self) -> Result<SecretToken, OAuthError> {
         let _rotation = self.0.rotation.lock().await;
         let record = self.load()?;
         if self.validate(&record)? > Utc::now().timestamp() + REFRESH_SKEW {
-            return Ok(record.access_token.clone());
+            return Ok(record.access_token);
         }
         // A rotating refresh token may be consumed even on a timeout or
         // cancellation. Retire it durably before sending, never replay it.
@@ -179,7 +197,7 @@ impl SellerGrant {
         let _rotation = self.0.rotation.lock().await;
         let mut record = self.load()?;
         self.validate(&record)?;
-        if record.access_token == used {
+        if record.access_token.as_str() == used {
             record.expires_at = 0;
             self.save(&record)?;
         }

@@ -7,6 +7,8 @@
 mod tests;
 mod token;
 
+pub(crate) use token::SecretToken;
+
 use std::{
     collections::BTreeMap,
     fmt::{self, Write as _},
@@ -53,7 +55,9 @@ pub trait TokenStore: Send + Sync {
 }
 
 #[derive(Clone)]
-pub struct OAuthApp {
+pub struct OAuthApp(Arc<Application>);
+
+struct Application {
     client_id: String,
     client_secret: Zeroizing<String>,
     redirect_uri: String,
@@ -63,13 +67,13 @@ pub struct OAuthApp {
 }
 
 struct Binding {
-    app: OAuthApp,
+    app: Arc<Application>,
     tenant: String,
     store: StoreId,
     seller_id: String,
     key: String,
     storage: Arc<dyn TokenStore>,
-    pending: Mutex<Option<(String, Instant)>>,
+    pending: Mutex<Option<(Zeroizing<String>, Instant)>>,
     rotation: tokio::sync::Mutex<()>,
 }
 
@@ -127,14 +131,14 @@ impl OAuthApp {
             .user_agent(concat!("mcp-ozon/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| OAuthError::Configuration)?;
-        Ok(Self {
+        Ok(Self(Arc::new(Application {
             client_id,
             client_secret,
             redirect_uri,
             scopes,
             http,
             token_url: TOKEN_URL.to_owned(),
-        })
+        })))
     }
 
     pub fn grant(
@@ -153,14 +157,14 @@ impl OAuthApp {
             return Err(OAuthError::Configuration);
         }
         let binding =
-            serde_json::to_vec(&("ozon/v1", tenant, &store.0, seller_id, &self.client_id))
+            serde_json::to_vec(&("ozon/v1", tenant, &store.0, seller_id, &self.0.client_id))
                 .map_err(|_| OAuthError::Configuration)?;
         let mut key = String::with_capacity(64);
         for byte in Sha256::digest(binding) {
             write!(&mut key, "{byte:02x}").map_err(|_| OAuthError::Configuration)?;
         }
         Ok(SellerGrant(Arc::new(Binding {
-            app: self.clone(),
+            app: Arc::clone(&self.0),
             tenant: tenant.to_owned(),
             store,
             seller_id: seller_id.to_owned(),
@@ -191,9 +195,9 @@ impl SellerGrant {
     /// Issue a single-use state, replacing any previous pending consent.
     pub fn begin(&self) -> Result<String, OAuthError> {
         let app = &self.0.app;
-        let mut bytes = [0; 32];
-        getrandom::fill(&mut bytes).map_err(|_| OAuthError::State)?;
-        let nonce = URL_SAFE_NO_PAD.encode(bytes);
+        let mut bytes = Zeroizing::new([0; 32]);
+        getrandom::fill(bytes.as_mut_slice()).map_err(|_| OAuthError::State)?;
+        let nonce = Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice()));
         let mut url = Url::parse(AUTHORIZATION_URL).map_err(|_| OAuthError::Configuration)?;
         url.query_pairs_mut()
             .append_pair("response_type", "code")
@@ -210,7 +214,7 @@ impl SellerGrant {
     fn consume_state(&self, state: &str) -> Result<(), OAuthError> {
         let mut pending = self.0.pending.lock().map_err(|_| OAuthError::State)?;
         let (_, issued) = pending
-            .take_if(|(nonce, _)| nonce == state)
+            .take_if(|(nonce, _)| nonce.as_str() == state)
             .ok_or(OAuthError::State)?;
         drop(pending);
         if issued.elapsed() > STATE_TTL {

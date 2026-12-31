@@ -10,6 +10,7 @@ use std::{
 };
 
 const SLOT: &str = "reservations/v1";
+pub(super) type Accounts = BTreeMap<&'static str, BTreeSet<String>>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +81,7 @@ impl Ledger {
 }
 pub(super) struct Meter {
     policy: Policy,
-    accounts: BTreeSet<(String, String)>,
+    accounts: Accounts,
     vault: Arc<Vault>,
     ledger: Mutex<Option<Ledger>>,
 }
@@ -137,11 +138,7 @@ impl Meter {
         ensure!(vault.load_bytes(SLOT)?.is_none(), "ledger already exists");
         vault.put(SLOT, &serde_json::to_vec(&Ledger::default())?)
     }
-    pub(super) fn open(
-        policy: Policy,
-        accounts: BTreeSet<(String, String)>,
-        vault: Arc<Vault>,
-    ) -> Result<Self> {
+    pub(super) fn open(policy: Policy, accounts: Accounts, vault: Arc<Vault>) -> Result<Self> {
         policy.validate()?;
         let data = vault
             .load_bytes(SLOT)?
@@ -161,10 +158,7 @@ impl Meter {
         account: &str,
         endpoint: &str,
     ) -> Option<()> {
-        if !self
-            .accounts
-            .contains(&(market.to_owned(), account.to_owned()))
-        {
+        if !self.accounts.get(market)?.contains(account) {
             return None;
         }
         let route = format!("{market}:{endpoint}");

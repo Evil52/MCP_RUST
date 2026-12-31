@@ -1,31 +1,46 @@
-//! A single business-data egress policy per worker, installed before it accepts
-//! requests. No request parameter or task-local state can select another tenant.
-
-use std::sync::{Arc, OnceLock};
+//! Ownership follows the marketplace clients. All clients for one tenant share
+//! one ledger. Dropping the last handle releases its state and the vault lease.
+use std::{fmt, sync::Arc};
 
 pub trait Admission: Send + Sync + 'static {
     /// Persist the reservation before returning true. Failure never grants access.
     fn admit(&self, market: &str, account: &str, endpoint: &str) -> bool;
 }
 
-static POLICY: OnceLock<Arc<dyn Admission>> = OnceLock::new();
+/// Owner-operated processes may run without a meter. Commercial workers attach
+/// their policy to each transport during construction, before accepting calls.
+#[derive(Clone, Default)]
+pub struct Budget(Option<Arc<dyn Admission>>);
 
-/// Reject replacement, including an attempt to switch the live tenant.
-pub fn install(policy: Arc<dyn Admission>) -> Result<(), &'static str> {
-    POLICY
-        .set(policy)
-        .map_err(|_| "egress policy already installed")
+impl fmt::Debug for Budget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Budget")
+            .field("configured", &self.0.is_some())
+            .finish()
+    }
 }
 
-/// Legacy, owner-operated processes run without a meter. Commercial workers
-/// must install their policy at startup. Never send tokens or query strings.
-pub async fn reserve(market: &'static str, account: &str, endpoint: &str) -> bool {
-    let Some(policy) = POLICY.get() else {
-        return true;
-    };
-    let account = account.to_owned();
-    let endpoint = endpoint.to_owned();
-    tokio::task::spawn_blocking(move || policy.admit(market, &account, &endpoint))
-        .await
-        .unwrap_or(false)
+impl Budget {
+    #[must_use]
+    pub fn new(policy: Arc<dyn Admission>) -> Self {
+        Self(Some(policy))
+    }
+
+    /// The blocking storage job can outlive a cancelled request. It owns its
+    /// handle and account identifier. Routes must be static and free of user data.
+    pub async fn reserve(
+        &self,
+        market: &'static str,
+        account: &str,
+        endpoint: &'static str,
+    ) -> bool {
+        let Some(policy) = &self.0 else {
+            return true;
+        };
+        let policy = Arc::clone(policy);
+        let account = Box::<str>::from(account);
+        tokio::task::spawn_blocking(move || policy.admit(market, &account, endpoint))
+            .await
+            .unwrap_or(false)
+    }
 }

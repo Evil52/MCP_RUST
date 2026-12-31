@@ -1,7 +1,7 @@
-//! Isolated binary because the egress policy is installed once per process.
+//! Request budgets belong to clients and cover their retry loops.
 #![cfg(feature = "test-support")]
 
-use mcp_transport::meter::{Admission, install};
+use mcp_transport::meter::{Admission, Budget};
 use mcp_wb_client::wb::{
     WbError,
     test_support::{StatsPolicy, raw_http, raw_response, stats_client},
@@ -24,9 +24,9 @@ impl Admission for OneDeparture {
 #[tokio::test]
 async fn each_retry_reserves_units_and_a_denial_never_reaches_the_peer() {
     let meter = Arc::new(OneDeparture::default());
-    install(meter.clone()).unwrap();
     let (base, requests, task) = raw_http(vec![raw_response(503, "", b"{}")]);
-    let client = stats_client(&base, Duration::ZERO, StatsPolicy::Production);
+    let client = stats_client(&base, Duration::ZERO, StatsPolicy::Production)
+        .with_budget(Budget::new(Arc::clone(&meter) as Arc<dyn Admission>));
     let result = client.product_cards("account", None, json!({})).await;
     assert!(matches!(
         result,

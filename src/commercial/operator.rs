@@ -161,7 +161,7 @@ pub async fn operate(args: &[String]) -> Result<()> {
                 .context("unknown WB seller")?;
             let service = profile.wb_service_id.as_deref();
             let key = service
-                .map(|_| super::secret(&vault, "wb-service-secret"))
+                .map(|_| super::wb_service_secret(&vault))
                 .transpose()?;
             put(&vault, &wb_slot(&registry, id)?, path, |value| {
                 super::WbAccess::cloud(
