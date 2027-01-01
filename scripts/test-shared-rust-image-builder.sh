@@ -179,8 +179,8 @@ grep -Fq "./scripts/verify-codeql-check.sh \"\$GITHUB_REPOSITORY\" \"\$PR_HEAD_S
 
 # Both the locally built server and the exact, pulled release candidate must
 # boot in SaaS mode. A native binary test has a different environment.
-docker_action="$project_root/.github/actions/docker/action.yml"
-grep -Fq 'scripts/test-saas-image.py mcp-ozon:ci' "$docker_action"
+container_job="$(sed -n '/^  container:/,/^  [a-z0-9_-]*:$/p' "$ci_workflow")"
+grep -Fq 'scripts/test-saas-image.py mcp-ozon:ci' <<<"$container_job"
 grep -Fq "scripts/test-saas-image.py \"\$reference\"" <<<"$verification_job"
 
 echo "shared Rust image builder contract passed"

@@ -5,7 +5,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import textwrap
 import unittest
 from pathlib import Path
 
@@ -13,10 +12,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def ci_jobs():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    return dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)+)", workflow, re.M))
+
+
+class WorkflowReferences(unittest.TestCase):
+    def test_build_and_dependency_checks_load_no_actions_from_the_workspace(self):
+        jobs = ci_jobs()
+        for job in ("container", "dependency-security"):
+            with self.subTest(job=job):
+                references = re.findall(r"^ +(?:- )?uses: +([^\s#]+)", jobs[job], re.M)
+                self.assertTrue(references)
+                for reference in references:
+                    self.assertRegex(reference.strip("'\""), r"^(?:\$/|[\w.-]+/[\w./-]+@[0-9a-f]{40}$)")
+
+
 class SemgrepReport(unittest.TestCase):
     def test_quality_gate_imports_the_digest_pinned_job_report(self):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        jobs = dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)+)", workflow, re.M))
+        jobs = ci_jobs()
         self.assertNotRegex(jobs["analysis"], r"pip install .*semgrep")
         self.assertNotIn("semgrep.sarif", jobs["analysis"])
         scan = jobs["scan"]
@@ -68,10 +82,69 @@ exit 64
 
 
 class RuntimeImages(unittest.TestCase):
+    def test_all_release_images_are_verified_and_scanned_at_the_tested_revision(self):
+        job = ci_jobs()["container"]
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        suffixes = {"server": "", "ozon-egress": "-egress"}
+        expected = {
+            "mcp-ozon" + suffixes.get(key, f"-{key}") + ":ci": dockerfile
+            for key, dockerfile in re.findall(
+                r"^          - id: ([\w-]+)\n +context: [^\n]+\n +dockerfile: (\S+)", release, re.M
+            )
+        }
+        self.assertIn("mcp-ozon-position-db:ci", expected)
+        self.assertIn("POSITION_SCHEMA_TEST_IMAGE: mcp-ozon-position-db:ci", job)
+        script = "./scripts/ci-images.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("docker", "trivy"):
+                stub = root / name
+                stub.write_text("""#!/bin/sh
+echo "${0##*/} $*" >> "$CALLS"
+if [ "$1 $2" = "image inspect" ]; then echo "$REVISION"; fi
+exit "$STATUS"
+""")
+                stub.chmod(0o700)
+            calls = root / "calls"
+            revision = "3" * 40
+            for mode in ("build", "revision", "scan"):
+                self.assertIn(f"run: {script} {mode}\n", job)
+                cases = [(0, revision), (7, revision)]
+                if mode == "revision":
+                    cases.append((0, "4" * 40))
+                for status, actual in cases:
+                    calls.write_text("")
+                    env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", CALLS=str(calls),
+                               RELEASE_SHA=revision, REVISION=actual, STATUS=str(status))
+                    run = subprocess.run([script, mode], cwd=ROOT, env=env, timeout=10,
+                                         capture_output=True, text=True, check=False)
+                    commands = calls.read_text().splitlines()
+                    if status or actual != revision:
+                        self.assertNotEqual(run.returncode, 0)
+                        self.assertEqual(len(commands), 1)
+                        continue
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    if mode == "build":
+                        self.assertCountEqual(commands, [
+                            f"docker build --pull --build-arg MCP_RELEASE_GIT_SHA={revision} "
+                            f"--tag {image} --file {dockerfile} ."
+                            for image, dockerfile in expected.items() if image != "mcp-ozon-position-db:ci"
+                        ])
+                    elif mode == "revision":
+                        self.assertCountEqual(commands, [
+                            'docker image inspect --format {{index .Config.Labels '
+                            '"org.opencontainers.image.revision"}} ' + image for image in expected
+                        ])
+                    else:
+                        self.assertCountEqual(commands, [
+                            "trivy image --scanners vuln,secret --severity HIGH,CRITICAL "
+                            "--exit-code 1 " + image for image in expected
+                        ])
+
     def test_each_rust_runtime_requires_an_accessible_ca_bundle(self):
-        action = (ROOT / ".github/actions/docker/action.yml").read_text()
-        step = next(s for s in action.split("    - name: ") if "smoke_runtime()" in s)
-        smoke = textwrap.dedent(step.split("run: |\n", 1)[1])
+        job = ci_jobs()["container"]
+        self.assertIn("run: ./scripts/ci-images.sh binaries", job)
+        smoke = (ROOT / "scripts/ci-images.sh").read_text()
         images = {"mcp-ozon:ci", "mcp-ozon-control:ci", "mcp-ozon-position-collector:ci",
                   "mcp-ozon-report-collector:ci", "mcp-ozon-report-worker:ci",
                   "mcp-ozon-wb-automation:ci"}
@@ -105,7 +178,8 @@ docker() {
             for empty in ["", *sorted(images)]:
                 with self.subTest(empty=empty):
                     run = subprocess.run(
-                        ["bash", "-euo", "pipefail", "-c", docker + smoke], cwd=root,
+                        ["bash", "-euo", "pipefail", "-c", docker + smoke, "ci-images.sh", "binaries"],
+                        cwd=root,
                         env=dict(os.environ, EMPTY_IMAGE=empty), timeout=10,
                         check=False, capture_output=True, text=True,
                     )
