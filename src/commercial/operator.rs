@@ -122,6 +122,7 @@ pub async fn operate(args: &[String]) -> Result<()> {
     }
     let (_, registry) = profile.runtime()?;
     if matches!(args,[cmd] if cmd=="check") {
+        profile.billing.check_report_rates()?;
         println!("Valid tenant configuration. No credentials or upstream connections checked.");
         return Ok(());
     }

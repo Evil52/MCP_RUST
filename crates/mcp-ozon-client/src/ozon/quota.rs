@@ -63,7 +63,7 @@ impl OzonClient {
     /// Probe the worker's shared budget and quota without spending either.
     /// No seller credentials or marketplace traffic are involved.
     pub async fn check_departure_dependencies(&self) -> Result<(), OzonError> {
-        if !self.budget.is_available() {
+        if !self.budget.preflight().await {
             return Err(OzonError::BudgetDenied);
         }
         self.shared_quota.preflight().await?;

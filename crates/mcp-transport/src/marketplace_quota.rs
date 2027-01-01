@@ -451,6 +451,7 @@ fn bounded_millis(duration: Duration) -> Result<i64, QuotaError> {
 }
 
 fn cooldown_millis(duration: Duration) -> i64 {
+    // extend_cooldown requires at least one millisecond, even for Retry-After 0.
     let millis = duration
         .min(MAX_SHARED_COOLDOWN)
         .as_nanos()

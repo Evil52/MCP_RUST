@@ -142,6 +142,36 @@ fn profiles_fail_closed_before_network_or_secrets() {
 }
 
 #[test]
+fn check_rejects_ambiguous_wb_report_rates_without_blocking_maintenance() {
+    const LEGACY: &str = "wb:analytics:/api/v2/nm-report/downloads";
+    const STATUS: &str = "wb:analytics:GET:/api/v2/nm-report/downloads";
+    const CREATE: &str = "wb:analytics:POST:/api/v2/nm-report/downloads";
+    let rate = || json!({"units_per_request": 1, "kopecks_per_unit": 0});
+    let mut t = Temp::new();
+    t.cfg["billing"]["rates"][LEGACY] = rate();
+    let output = t.run(&["check"], false);
+    let error = String::from_utf8_lossy(&output.stderr);
+    for key in [LEGACY, STATUS, CREATE] {
+        assert!(error.contains(key), "missing {key} in {error}");
+    }
+
+    t.run(&["init"], true);
+    t.run(&["rewrap"], true);
+    let usage: Value = serde_json::from_slice(&t.run(&["usage"], true).stdout).unwrap();
+    assert_eq!(usage["monthly"]["requests"], 0);
+    t.run(&["disable"], true);
+
+    t.cfg["billing"]["rates"][STATUS] = rate();
+    t.run(&["check"], false);
+    for key in [STATUS, CREATE] {
+        t.cfg["billing"]["rates"] = json!({ (key): rate() });
+        t.run(&["check"], true);
+    }
+    t.cfg["billing"]["rates"] = json!({ (STATUS): rate(), (CREATE): rate() });
+    t.run(&["check"], true);
+}
+
+#[test]
 fn maintenance_preserves_ledger_and_rejects_wrong_token_without_disclosure() {
     let t = Temp::new();
     t.run(&["usage"], false);

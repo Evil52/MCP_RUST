@@ -35,7 +35,7 @@ pub(super) struct Vault<Lease = File> {
     keys: Vec<LessSafeKey>,
     _lease: Lease,
 }
-fn private(path: &Path, directory: bool) -> Result<()> {
+fn private(path: &Path, directory: bool) -> Result<fs::Metadata> {
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
         (if directory {
@@ -45,7 +45,7 @@ fn private(path: &Path, directory: bool) -> Result<()> {
         }) && metadata.permissions().mode().trailing_zeros() >= 6,
         "expected private, non-symlink tenant state (0700) or key file (0600)"
     );
-    Ok(())
+    Ok(metadata)
 }
 
 pub(super) fn secret_bytes(path: &Path, max: usize) -> Result<RecordBytes> {
@@ -182,6 +182,18 @@ impl Vault {
             .encode(Sha256::digest(slot.as_bytes()));
         format!("{id}.sealed")
     }
+    /// Metadata only. A complete authenticated read is still required on open.
+    pub(super) fn record_size(&self, slot: &str) -> Result<usize> {
+        let metadata = private(&self.dir.join(Self::name(slot)), false)?;
+        let len = usize::try_from(metadata.len())?;
+        let overhead = NONCE + AES_256_GCM.tag_len();
+        ensure!(
+            len > overhead && len <= sealed_limit(),
+            "invalid record size"
+        );
+        Ok(len - overhead)
+    }
+
     pub(super) fn open(location: Location<'_>) -> Result<Self> {
         Self::try_open(location)?.context("tenant is already in use; stop its worker first")
     }

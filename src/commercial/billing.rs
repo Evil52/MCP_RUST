@@ -80,6 +80,12 @@ impl Ledger {
     }
 
     fn persist(&mut self, vault: &Vault) -> Result<()> {
+        // Only initialization may create the first snapshot. Never silently
+        // replace a missing or truncated ledger from stale in-memory state.
+        ensure!(
+            vault.record_size(SLOT)? == self.persisted_bytes,
+            "billing snapshot size changed"
+        );
         let bytes = serde_json::to_vec(&self)?;
         vault.put(SLOT, &bytes)?;
         self.persisted_bytes = bytes.len();
@@ -143,6 +149,19 @@ pub(super) struct Meter {
     ledger: Mutex<Option<Ledger>>,
 }
 impl Policy {
+    /// Keep historical tariffs readable for usage, key rotation and shutdown.
+    pub(super) fn check_report_rates(&self) -> Result<()> {
+        use mcp_wb_client::wb::recent_policy::{REPORT_CREATE_LABEL, REPORT_STATUS_LABEL};
+
+        const LEGACY: &str = "wb:analytics:/api/v2/nm-report/downloads";
+        ensure!(
+            !self.rates.contains_key(LEGACY),
+            "Remove obsolete billing rate {LEGACY}. Set wb:{REPORT_STATUS_LABEL} if you check \
+             report status and wb:{REPORT_CREATE_LABEL} if you create reports."
+        );
+        Ok(())
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             !self.version.is_empty()
@@ -374,6 +393,23 @@ impl Ledger {
     }
 }
 impl Admission for Meter {
+    fn storage_available(&self) -> bool {
+        // The atomic rename may publish a different size during the stat.
+        // Compare lengths only for a stable snapshot. Never hold the ledger
+        // lock across filesystem access or wait on an in-progress fsync.
+        let expected = || {
+            self.ledger
+                .try_lock()
+                .ok()?
+                .as_ref()
+                .map(|ledger| ledger.persisted_bytes)
+        };
+        let before = expected();
+        self.vault
+            .record_size(SLOT)
+            .is_ok_and(|bytes| before.is_none_or(|size| bytes == size) || expected() != before)
+    }
+
     fn is_available(&self) -> bool {
         // A reservation in progress is not a storage failure. Never block the
         // async probe on synchronous encryption or fsync.

@@ -71,6 +71,62 @@ async fn ledger_io_failure_withdraws_readiness_but_normal_budget_denials_do_not(
 }
 
 #[tokio::test]
+async fn missing_snapshot_withdraws_readiness_before_any_attempt_without_writing() {
+    let f = Fixture::new();
+    let meter = Arc::new(provision(&f, policy()));
+    let app = router(&meter, SharedQuota::from_env());
+    assert_eq!(probe(&app, "/readyz").await, StatusCode::OK);
+    let path = f.record(SLOT);
+    let saved = path.with_extension("saved");
+    fs::rename(&path, &saved).unwrap();
+    assert_eq!(probe(&app, "/livez").await, StatusCode::OK);
+    for route in ["/readyz", "/health"] {
+        assert_eq!(probe(&app, route).await, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    assert!(!path.exists());
+    fs::rename(saved, &path).unwrap();
+    assert_eq!(probe(&app, "/readyz").await, StatusCode::OK);
+    assert!(persisted(&meter).entries.is_empty());
+}
+
+#[tokio::test]
+async fn shortened_snapshot_is_detected_before_dispatch_and_never_replaced() {
+    let f = Fixture::new();
+    let meter = Arc::new(provision(&f, policy()));
+    let app = router(&meter, SharedQuota::from_env());
+    assert!(meter.admit("wb", "one", FREE));
+    let path = f.record(SLOT);
+    let len = fs::metadata(&path).unwrap().len() - 1;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(len)
+        .unwrap();
+    assert_eq!(
+        probe(&app, "/readyz").await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(!meter.admit("wb", "one", FREE));
+    assert_eq!(fs::metadata(path).unwrap().len(), len);
+}
+
+#[test]
+fn missing_snapshot_is_never_recreated_by_a_reservation() {
+    let f = Fixture::new();
+    let meter = provision(&f, policy());
+    assert!(meter.admit("wb", "one", FREE));
+    let path = f.record(SLOT);
+    let saved = path.with_extension("saved");
+    fs::rename(&path, &saved).unwrap();
+    assert!(!meter.admit("wb", "one", FREE));
+    assert!(!path.exists());
+    fs::rename(saved, &path).unwrap();
+    assert!(!meter.is_available());
+    assert_eq!(persisted(&meter).entries[0].total.requests, 1);
+}
+
+#[tokio::test]
 async fn unavailable_quota_withdraws_readiness_without_a_reservation() {
     let f = Fixture::new();
     let meter = Arc::new(provision(&f, policy()));

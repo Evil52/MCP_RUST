@@ -12,6 +12,11 @@ pub trait Admission: Send + Sync + 'static {
         true
     }
 
+    /// Read-only metadata check. Only called on a bounded blocking worker.
+    fn storage_available(&self) -> bool {
+        true
+    }
+
     /// Check a policy that does not require compensation on a pre-send veto.
     fn admit(&self, market: &str, account: &str, endpoint: &str) -> bool;
 
@@ -70,7 +75,8 @@ impl Reservation {
 struct Lane {
     policy: Arc<dyn Admission>,
     writer: Arc<Mutex<()>>,
-    // The health check never touches the file or waits for the async permit.
+    // A slow metadata probe must neither hold nor wait for the writer.
+    probe: Arc<Mutex<()>>,
     // This lock protects a single timestamp and never spans I/O or an await.
     started: std::sync::Mutex<Option<Instant>>,
 }
@@ -198,6 +204,7 @@ impl Budget {
         Self(Some(Arc::new(Lane {
             policy,
             writer: Arc::new(Mutex::new(())),
+            probe: Arc::new(Mutex::new(())),
             started: std::sync::Mutex::new(None),
         })))
     }
@@ -205,6 +212,26 @@ impl Budget {
     #[must_use]
     pub fn is_available(&self) -> bool {
         self.0.as_deref().is_none_or(Lane::is_available)
+    }
+
+    /// Check the snapshot without reading or rewriting the ledger. A timed-out
+    /// caller leaves the permit with the worker until the filesystem returns.
+    pub async fn preflight(&self) -> bool {
+        let Some(lane) = &self.0 else {
+            return true;
+        };
+        if !lane.is_available() {
+            return false;
+        }
+        let permit = Arc::clone(&lane.probe).lock_owned().await;
+        let policy = Arc::clone(&lane.policy);
+        let available = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            policy.storage_available()
+        })
+        .await
+        .unwrap_or(false);
+        available && lane.is_available()
     }
 
     pub async fn reserve(
@@ -236,8 +263,8 @@ mod tests {
         calls: AtomicUsize,
     }
 
-    impl Admission for Slow {
-        fn admit(&self, _: &str, _: &str, _: &str) -> bool {
+    impl Slow {
+        fn wait_first(&self) {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 self.entered.notify_one();
                 self.resume
@@ -246,8 +273,51 @@ mod tests {
                     .recv_timeout(Duration::from_secs(5))
                     .unwrap();
             }
+        }
+    }
+
+    impl Admission for Slow {
+        fn admit(&self, _: &str, _: &str, _: &str) -> bool {
+            self.wait_first();
             true
         }
+    }
+
+    #[tokio::test]
+    async fn cancelled_storage_probe_stays_bounded_without_holding_the_writer() {
+        struct SlowProbe(Slow);
+        impl Admission for SlowProbe {
+            fn storage_available(&self) -> bool {
+                self.0.wait_first();
+                true
+            }
+            fn admit(&self, _: &str, _: &str, _: &str) -> bool {
+                true
+            }
+        }
+
+        let (send, receive) = mpsc::channel();
+        let probe = Arc::new(SlowProbe(Slow {
+            entered: Notify::new(),
+            resume: Mutex::new(receive),
+            calls: AtomicUsize::new(0),
+        }));
+        let budget = Budget::new(Arc::clone(&probe) as Arc<dyn Admission>);
+        tokio::select! {
+            () = probe.0.entered.notified() => {}
+            value = budget.preflight() => panic!("probe ended before release: {value}"),
+        }
+        for _ in 0..32 {
+            tokio::select! {
+                biased;
+                value = budget.preflight() => panic!("unexpected probe result: {value}"),
+                () = std::future::ready(()) => {}
+            }
+        }
+        assert!(budget.reserve("wb", "one", "/test").await);
+        send.send(()).unwrap();
+        assert!(budget.preflight().await);
+        assert_eq!(probe.0.calls.load(Ordering::SeqCst), 2);
     }
 
     async fn cancelled_writer() -> (Budget, Arc<Slow>, mpsc::Sender<()>) {
