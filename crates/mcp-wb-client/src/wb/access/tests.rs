@@ -294,3 +294,69 @@ async fn denied_order_feed_leaves_the_service_slot_for_another_seller() {
         Err(WbError::LocalRateLimited { .. })
     ));
 }
+
+#[tokio::test]
+async fn expired_access_at_dispatch_keeps_the_budget_and_local_interval_free() {
+    use crate::wb::{AttemptContext, TokioInstant, bearer_authorization};
+    use mcp_transport::meter::{Admission, Budget, Reservation};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Charges(AtomicUsize);
+    impl Admission for Charges {
+        fn admit(&self, _: &str, _: &str, _: &str) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+
+        fn prepare(
+            self: Arc<Self>,
+            market: &'static str,
+            account: Box<str>,
+            endpoint: &'static str,
+        ) -> Option<Reservation> {
+            self.admit(market, &account, endpoint).then(|| {
+                Reservation::reversible(move || {
+                    self.0.fetch_sub(1, Ordering::SeqCst);
+                    true
+                })
+            })
+        }
+    }
+
+    // Model an already validated request whose authorization expired while waiting.
+    let mut access = binding(4);
+    access.policy.expires_at = 0;
+    let charges = Arc::new(Charges(AtomicUsize::new(0)));
+    let c = client(access).with_budget(Budget::new(Arc::clone(&charges) as Arc<dyn Admission>));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!(
+        "http://{}{SELLER_WAREHOUSES_PATH}",
+        listener.local_addr().unwrap()
+    );
+    let policy = EndpointPolicy::for_request(&Method::GET, SELLER_WAREHOUSES_PATH).unwrap();
+    let context = AttemptContext {
+        account: "store",
+        deadline: TokioInstant::now() + Duration::from_secs(3),
+        method: &Method::GET,
+        endpoint: policy.label,
+        request_class: policy.request_class,
+        limiter: &c.limiters["store"],
+        url: &url,
+        authorization: &bearer_authorization(&c.accounts["store"].token).unwrap(),
+        payload: None,
+    };
+    assert!(matches!(
+        c.request_attempt(context, 1, false).await,
+        Err(WbError::InvalidArguments { field: "wb_access" })
+    ));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(charges.0.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        context.limiter.ready_in(context.request_class).await,
+        Duration::ZERO
+    );
+}

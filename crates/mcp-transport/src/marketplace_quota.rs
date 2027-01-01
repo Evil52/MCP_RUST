@@ -1,6 +1,6 @@
 //! Cross-process marketplace departure and cooldown coordination.
 //!
-//! The database contains only opaque quota keys and deadlines. A reservation is
+//! The database contains only opaque keys, expiring tickets and deadlines. A reservation is
 //! spent immediately before a wire attempt and is never refunded on cancellation.
 //! This module schedules traffic; it never authorizes a marketplace operation.
 
@@ -14,7 +14,9 @@ use std::{
     time::Duration,
 };
 
-use crate::meter::Charge;
+mod metered;
+
+use crate::meter::{Charge, Reservation};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use mcp_storage::SupervisedClient;
 use serde::Deserialize;
@@ -28,7 +30,7 @@ use tokio_postgres::{Config, GenericClient};
 
 const DATABASE_ENV: &str = "MCP_MARKETPLACE_QUOTA_DATABASE_URL";
 const REQUIRED_ENV: &str = "MCP_MARKETPLACE_QUOTA_REQUIRED";
-const OPERATION_TIMEOUT: Duration = Duration::from_secs(6);
+pub(crate) const OPERATION_TIMEOUT: Duration = Duration::from_secs(6);
 const CONNECT_COOLDOWN: Duration = Duration::from_secs(5);
 const MAX_DELAY_MILLIS: u128 = 86_400_000;
 /// Longest vendor-directed cooldown written to the shared departure table.
@@ -254,15 +256,37 @@ impl SharedQuota {
 
     /// A read-only schema/privilege probe; consumes no vendor allowance.
     pub async fn preflight(&self) -> Result<(), QuotaError> {
+        const CHECK_PRIVILEGES: &str = "
+            SELECT has_function_privilege(current_user, 'marketplace_quota.try_acquire(text,bigint)', 'EXECUTE')
+               AND has_function_privilege(current_user, 'marketplace_quota.extend_cooldown(text,bigint)', 'EXECUTE')
+               AND has_function_privilege(current_user, 'marketplace_quota.try_hold(text)', 'EXECUTE')
+               AND has_function_privilege(current_user, 'marketplace_quota.release_hold(text,text)', 'EXECUTE')";
         let Some(database) = self.database()? else {
             return Ok(());
         };
-        timeout(OPERATION_TIMEOUT, Box::pin(async {
-            let client = database.connection().await?.acquire().await.map_err(|_| QuotaError::Unavailable)?;
-            let row = client.query_one("SELECT has_function_privilege(current_user, 'marketplace_quota.try_acquire(text,bigint)', 'EXECUTE') AND has_function_privilege(current_user, 'marketplace_quota.extend_cooldown(text,bigint)', 'EXECUTE')", &[]).await.map_err(|_| QuotaError::Unavailable)?;
-            drop(client);
-            if row.get::<_, bool>(0) { Ok(()) } else { Err(QuotaError::Unavailable) }
-        })).await.map_err(|_| QuotaError::Unavailable)?
+        timeout(
+            OPERATION_TIMEOUT,
+            Box::pin(async {
+                let client = database
+                    .connection()
+                    .await?
+                    .acquire()
+                    .await
+                    .map_err(|_| QuotaError::Unavailable)?;
+                let row = client
+                    .query_one(CHECK_PRIVILEGES, &[])
+                    .await
+                    .map_err(|_| QuotaError::Unavailable)?;
+                drop(client);
+                if row.try_get(0).map_err(|_| QuotaError::Unavailable)? {
+                    Ok(())
+                } else {
+                    Err(QuotaError::Unavailable)
+                }
+            }),
+        )
+        .await
+        .map_err(|_| QuotaError::Unavailable)?
     }
 
     pub async fn admit(&self, key: &QuotaKey, interval: Duration) -> Result<(), QuotaError> {
@@ -294,8 +318,17 @@ impl SharedQuota {
         slots: &[(&QuotaKey, Duration)],
         charge: Charge<'_>,
     ) -> Result<bool, QuotaError> {
+        Ok(self.prepare_metered(slots, charge).await?.is_some())
+    }
+
+    /// Keep a one-shot reversal until the last local pre-dispatch gate.
+    pub async fn prepare_metered(
+        &self,
+        slots: &[(&QuotaKey, Duration)],
+        charge: Charge<'_>,
+    ) -> Result<Option<Reservation>, QuotaError> {
         let Some(database) = self.database()? else {
-            return Ok(charge.reserve().await);
+            return Ok(charge.prepare().await);
         };
         if slots.is_empty() {
             return Err(QuotaError::Unavailable);
@@ -304,7 +337,7 @@ impl SharedQuota {
             && !charge.is_metered()
         {
             self.admit(key, *interval).await?;
-            return Ok(true);
+            return Ok(Some(Reservation::unmetered()));
         }
         timeout(OPERATION_TIMEOUT, Box::pin(database.reserve(slots, charge)))
             .await
@@ -363,10 +396,11 @@ async fn acquire_slot(
         )
         .await
         .map_err(|_| QuotaError::Unavailable)?;
-    match row
-        .try_get::<_, i64>(0)
-        .map_err(|_| QuotaError::Unavailable)?
-    {
+    check_wait(row.try_get(0).map_err(|_| QuotaError::Unavailable)?)
+}
+
+const fn check_wait(wait: i64) -> Result<(), QuotaError> {
+    match wait {
         0 => Ok(()),
         wait if wait > 0 => Err(QuotaError::Limited {
             retry_after: Duration::from_millis(wait.unsigned_abs()),
@@ -390,40 +424,6 @@ async fn extend_slot(
 }
 
 impl DatabaseQuota {
-    async fn reserve(
-        &self,
-        slots: &[(&QuotaKey, Duration)],
-        charge: Charge<'_>,
-    ) -> Result<bool, QuotaError> {
-        let mut client = self
-            .connection()
-            .await?
-            .acquire()
-            .await
-            .map_err(|_| QuotaError::Unavailable)?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|_| QuotaError::Unavailable)?;
-        // try_acquire locks each row until commit. Dropping this transaction
-        // rolls back every provisional slot on contention, denial or timeout.
-        for &(key, interval) in slots {
-            acquire_slot(&tx, key, bounded_millis(interval)?).await?;
-        }
-        if !charge.reserve().await {
-            tx.rollback().await.map_err(|_| QuotaError::Unavailable)?;
-            return Ok(false);
-        }
-        // No OAuth or HTTP under the lock. Timestamp after durable local I/O.
-        // On an uncertain commit fail closed and retain the ledger charge.
-        for &(key, interval) in slots {
-            extend_slot(&tx, key, bounded_millis(interval)?).await?;
-        }
-        tx.commit().await.map_err(|_| QuotaError::Unavailable)?;
-        drop(client);
-        Ok(true)
-    }
-
     async fn connection(&self) -> Result<&SupervisedClient, QuotaError> {
         self.connection
             .get_or_try_init(|| async {

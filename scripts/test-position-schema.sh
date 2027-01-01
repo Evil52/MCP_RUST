@@ -86,23 +86,35 @@ assert_marketplace_quota_contract() {
         AND NOT has_schema_privilege(role_name,'marketplace_quota','CREATE')
         AND NOT has_table_privilege(role_name,'marketplace_quota.departures',
           'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+        AND NOT has_any_column_privilege(role_name,'marketplace_quota.departures',
+          'SELECT,INSERT,UPDATE,REFERENCES')
         AND has_function_privilege(role_name,
           'marketplace_quota.try_acquire(text,bigint)','EXECUTE')
         AND has_function_privilege(role_name,
           'marketplace_quota.extend_cooldown(text,bigint)','EXECUTE')
+        AND has_function_privilege(role_name,
+          'marketplace_quota.try_hold(text)','EXECUTE')
+        AND has_function_privilege(role_name,
+          'marketplace_quota.release_hold(text,text)','EXECUTE')
       ) FROM allowed_roles
     ) AND (
       SELECT bool_and(
         NOT has_schema_privilege(role_name,'marketplace_quota','USAGE,CREATE')
         AND NOT has_table_privilege(role_name,'marketplace_quota.departures',
           'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+        AND NOT has_any_column_privilege(role_name,'marketplace_quota.departures',
+          'SELECT,INSERT,UPDATE,REFERENCES')
         AND NOT has_function_privilege(role_name,
           'marketplace_quota.try_acquire(text,bigint)','EXECUTE')
         AND NOT has_function_privilege(role_name,
           'marketplace_quota.extend_cooldown(text,bigint)','EXECUTE')
+        AND NOT has_function_privilege(role_name,
+          'marketplace_quota.try_hold(text)','EXECUTE')
+        AND NOT has_function_privilege(role_name,
+          'marketplace_quota.release_hold(text,text)','EXECUTE')
       ) FROM denied_roles
     ) AND (
-      SELECT count(*)=2
+      SELECT count(*)=4
         AND bool_and(prosecdef AND proconfig=ARRAY['search_path=pg_catalog'])
       FROM routines
     ) AND NOT EXISTS (
@@ -758,6 +770,7 @@ control_writer_psql=(
 )
 docker exec "$container" /usr/local/bin/migrate-position-db >/dev/null
 assert_marketplace_quota_contract "fresh database" "${admin_psql[@]}"
+"${admin_psql[@]}" --command "$(cat "$project_root/tests/marketplace_quota_holds.sql")" >/dev/null
 
 # Two independent application roles share a durable marketplace budget.
 # Use the existing disposable fixture, including its real startup health check.
@@ -1173,6 +1186,8 @@ migration_admin_psql=(
   --file /opt/mcp-ozon/migrations/030_ozon_reconciled_launch_completion.sql >/dev/null
 "${migration_admin_psql[@]}" \
   --file /opt/mcp-ozon/migrations/032_marketplace_shared_quotas.sql >/dev/null
+"${migration_admin_psql[@]}" \
+  --file /opt/mcp-ozon/migrations/060_marketplace_quota_holds.sql >/dev/null
 # Reapplying an additive migration is required to converge an existing volume
 # without changing the exposed contract or broadening the reader role.
 "${migration_admin_psql[@]}" \
@@ -1188,7 +1203,10 @@ migration_admin_psql=(
 " >/dev/null
 "${migration_admin_psql[@]}" \
   --file /opt/mcp-ozon/migrations/032_marketplace_shared_quotas.sql >/dev/null
+"${migration_admin_psql[@]}" \
+  --file /opt/mcp-ozon/migrations/060_marketplace_quota_holds.sql >/dev/null
 assert_marketplace_quota_contract "existing-volume migration" "${migration_admin_psql[@]}"
+"${migration_admin_psql[@]}" --command "$(cat "$project_root/tests/marketplace_quota_holds.sql")" >/dev/null
 quota_survived_migration="$({ "${migration_admin_psql[@]}" --tuples-only --no-align \
   --command "SELECT marketplace_quota.try_acquire(repeat('a',64),1)>0"; } | tr -d '[:space:]')"
 if [[ "$quota_survived_migration" != t ]]; then

@@ -2,7 +2,7 @@
 use super::vault::{MAX_RECORD, Vault};
 use anyhow::{Context as _, Result, ensure};
 use chrono::{Datelike as _, NaiveDate, Utc};
-use mcp_transport::meter::Admission;
+use mcp_transport::meter::{Admission, Reservation};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -86,6 +86,37 @@ impl Ledger {
         Ok(())
     }
 
+    fn retract(
+        &mut self,
+        date: NaiveDate,
+        account: &str,
+        route: &str,
+        policy: &Policy,
+    ) -> Option<()> {
+        let delta = policy.charge(route)?;
+        let index = self.entries.iter().position(|row| {
+            row.day == date
+                && row.account == account
+                && row.route == route
+                && row.version == policy.version
+        })?;
+        let previous = self.entries[index].total;
+        let remaining = Totals {
+            requests: previous.requests.checked_sub(delta.requests)?,
+            units: previous.units.checked_sub(delta.units)?,
+            kopecks: previous.kopecks.checked_sub(delta.kopecks)?,
+        };
+        if remaining.requests == 0 {
+            if remaining.units != 0 || remaining.kopecks != 0 {
+                return None;
+            }
+            self.entries.remove(index);
+        } else {
+            self.entries[index].total = remaining;
+        }
+        Some(())
+    }
+
     fn totals(&self, date: NaiveDate) -> Option<(Totals, Totals)> {
         let mut daily = Totals::default();
         let mut monthly = Totals::default();
@@ -164,6 +195,27 @@ impl Meter {
         ensure!(vault.load_bytes(SLOT)?.is_none(), "ledger already exists");
         vault.put(SLOT, &serde_json::to_vec(&Ledger::default())?)
     }
+    fn retract(&self, date: NaiveDate, market: &str, account: &str, endpoint: &str) -> bool {
+        let route = format!("{market}:{endpoint}");
+        let Ok(mut guard) = self.ledger.lock() else {
+            return false;
+        };
+        let Some(ledger) = guard.as_mut() else {
+            return false;
+        };
+        if ledger
+            .retract(date, account, &route, &self.policy)
+            .is_none()
+            || ledger.persist(&self.vault).is_err()
+        {
+            *guard = None;
+            drop(guard);
+            tracing::error!("billing reversal failed; outbound requests disabled");
+            return false;
+        }
+        true
+    }
+
     fn reserve_at(
         &self,
         date: NaiveDate,
@@ -330,6 +382,21 @@ impl Admission for Meter {
             Err(std::sync::TryLockError::WouldBlock) => true,
             Err(std::sync::TryLockError::Poisoned(_)) => false,
         }
+    }
+
+    fn prepare(
+        self: Arc<Self>,
+        market: &'static str,
+        account: Box<str>,
+        endpoint: &'static str,
+    ) -> Option<Reservation> {
+        // Keep the original day and immutable tariff even if the veto arrives
+        // after midnight. Only this receipt can reverse this one reservation.
+        let date = Utc::now().date_naive();
+        self.reserve_at(date, market, &account, endpoint)?;
+        Some(Reservation::reversible(move || {
+            self.retract(date, market, &account, endpoint)
+        }))
     }
 
     fn admit(&self, market: &str, account: &str, endpoint: &str) -> bool {

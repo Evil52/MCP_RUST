@@ -167,3 +167,125 @@ fn usage_warns_before_capacity_and_an_oversized_write_preserves_the_last_snapsho
     assert!(!meter.is_available());
     assert!(meter.vault.load_bytes(SLOT).unwrap().unwrap().as_slice() == bytes.as_slice());
 }
+
+#[tokio::test]
+#[ignore = "requires isolated position PostgreSQL"]
+async fn readiness_during_reservation_does_not_wait_for_billing_storage() {
+    use mcp_transport::marketplace_quota::QuotaKey;
+    use std::sync::mpsc;
+    use tokio::{sync::Notify, time::timeout};
+    struct Barrier {
+        entered: Notify,
+        resume: Mutex<mpsc::Receiver<()>>,
+        actual: Arc<Meter>,
+    }
+    impl Admission for Barrier {
+        fn admit(&self, market: &str, account: &str, endpoint: &str) -> bool {
+            self.entered.notify_one();
+            self.resume
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            self.actual.admit(market, account, endpoint)
+        }
+    }
+    let db = std::env::var("POSITION_REPOSITORY_TEST_COLLECTOR_URL").unwrap();
+    let first = SharedQuota::from_database_url(&db);
+    let other = SharedQuota::from_database_url(&db);
+    let f = Fixture::new();
+    let meter = Arc::new(provision(&f, policy()));
+    let app = router(&meter, first.clone());
+    let control = router(&meter, other);
+    let before = probe(&app, "/readyz").await;
+    assert_eq!(before, StatusCode::OK);
+    assert_eq!(probe(&control, "/readyz").await, StatusCode::OK);
+    let (release, rx) = mpsc::channel();
+    let barrier = Arc::new(Barrier {
+        entered: Notify::new(),
+        resume: Mutex::new(rx),
+        actual: Arc::clone(&meter),
+    });
+    let budget = Budget::new(Arc::clone(&barrier) as Arc<dyn Admission>);
+    let key = QuotaKey::wb_service("55555555-5555-4555-8555-555555555555", "api").unwrap();
+    let slots = [(&key, Duration::from_secs(1))];
+    let (admitted, (delayed, healthy)) = tokio::join!(
+        first.admit_metered(&slots, budget.charge("wb", "one", FREE)),
+        async {
+            timeout(Duration::from_secs(3), barrier.entered.notified())
+                .await
+                .unwrap();
+
+            let (delayed, healthy) =
+                tokio::join!(probe(&app, "/readyz"), probe(&control, "/readyz"));
+
+            release.send(()).unwrap();
+            (delayed, healthy)
+        }
+    );
+    assert!(admitted.unwrap());
+    assert_eq!(healthy, StatusCode::OK);
+    assert_eq!(delayed, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn confirmed_veto_reverses_one_exact_charge_and_preserves_other_buckets() {
+    let f = Fixture::new();
+    let mut paid = policy();
+    paid.allow_paid = true;
+    let meter = Arc::new(provision(&f, paid));
+    let budget = Budget::new(Arc::clone(&meter) as Arc<dyn Admission>);
+    assert!(budget.reserve("wb", "one", PAID).await);
+    assert!(budget.reserve("wb", "two", FREE).await);
+    let reversed = {
+        let receipt = budget.charge("wb", "one", PAID).prepare().await.unwrap();
+        assert_eq!(persisted(&meter).entries[0].total.requests, 2);
+        receipt.cancel_before_send().await
+    };
+    assert!(reversed);
+    let ledger = persisted(&meter);
+    assert_eq!(ledger.entries.len(), 2);
+    let remaining = ledger.entries[0].total;
+    assert_eq!(
+        (remaining.requests, remaining.units, remaining.kopecks),
+        (1, 2, 10)
+    );
+    assert_eq!(ledger.entries[1].account, "two");
+    assert!(
+        budget
+            .charge("ozon", "three", FREE)
+            .prepare()
+            .await
+            .unwrap()
+            .cancel_before_send()
+            .await
+    );
+    assert_eq!(persisted(&meter).entries.len(), 2);
+    // An ambiguous outcome must stay charged, including across restart.
+    drop(budget.charge("wb", "one", PAID).prepare().await.unwrap());
+    drop(budget);
+    drop(meter);
+    let restarted = Meter::open(policy(), accounts(), Arc::new(f.open())).unwrap();
+    assert_eq!(persisted(&restarted).entries[0].total.kopecks, 20);
+}
+
+#[tokio::test]
+async fn failed_reversal_withdraws_readiness_and_keeps_the_last_durable_charge() {
+    let f = Fixture::new();
+    let meter = Arc::new(provision(&f, policy()));
+    let budget = Budget::new(Arc::clone(&meter) as Arc<dyn Admission>);
+    let path = f.record(SLOT);
+    let saved = path.with_extension("saved");
+    let reversed = {
+        let receipt = budget.charge("wb", "one", FREE).prepare().await.unwrap();
+        fs::rename(&path, &saved).unwrap();
+        fs::create_dir(&path).unwrap();
+        receipt.cancel_before_send().await
+    };
+    assert!(!reversed);
+    fs::remove_dir(&path).unwrap();
+    fs::rename(saved, &path).unwrap();
+    assert!(!budget.is_available());
+    assert!(!budget.reserve("wb", "one", FREE).await);
+    assert_eq!(persisted(&meter).entries[0].total.requests, 1);
+}

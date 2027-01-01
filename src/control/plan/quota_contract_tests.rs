@@ -17,6 +17,21 @@ async fn runtime_contract_allows_only_exact_shared_quota_functions() {
         .unwrap();
     let connection = tokio::spawn(connection);
     for mutation in [
+        "GRANT SELECT (hold_id) ON marketplace_quota.departures TO control_writer",
+        "REVOKE EXECUTE ON FUNCTION marketplace_quota.try_hold(text) FROM control_writer",
+        "ALTER FUNCTION marketplace_quota.release_hold(text,text) SECURITY INVOKER",
+        "ALTER FUNCTION marketplace_quota.try_hold(text) RESET search_path",
+        "DROP FUNCTION marketplace_quota.try_hold(text); \
+         CREATE FUNCTION marketplace_quota.try_hold(quota_key text) \
+         RETURNS TABLE (wrong_column text, wait_ms bigint) \
+         LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog \
+         AS 'SELECT NULL::text, 1::bigint'; \
+         GRANT EXECUTE ON FUNCTION marketplace_quota.try_hold(text) TO control_writer",
+        "DROP FUNCTION marketplace_quota.release_hold(text,text); \
+         CREATE FUNCTION marketplace_quota.release_hold(text,text) \
+         RETURNS SETOF boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog \
+         AS 'SELECT false'; \
+         GRANT EXECUTE ON FUNCTION marketplace_quota.release_hold(text,text) TO control_writer",
         "CREATE FUNCTION marketplace_quota.unexpected_control_entry(text,bigint) \
          RETURNS bigint LANGUAGE sql AS 'SELECT 0::bigint'; \
          GRANT EXECUTE ON FUNCTION marketplace_quota.unexpected_control_entry(text,bigint) TO control_writer",
