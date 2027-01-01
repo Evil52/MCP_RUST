@@ -1,4 +1,6 @@
-use std::time::Duration;
+use mcp_transport::meter::Charge;
+use std::time::{Duration, Instant};
+use tokio::sync::MutexGuard;
 
 use reqwest::StatusCode;
 
@@ -19,7 +21,55 @@ pub(super) fn response_cooldown(
     }
 }
 
+/// Keep the local gates provisional while the shared quota and budget are
+/// checked. Cancellation and a refused charge drop both guards unchanged.
+pub(super) struct Departure<'a> {
+    general: MutexGuard<'a, Instant>,
+    specific: Option<MutexGuard<'a, Instant>>,
+}
+
+impl Departure<'_> {
+    pub(super) fn commit(mut self) {
+        let now = Instant::now();
+        *self.general = now + super::MIN_REQUEST_INTERVAL;
+        if let Some(deadline) = self.specific.as_deref_mut() {
+            *deadline = now + ANALYTICS_REQUEST_INTERVAL;
+        }
+    }
+}
+
+impl super::RateLimiter {
+    pub(super) async fn try_reserve_for(&self, path: &str) -> Result<Departure<'_>, Duration> {
+        let general = self.next_allowed.lock().await;
+        let specific = if path == ANALYTICS_DATA_PATH {
+            Some(self.analytics_next_allowed.lock().await)
+        } else if super::policy::is_search_path(path) {
+            Some(self.search_next_allowed.lock().await)
+        } else {
+            None
+        };
+        let latest = specific
+            .as_deref()
+            .map_or(*general, |next| (*next).max(*general));
+        let wait = latest.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            return Err(wait);
+        }
+        Ok(Departure { general, specific })
+    }
+}
+
 impl OzonClient {
+    /// Probe the worker's shared budget and quota without spending either.
+    /// No seller credentials or marketplace traffic are involved.
+    pub async fn check_departure_dependencies(&self) -> Result<(), OzonError> {
+        if !self.budget.is_available() {
+            return Err(OzonError::BudgetDenied);
+        }
+        self.shared_quota.preflight().await?;
+        Ok(())
+    }
+
     #[must_use]
     pub fn with_shared_quota(mut self, quota: SharedQuota) -> Self {
         self.shared_quota = quota;
@@ -30,33 +80,26 @@ impl OzonClient {
         &self,
         client_id: &str,
         path: &str,
+        charge: Charge<'_>,
     ) -> Result<(), OzonError> {
-        if !self.shared_quota.is_enabled() {
-            return Ok(());
+        let accepted = if self.shared_quota.is_enabled() {
+            let key = QuotaKey::ozon_seller(client_id, "api")?;
+            let general = (&key, SHARED_REQUEST_INTERVAL);
+            let bucket = seller_bucket(path);
+            if bucket == "api" {
+                self.shared_quota.admit_metered(&[general], charge).await?
+            } else {
+                let scoped = QuotaKey::ozon_seller(client_id, bucket)?;
+                self.shared_quota
+                    .admit_metered(&[(&scoped, ANALYTICS_REQUEST_INTERVAL), general], charge)
+                    .await?
+            }
+        } else {
+            charge.reserve().await
+        };
+        if !accepted {
+            return Err(OzonError::BudgetDenied);
         }
-        if path == ANALYTICS_DATA_PATH || super::policy::is_search_path(path) {
-            self.shared_quota
-                .admit(
-                    &QuotaKey::ozon_seller(
-                        client_id,
-                        if super::policy::is_search_path(path) {
-                            "search_analytics"
-                        } else {
-                            "analytics"
-                        },
-                    )?,
-                    ANALYTICS_REQUEST_INTERVAL,
-                )
-                .await?;
-        }
-        // Generic admission must be the last await before wire dispatch. The
-        // Analytics lookup can block on another process's database row lock.
-        self.shared_quota
-            .admit(
-                &QuotaKey::ozon_seller(client_id, "api")?,
-                SHARED_REQUEST_INTERVAL,
-            )
-            .await?;
         Ok(())
     }
 
@@ -67,18 +110,22 @@ impl OzonClient {
         delay: Duration,
     ) -> Result<(), OzonError> {
         if self.shared_quota.is_enabled() {
-            let bucket = if path == ANALYTICS_DATA_PATH {
-                "analytics"
-            } else if super::policy::is_search_path(path) {
-                "search_analytics"
-            } else {
-                "api"
-            };
+            let bucket = seller_bucket(path);
             self.shared_quota
                 .defer(&QuotaKey::ozon_seller(client_id, bucket)?, delay)
                 .await?;
         }
         Ok(())
+    }
+}
+
+fn seller_bucket(path: &str) -> &'static str {
+    if path == ANALYTICS_DATA_PATH {
+        "analytics"
+    } else if super::policy::is_search_path(path) {
+        "search_analytics"
+    } else {
+        "api"
     }
 }
 

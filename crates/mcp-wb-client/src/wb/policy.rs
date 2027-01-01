@@ -527,3 +527,16 @@ impl ClientPolicy {
         }
     }
 }
+
+#[test]
+fn every_wb_operation_has_a_distinct_meter_key() {
+    let mut keys = std::collections::BTreeSet::new();
+    for policy in READ_ONLY_ENDPOINT_ALLOWLIST
+        .iter()
+        .chain(super::coverage_policy::ENDPOINTS)
+        .chain(super::operational_policy::ENDPOINTS)
+        .chain(super::recent_policy::ENDPOINTS)
+    {
+        assert!(keys.insert(policy.label), "duplicate key {}", policy.label);
+    }
+}

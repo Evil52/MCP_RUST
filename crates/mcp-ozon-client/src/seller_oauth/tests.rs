@@ -370,3 +370,57 @@ async fn token_endpoint_failures_never_include_opaque_values_or_retry() {
         assert_eq!(grant.access_token().await, Err(OAuthError::ConsentRequired));
     }
 }
+
+#[tokio::test]
+#[ignore = "requires the isolated reporting PostgreSQL fixture"]
+async fn cooldown_arriving_during_oauth_refresh_prevents_dispatch() {
+    use mcp_transport::{
+        marketplace_quota::{QuotaError, QuotaKey, SharedQuota},
+        test_support::mock_http_with_hook,
+    };
+    let db = std::env::var("POSITION_REPOSITORY_TEST_COLLECTOR_URL").unwrap();
+    let peer = SharedQuota::from_database_url(&db);
+    peer.preflight().await.unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let (entered, refresh) = tokio::sync::oneshot::channel();
+    let mut entered = Some(entered);
+    let (url, auth) = mock_http_with_hook(vec![success(1), success(2)], move |index| {
+        if index == 1 {
+            entered.take().unwrap().send(()).unwrap();
+            wait.recv_timeout(TIMEOUT).unwrap();
+        }
+    });
+    let grant = grant(&app(&url), "a", Arc::default());
+    grant.exchange(&state(&grant), "code").await.unwrap();
+    grant
+        .invalidate(grant.access_token().await.unwrap().as_str())
+        .await
+        .unwrap();
+    let wire = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local = Origin::fixture(&format!("http://{}", wire.local_addr().unwrap())).unwrap();
+    let seller = OzonClient::oauth_at(local, TIMEOUT, BTreeMap::from([(store(), grant)]))
+        .unwrap()
+        .with_shared_quota(SharedQuota::from_database_url(&db));
+    let key = QuotaKey::ozon_seller("123", "api").unwrap();
+    let change = async {
+        tokio::time::timeout(TIMEOUT, refresh)
+            .await
+            .unwrap()
+            .unwrap();
+        peer.defer(&key, Duration::from_secs(10)).await.unwrap();
+        release.send(()).unwrap();
+    };
+    let id = store();
+    let request = async {
+        tokio::select! {
+            response=seller.post(&id,"/v3/product/list",json!({}))=>response,
+            _=wire.accept()=>panic!("request ignored a cooldown installed during token refresh"),
+        }
+    };
+    let (result, ()) = tokio::join!(request, change);
+    assert!(matches!(
+        result,
+        Err(OzonError::SharedQuota(QuotaError::Limited { .. }))
+    ));
+    assert_eq!(auth.try_iter().count(), 2);
+}

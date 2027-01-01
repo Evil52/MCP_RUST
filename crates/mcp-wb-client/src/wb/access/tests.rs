@@ -249,3 +249,48 @@ async fn wire_headers_are_sensitive_and_bound_to_registered_service_only() {
         task.join().unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "requires the isolated reporting PostgreSQL fixture"]
+async fn denied_order_feed_leaves_the_service_slot_for_another_seller() {
+    use mcp_transport::{
+        marketplace_quota::SharedQuota,
+        meter::{Admission, Budget},
+    };
+    struct Limit(bool);
+    impl Admission for Limit {
+        fn admit(&self, _: &str, _: &str, _: &str) -> bool {
+            self.0
+        }
+    }
+    let db = std::env::var("POSITION_REPOSITORY_TEST_COLLECTOR_URL").unwrap();
+    let (base, requests, task) = raw_http(vec![raw_response(200, "", b"{}")]);
+    let build = |sid, allow| {
+        let mut c = client(binding_for(4, sid));
+        c.base_urls = BaseUrls::for_test(&base, &base);
+        c.with_shared_quota(SharedQuota::from_database_url(&db))
+            .with_budget(Budget::new(Arc::new(Limit(allow))))
+    };
+    let a = build(SID, false);
+    let b = build(OTHER, true);
+    let now = chrono::Utc::now();
+    let query = serde_json::from_value(json!({
+        "date_from":(now-chrono::Duration::hours(2)).to_rfc3339(),
+        "date_to":(now-chrono::Duration::hours(1)).to_rfc3339()
+    }))
+    .unwrap();
+    assert!(matches!(
+        a.order_feed("store", &query).await,
+        Err(WbError::InvalidArguments {
+            field: "wb_budget_denied"
+        })
+    ));
+    assert!(requests.try_recv().is_err());
+    b.order_feed("store", &query).await.unwrap();
+    task.join().unwrap();
+    assert_eq!(requests.try_iter().count(), 1);
+    assert!(matches!(
+        a.order_feed("store", &query).await,
+        Err(WbError::LocalRateLimited { .. })
+    ));
+}

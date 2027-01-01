@@ -69,6 +69,30 @@ impl PerformanceClient {
         self
     }
 
+    pub(super) async fn admit_api_request(
+        &self,
+        state: &AccountState,
+        route: &'static str,
+    ) -> Result<(), PerformanceError> {
+        state.api_cooldown.check().await?;
+        let charge = self
+            .budget
+            .charge("performance", state.store.0.as_str(), route);
+        let accepted = if self.shared_quota.is_enabled() {
+            let key = QuotaKey::ozon_performance(&state.credentials.client_id, "api")?;
+            self.shared_quota
+                .admit_metered(&[(&key, super::MIN_REQUEST_INTERVAL)], charge)
+                .await?
+        } else {
+            charge.reserve().await
+        };
+        if !accepted {
+            return Err(PerformanceError::BudgetDenied);
+        }
+        // A sibling may have been throttled while the charge was being saved.
+        state.api_cooldown.check().await
+    }
+
     pub(super) async fn admit_shared_request(
         &self,
         state: &AccountState,

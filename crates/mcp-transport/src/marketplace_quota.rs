@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 
+use crate::meter::Charge;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use mcp_storage::SupervisedClient;
 use serde::Deserialize;
@@ -23,7 +24,7 @@ use tokio::{
     sync::{Mutex, OnceCell},
     time::{Instant, timeout},
 };
-use tokio_postgres::Config;
+use tokio_postgres::{Config, GenericClient};
 
 const DATABASE_ENV: &str = "MCP_MARKETPLACE_QUOTA_DATABASE_URL";
 const REQUIRED_ENV: &str = "MCP_MARKETPLACE_QUOTA_REQUIRED";
@@ -278,28 +279,36 @@ impl SharedQuota {
                     .acquire()
                     .await
                     .map_err(|_| QuotaError::Unavailable)?;
-                let row = client
-                    .query_one(
-                        "SELECT marketplace_quota.try_acquire($1, $2)",
-                        &[&key.0, &millis],
-                    )
-                    .await
-                    .map_err(|_| QuotaError::Unavailable)?;
-                drop(client);
-                match row
-                    .try_get::<_, i64>(0)
-                    .map_err(|_| QuotaError::Unavailable)?
-                {
-                    0 => Ok(()),
-                    wait if wait > 0 => Err(QuotaError::Limited {
-                        retry_after: Duration::from_millis(wait.unsigned_abs()),
-                    }),
-                    _ => Err(QuotaError::Unavailable),
-                }
+                acquire_slot(&*client, key, millis).await
             }),
         )
         .await
         .map_err(|_| QuotaError::Unavailable)?
+    }
+
+    /// False means the budget refused the attempt. Shared limits and backend
+    /// failures remain distinct errors. Acquire narrower buckets before the
+    /// seller-wide one, in the same order across all workers.
+    pub async fn admit_metered(
+        &self,
+        slots: &[(&QuotaKey, Duration)],
+        charge: Charge<'_>,
+    ) -> Result<bool, QuotaError> {
+        let Some(database) = self.database()? else {
+            return Ok(charge.reserve().await);
+        };
+        if slots.is_empty() {
+            return Err(QuotaError::Unavailable);
+        }
+        if let [(key, interval)] = slots
+            && !charge.is_metered()
+        {
+            self.admit(key, *interval).await?;
+            return Ok(true);
+        }
+        timeout(OPERATION_TIMEOUT, Box::pin(database.reserve(slots, charge)))
+            .await
+            .map_err(|_| QuotaError::Unavailable)?
     }
 
     /// Extends the shared deadline after a vendor throttle response. It cannot
@@ -326,15 +335,7 @@ impl SharedQuota {
                     .acquire()
                     .await
                     .map_err(|_| QuotaError::Unavailable)?;
-                client
-                    .query_one(
-                        "SELECT marketplace_quota.extend_cooldown($1, $2)",
-                        &[&key.0, &millis],
-                    )
-                    .await
-                    .map_err(|_| QuotaError::Unavailable)?;
-                drop(client);
-                Ok(())
+                extend_slot(&*client, key, millis).await
             }),
         )
         .await
@@ -350,7 +351,79 @@ impl SharedQuota {
     }
 }
 
+async fn acquire_slot(
+    db: &(impl GenericClient + Sync),
+    key: &QuotaKey,
+    millis: i64,
+) -> Result<(), QuotaError> {
+    let row = db
+        .query_one(
+            "SELECT marketplace_quota.try_acquire($1, $2)",
+            &[&key.0, &millis],
+        )
+        .await
+        .map_err(|_| QuotaError::Unavailable)?;
+    match row
+        .try_get::<_, i64>(0)
+        .map_err(|_| QuotaError::Unavailable)?
+    {
+        0 => Ok(()),
+        wait if wait > 0 => Err(QuotaError::Limited {
+            retry_after: Duration::from_millis(wait.unsigned_abs()),
+        }),
+        _ => Err(QuotaError::Unavailable),
+    }
+}
+
+async fn extend_slot(
+    db: &(impl GenericClient + Sync),
+    key: &QuotaKey,
+    millis: i64,
+) -> Result<(), QuotaError> {
+    db.query_one(
+        "SELECT marketplace_quota.extend_cooldown($1, $2)",
+        &[&key.0, &millis],
+    )
+    .await
+    .map_err(|_| QuotaError::Unavailable)?;
+    Ok(())
+}
+
 impl DatabaseQuota {
+    async fn reserve(
+        &self,
+        slots: &[(&QuotaKey, Duration)],
+        charge: Charge<'_>,
+    ) -> Result<bool, QuotaError> {
+        let mut client = self
+            .connection()
+            .await?
+            .acquire()
+            .await
+            .map_err(|_| QuotaError::Unavailable)?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|_| QuotaError::Unavailable)?;
+        // try_acquire locks each row until commit. Dropping this transaction
+        // rolls back every provisional slot on contention, denial or timeout.
+        for &(key, interval) in slots {
+            acquire_slot(&tx, key, bounded_millis(interval)?).await?;
+        }
+        if !charge.reserve().await {
+            tx.rollback().await.map_err(|_| QuotaError::Unavailable)?;
+            return Ok(false);
+        }
+        // No OAuth or HTTP under the lock. Timestamp after durable local I/O.
+        // On an uncertain commit fail closed and retain the ledger charge.
+        for &(key, interval) in slots {
+            extend_slot(&tx, key, bounded_millis(interval)?).await?;
+        }
+        tx.commit().await.map_err(|_| QuotaError::Unavailable)?;
+        drop(client);
+        Ok(true)
+    }
+
     async fn connection(&self) -> Result<&SupervisedClient, QuotaError> {
         self.connection
             .get_or_try_init(|| async {

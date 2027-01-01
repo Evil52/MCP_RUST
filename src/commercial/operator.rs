@@ -1,6 +1,6 @@
 //! Maintenance commands are local to the operator, never exposed as MCP tools.
 use super::{
-    Meter, Profile, allowed_accounts, read_profile,
+    Meter, Profile, billing, read_profile,
     vault::{Vault, secret_bytes},
 };
 use crate::config::{AccessRegistry, StoreId};
@@ -128,13 +128,10 @@ pub async fn operate(args: &[String]) -> Result<()> {
     if matches!(args, [cmd] if cmd == "usage") {
         // Ledger publication is an atomic rename. Readers observe one complete
         // committed record while only the leased worker can reserve funds.
-        let snapshot = Vault::snapshot(&profile.tenant, &profile.state_dir, &profile.key_file)?;
-        let meter = Meter::open(
-            profile.billing,
-            allowed_accounts(&registry),
-            std::sync::Arc::new(snapshot),
-        )?;
-        println!("{}", meter.usage()?);
+        let snapshot = Vault::snapshot(profile.location())?;
+        let report =
+            billing::usage_at(&snapshot, &profile.billing, chrono::Utc::now().date_naive())?;
+        println!("{report}");
         return Ok(());
     }
     let vault = profile.vault()?;

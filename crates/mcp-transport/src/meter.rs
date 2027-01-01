@@ -3,6 +3,11 @@
 use std::{fmt, sync::Arc};
 
 pub trait Admission: Send + Sync + 'static {
+    /// False only for a failed dependency, never for a normal policy denial.
+    fn is_available(&self) -> bool {
+        true
+    }
+
     /// Persist the reservation before returning true. Failure never grants access.
     fn admit(&self, market: &str, account: &str, endpoint: &str) -> bool;
 }
@@ -20,10 +25,50 @@ impl fmt::Debug for Budget {
     }
 }
 
+/// A borrowed, single-use charge. Constructing it performs no I/O.
+pub struct Charge<'a> {
+    budget: &'a Budget,
+    market: &'static str,
+    account: &'a str,
+    endpoint: &'static str,
+}
+
+impl Charge<'_> {
+    pub(crate) const fn is_metered(&self) -> bool {
+        self.budget.0.is_some()
+    }
+
+    pub async fn reserve(self) -> bool {
+        self.budget
+            .reserve(self.market, self.account, self.endpoint)
+            .await
+    }
+}
+
 impl Budget {
+    #[must_use]
+    pub const fn charge<'a>(
+        &'a self,
+        market: &'static str,
+        account: &'a str,
+        endpoint: &'static str,
+    ) -> Charge<'a> {
+        Charge {
+            budget: self,
+            market,
+            account,
+            endpoint,
+        }
+    }
+
     #[must_use]
     pub fn new(policy: Arc<dyn Admission>) -> Self {
         Self(Some(policy))
+    }
+
+    #[must_use]
+    pub fn is_available(&self) -> bool {
+        self.0.as_deref().is_none_or(Admission::is_available)
     }
 
     /// The blocking storage job can outlive a cancelled request. It owns its

@@ -51,19 +51,12 @@ impl OzonClient {
             && RETRY_POLICY.allows_attempt(attempt)
             && !policy::is_search_path(path);
         let queue_analytics = pacing_mode == AnalyticsPacingMode::Queue || attempt > 1;
-        let _permits = self
-            .acquire_request_permits(limiter, path, queue_analytics)
-            .await
-            .map_err(AttemptFailure::terminal)?;
         let request_trace = RequestTrace {
             store,
             endpoint: path,
             started_at: Instant::now(),
             attempt,
         };
-        self.admit_shared_request(&credentials.client_id, path)
-            .await
-            .map_err(AttemptFailure::terminal)?;
         let url = self.origin.url(path);
         let request = match payload {
             Some(payload) => self.http.post(url).json(payload),
@@ -83,9 +76,15 @@ impl OzonClient {
                 None,
             )
         };
-        if !self.budget.reserve("ozon", store.0.as_str(), path).await {
-            return Err(AttemptFailure::terminal(OzonError::BudgetDenied));
-        }
+        let (_permits, slot) = self
+            .acquire_request_permits(limiter, path, queue_analytics)
+            .await
+            .map_err(AttemptFailure::terminal)?;
+        let charge = self.budget.charge("ozon", store.0.as_str(), path);
+        self.admit_shared_request(&credentials.client_id, path, charge)
+            .await
+            .map_err(AttemptFailure::terminal)?;
+        slot.commit();
         let response = request.send().await;
 
         let mut response = match response {

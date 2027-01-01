@@ -95,3 +95,28 @@ async fn shared_pacer_orders_reads_around_an_exclusive_write_boundary() {
     tokio::time::advance(Duration::from_secs(5)).await;
     assert!(reader.await.unwrap());
 }
+
+#[tokio::test]
+async fn refused_performance_budget_leaves_the_local_pacer_ready() {
+    use mcp_transport::meter::{Admission, Budget};
+    struct Closed;
+    impl Admission for Closed {
+        fn admit(&self, _: &str, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+    let mut client = PerformanceClient::new_for_test(
+        "http://127.0.0.1:1",
+        Duration::from_secs(2),
+        credentials(),
+    )
+    .with_budget(Budget::new(Arc::new(Closed)));
+    client.interval = Duration::from_secs(60);
+    let state = &client.accounts[&StoreId::from("shop")];
+    let route = Route::new(Method::GET, CAMPAIGNS_PATH).unwrap();
+    let result = client
+        .request_attempt(state, &route, &[], None, "cached")
+        .await;
+    assert!(matches!(result, Err(PerformanceError::BudgetDenied)));
+    assert!(state.try_claim_request_slot(Duration::from_secs(1)).await);
+}

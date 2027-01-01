@@ -262,3 +262,70 @@ fn invalid_policy_and_arithmetic_overflow_do_not_grant_requests() {
     let m = provision(&f, p);
     assert!(!m.admit("wb", "one", FREE));
 }
+
+fn snapshot_at(f: &Fixture, profile: &Policy, date: NaiveDate) -> serde_json::Value {
+    usage_at(&f.snapshot(), profile, date).unwrap()
+}
+
+#[test]
+fn usage_tracks_the_lease_owners_limits_even_when_the_version_is_unchanged() {
+    let f = Fixture::new();
+    let current = provision(&f, policy());
+    let date = day("2026-03-12");
+    for _ in 0..85 {
+        assert!(current.reserve_at(date, "wb", "one", FREE).is_some());
+    }
+    let updated = || Policy {
+        max_daily_requests: 200,
+        ..policy()
+    };
+    let configured = updated();
+    let before = snapshot_at(&f, &configured, date);
+    assert_eq!(before["daily"]["requests"], 85);
+    assert_eq!(before["at_least_80_percent"], true);
+    assert_eq!(before["active_policy"]["max_daily_requests"], 100);
+    assert_eq!(before["active_policy"]["version"], "test-1");
+    assert_eq!(before["policy_matches_profile"], false);
+    drop(current);
+    let stopped = snapshot_at(&f, &configured, date);
+    assert_eq!(stopped["daily"]["requests"], 85);
+    assert_eq!(stopped["at_least_80_percent"], serde_json::Value::Null);
+    assert_eq!(stopped["active_policy"], serde_json::Value::Null);
+    assert_eq!(stopped["policy_matches_profile"], serde_json::Value::Null);
+    let _next = Meter::open(updated(), accounts(), Arc::new(f.open())).unwrap();
+    let after = snapshot_at(&f, &configured, date);
+    assert_eq!(after["daily"]["requests"], 85);
+    assert_eq!(after["at_least_80_percent"], false);
+    assert_eq!(after["active_policy"]["max_daily_requests"], 200);
+    assert_eq!(after["policy_matches_profile"], true);
+}
+
+#[test]
+fn concurrent_usage_sees_a_whole_nonempty_ledger_across_each_replacement() {
+    let f = Fixture::new();
+    let configured = policy();
+    let meter = provision(&f, policy());
+    let date = day("2026-03-12");
+    assert!(meter.reserve_at(date, "wb", "one", FREE).is_some());
+    let gate = Barrier::new(2);
+    for old in 1..=16 {
+        let report = thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                gate.wait();
+                snapshot_at(&f, &configured, date)
+            });
+            gate.wait();
+            assert!(meter.reserve_at(date, "wb", "one", FREE).is_some());
+            reader.join().unwrap()
+        });
+        let calls = report["daily"]["requests"].as_u64().unwrap();
+        assert!(calls == old || calls == old + 1);
+        assert_eq!(report["monthly"]["requests"], calls);
+        assert_eq!(report["reservations"].as_array().unwrap().len(), 1);
+        assert_eq!(report["reservations"][0]["total"]["requests"], calls);
+        assert_eq!(report["reservations"][0]["total"]["units"], calls);
+    }
+    assert_eq!(snapshot_at(&f, &configured, date)["daily"]["requests"], 17);
+}
+
+mod departure;

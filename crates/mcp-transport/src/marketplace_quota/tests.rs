@@ -126,3 +126,142 @@ async fn capped_cooldowns_are_counted_before_reaching_the_database() {
         .expect("the counter is always exported");
     assert!(value.parse::<u64>().unwrap() > before);
 }
+
+mod metered {
+    use super::*;
+    use crate::meter::{Admission, Budget};
+
+    #[derive(Default)]
+    struct Counter(AtomicU64);
+
+    impl Admission for Counter {
+        fn admit(&self, _: &str, _: &str, _: &str) -> bool {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+    }
+
+    fn database() -> SharedQuota {
+        let url = std::env::var("POSITION_REPOSITORY_TEST_COLLECTOR_URL").unwrap();
+        SharedQuota::from_database_url(&url)
+    }
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    #[tokio::test]
+    async fn broken_backend_refuses_before_charging() {
+        let counter = Arc::new(Counter::default());
+        let budget = Budget::new(Arc::clone(&counter) as Arc<dyn Admission>);
+        let key = QuotaKey::ozon_seller("backend-failure", "api").unwrap();
+        let quota = SharedQuota::from_database_url("invalid");
+        assert_eq!(
+            quota
+                .admit_metered(&[(&key, LONG)], budget.charge("ozon", "a", "/test"))
+                .await,
+            Err(QuotaError::Unavailable)
+        );
+        assert_eq!(counter.0.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated reporting PostgreSQL fixture"]
+    async fn independent_workers_charge_only_the_winner_and_roll_back_partial_admission() {
+        let a = database();
+        let b = database();
+        let counter = Arc::new(Counter::default());
+        let budget = Budget::new(Arc::clone(&counter) as Arc<dyn Admission>);
+        let key = QuotaKey::ozon_seller("metered-worker-race", "api").unwrap();
+        let general = [(&key, LONG)];
+        let charge = || budget.charge("ozon", "a", "/test");
+        let results: [_; 2] = tokio::join!(
+            a.admit_metered(&general, charge()),
+            b.admit_metered(&general, charge())
+        )
+        .into();
+        assert!(results.contains(&Ok(true)));
+        assert!(
+            results
+                .iter()
+                .any(|r| matches!(r, Err(QuotaError::Limited { .. })))
+        );
+        let specific = QuotaKey::ozon_seller("metered-worker-race", "analytics").unwrap();
+        let slots = [(&specific, LONG), (&key, LONG)];
+        assert!(matches!(
+            a.admit_metered(&slots, charge()).await,
+            Err(QuotaError::Limited { .. })
+        ));
+        b.admit(&specific, LONG).await.unwrap();
+        assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            b.admit_metered(&[], charge()).await,
+            Err(QuotaError::Unavailable)
+        );
+        let other = QuotaKey::ozon_seller("metered-independent", "api").unwrap();
+        let both = [
+            (&other, LONG),
+            (
+                &QuotaKey::ozon_seller("metered-independent", "analytics").unwrap(),
+                LONG,
+            ),
+        ];
+        assert_eq!(b.admit_metered(&both, charge()).await, Ok(true));
+        for (used, _) in both {
+            assert!(matches!(
+                a.admit(used, LONG).await,
+                Err(QuotaError::Limited { .. })
+            ));
+        }
+        assert_eq!(counter.0.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated reporting PostgreSQL fixture"]
+    async fn cancelled_durable_reservation_is_not_refunded_but_never_publishes_a_departure() {
+        use std::sync::mpsc;
+        use tokio::sync::Notify;
+        struct Pending {
+            recorded: Notify,
+            release: std::sync::Mutex<mpsc::Receiver<()>>,
+            done: Notify,
+        }
+        impl Admission for Pending {
+            fn admit(&self, _: &str, _: &str, _: &str) -> bool {
+                self.recorded.notify_one();
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                self.done.notify_one();
+                true
+            }
+        }
+        let (send, recv) = mpsc::channel();
+        let pending = Arc::new(Pending {
+            recorded: Notify::new(),
+            release: std::sync::Mutex::new(recv),
+            done: Notify::new(),
+        });
+        let budget = Budget::new(Arc::clone(&pending) as Arc<dyn Admission>);
+        let a = database();
+        let b = database();
+        let key = QuotaKey::ozon_performance("pending-cancellation", "api").unwrap();
+        let slots = [(&key, LONG)];
+        let mut attempt =
+            Box::pin(a.admit_metered(&slots, budget.charge("performance", "a", "/test")));
+        tokio::select! {
+            ()=pending.recorded.notified()=>{},
+            res=&mut attempt=>panic!("reservation ended before release: {res:?}"),
+        }
+        drop(attempt);
+        send.send(()).unwrap();
+        timeout(OPERATION_TIMEOUT, pending.done.notified())
+            .await
+            .unwrap();
+        b.admit(&key, LONG).await.unwrap();
+        assert!(matches!(
+            a.admit(&key, LONG).await,
+            Err(QuotaError::Limited { .. })
+        ));
+    }
+}

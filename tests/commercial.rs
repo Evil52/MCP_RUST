@@ -161,6 +161,8 @@ fn maintenance_preserves_ledger_and_rejects_wrong_token_without_disclosure() {
     assert!(!String::from_utf8_lossy(&report.stdout).contains("synthetic-private-value"));
     let parsed: Value = serde_json::from_slice(&report.stdout).unwrap();
     assert_eq!(parsed["monthly"]["requests"], 0);
+    assert_eq!(parsed["active_policy"], Value::Null);
+    assert_eq!(parsed["at_least_80_percent"], Value::Null);
     t.run(&["disable"], true);
     assert!(t.root.join("north/DISABLED").is_file());
 }
@@ -237,11 +239,7 @@ fn malformed_standby_never_falls_back_to_on_premise() {
     }
 }
 
-#[test]
-fn standby_takes_over_only_after_the_active_process_exits() {
-    let (t, addr, _) = provision_worker();
-    let mut active = Worker(t.server().spawn().unwrap());
-    drop(wait_for_listener(&mut active, addr));
+fn waiting_standby(t: &Temp) -> Worker {
     let event = t.root.join("standby.log");
     let mut standby = Worker(
         t.server()
@@ -262,7 +260,83 @@ fn standby_takes_over_only_after_the_active_process_exits() {
         assert!(start.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(40));
     }
+    standby
+}
+
+fn terminate(worker: &mut Worker) {
+    assert!(
+        Command::new("kill")
+            .arg("-TERM")
+            .arg(worker.0.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let start = Instant::now();
+    loop {
+        if let Some(status) = worker.0.try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "expected clean SIGTERM exit, got {status}"
+            );
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "SIGTERM timeout");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn sigterm_stops_waiting_standby_before_handover() {
+    let (t, addr, _) = provision_worker();
+    let mut active = Worker(t.server().spawn().unwrap());
+    drop(wait_for_listener(&mut active, addr));
+    let mut standby = waiting_standby(&t);
+    terminate(&mut standby);
     assert!(active.0.try_wait().unwrap().is_none());
+    drop(active);
+    t.run(&["rewrap"], true);
+    assert!(TcpStream::connect(addr).is_err());
+}
+
+#[tokio::test]
+async fn sigterm_cancels_handover_and_releases_the_lease_during_quota_preflight() {
+    let (t, addr, _) = provision_worker();
+    let quota = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let db = quota.local_addr().unwrap();
+    let mut standby = Worker(
+        t.server()
+            .arg("--standby")
+            .env(
+                "MCP_MARKETPLACE_QUOTA_DATABASE_URL",
+                format!("postgresql://report_collector@{db}/test"),
+            )
+            .spawn()
+            .unwrap(),
+    );
+    // Keep the accepted PostgreSQL connection open without answering startup.
+    let (_pending, _) = tokio::time::timeout(Duration::from_secs(5), quota.accept())
+        .await
+        .expect("standby did not reach quota preflight")
+        .unwrap();
+    t.run(&["rewrap"], false);
+    terminate(&mut standby);
+    t.run(&["rewrap"], true);
+    assert!(TcpStream::connect(addr).is_err());
+}
+
+#[test]
+fn standby_takes_over_only_after_the_active_process_exits() {
+    let (mut t, addr, _) = provision_worker();
+    t.cfg["billing"]["max_daily_requests"] = json!(100);
+    let mut active = Worker(t.server().spawn().unwrap());
+    drop(wait_for_listener(&mut active, addr));
+    let mut standby = waiting_standby(&t);
+    assert!(active.0.try_wait().unwrap().is_none());
+    t.cfg["billing"]["max_daily_requests"] = json!(200);
+    let before: Value = serde_json::from_slice(&t.run(&["usage"], true).stdout).unwrap();
+    assert_eq!(before["active_policy"]["max_daily_requests"], 100);
+    assert_eq!(before["policy_matches_profile"], false);
     drop(active);
     let mut socket = wait_for_listener(&mut standby, addr);
     socket
@@ -280,9 +354,15 @@ Connection: close
     let mut response = String::new();
     socket.read_to_string(&mut response).unwrap();
     assert_probe_status(&response, StatusCode::OK);
+    let after: Value = serde_json::from_slice(&t.run(&["usage"], true).stdout).unwrap();
+    assert_eq!(after["active_policy"]["max_daily_requests"], 200);
+    assert_eq!(after["policy_matches_profile"], true);
     t.run(&["rewrap"], false);
     t.run(&["disable"], true);
     drop(standby);
+    let stopped: Value = serde_json::from_slice(&t.run(&["usage"], true).stdout).unwrap();
+    assert_eq!(stopped["active_policy"], Value::Null);
+    assert_eq!(stopped["at_least_80_percent"], Value::Null);
     let result = t.server().arg("--standby").output().unwrap();
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("tenant disabled"));

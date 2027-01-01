@@ -148,33 +148,9 @@ impl RateLimiter {
         self.wait_until_ready_for("").await;
     }
 
-    /// Atomically consumes a departure after network permits are available.
-    /// A competing ready caller may win the race; the loser releases its
-    /// permits and returns to the readiness phase.
+    #[cfg(test)]
     async fn try_claim_for(&self, path: &str) -> Result<(), Duration> {
-        let now = Instant::now();
-        let mut next_allowed = self.next_allowed.lock().await;
-        let mut analytics_next_allowed = if path == ANALYTICS_DATA_PATH {
-            Some(self.analytics_next_allowed.lock().await)
-        } else if policy::is_search_path(path) {
-            Some(self.search_next_allowed.lock().await)
-        } else {
-            None
-        };
-        let general_wait = next_allowed.saturating_duration_since(now);
-        let analytics_wait = analytics_next_allowed
-            .as_deref()
-            .map_or(Duration::ZERO, |next| next.saturating_duration_since(now));
-        let wait = general_wait.max(analytics_wait);
-        if !wait.is_zero() {
-            return Err(wait);
-        }
-        *next_allowed = now + MIN_REQUEST_INTERVAL;
-        if let Some(next_allowed) = analytics_next_allowed.as_deref_mut() {
-            *next_allowed = now + ANALYTICS_REQUEST_INTERVAL;
-        }
-        drop(analytics_next_allowed);
-        drop(next_allowed);
+        self.try_reserve_for(path).await?.commit();
         Ok(())
     }
 
@@ -578,7 +554,13 @@ impl OzonClient {
         limiter: &'a RateLimiter,
         path: &str,
         queue_analytics: bool,
-    ) -> Result<(SemaphorePermit<'a>, SemaphorePermit<'a>), OzonError> {
+    ) -> Result<
+        (
+            (SemaphorePermit<'a>, SemaphorePermit<'a>),
+            quota::Departure<'a>,
+        ),
+        OzonError,
+    > {
         loop {
             let wait = limiter.ready_in_for(path).await;
             if !wait.is_zero() {
@@ -604,8 +586,8 @@ impl OzonClient {
                 let _ = reached.send(());
                 let _ = resume.await;
             }
-            if limiter.try_claim_for(path).await.is_ok() {
-                return Ok((global_permit, client_permit));
+            if let Ok(slot) = limiter.try_reserve_for(path).await {
+                return Ok(((global_permit, client_permit), slot));
             }
 
             drop(client_permit);

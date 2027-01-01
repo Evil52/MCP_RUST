@@ -199,8 +199,15 @@ impl Profile {
         cfg.registry.tenant_stop = Some(self.state_dir.join("DISABLED"));
         Ok((cfg, registry))
     }
+    fn location(&self) -> vault::Location<'_> {
+        vault::Location {
+            tenant: &self.tenant,
+            dir: &self.state_dir,
+            key_file: &self.key_file,
+        }
+    }
     fn vault(&self) -> Result<Arc<Vault>> {
-        Vault::open(&self.tenant, &self.state_dir, &self.key_file).map(Arc::new)
+        Vault::open(self.location()).map(Arc::new)
     }
     fn grants(
         &self,
@@ -293,15 +300,12 @@ pub async fn start_standby() -> Result<(AppConfig, OzonMcp)> {
     target.require_live()?;
     let mut announced = false;
     loop {
-        if let Some(vault) = Vault::try_open(&target.tenant, &target.state_dir, &target.key_file)? {
+        if let Some(vault) = Vault::try_open(target.location())? {
             // Read the latest policy and registry after handover. Never switch
             // tenants, sockets or state underneath an already waiting process.
             let profile = read_profile()?;
             ensure!(
-                profile.tenant == target.tenant
-                    && profile.state_dir == target.state_dir
-                    && profile.key_file == target.key_file
-                    && profile.bind == target.bind,
+                profile.location() == target.location() && profile.bind == target.bind,
                 "standby target changed; restart with the new profile"
             );
             return start_worker(profile, Some(Arc::new(vault))).await;

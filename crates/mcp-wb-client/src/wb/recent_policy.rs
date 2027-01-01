@@ -46,14 +46,14 @@ pub(super) const ENDPOINTS: &[EndpointPolicy] = &[
     EndpointPolicy {
         method: Method::POST,
         path: DOWNLOADS,
-        label: "analytics:/api/v2/nm-report/downloads",
+        label: "analytics:POST:/api/v2/nm-report/downloads",
         host: ApiHost::Analytics,
         request_class: RequestClass::AnalyticsDownloads,
     },
     EndpointPolicy {
         method: Method::GET,
         path: DOWNLOADS,
-        label: "analytics:/api/v2/nm-report/downloads",
+        label: "analytics:GET:/api/v2/nm-report/downloads",
         host: ApiHost::Analytics,
         request_class: RequestClass::AnalyticsDownloadStatus,
     },

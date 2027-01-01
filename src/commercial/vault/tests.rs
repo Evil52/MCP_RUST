@@ -49,8 +49,20 @@ impl Fixture {
         }
     }
 
+    fn location(&self) -> Location<'_> {
+        Location {
+            tenant: TEST_TENANT,
+            dir: &self.dir,
+            key_file: &self.key,
+        }
+    }
+
     pub(in super::super) fn open(&self) -> Vault {
-        Vault::open(TEST_TENANT, &self.dir, &self.key).unwrap()
+        Vault::open(self.location()).unwrap()
+    }
+
+    pub(in super::super) fn snapshot(&self) -> Vault<()> {
+        Vault::snapshot(self.location()).unwrap()
     }
 
     pub(in super::super) fn record(&self, slot: &str) -> PathBuf {
@@ -106,7 +118,7 @@ fn token_storage_is_namespaced_and_rejects_unreadable_values() {
 #[test]
 fn rejects_public_files_symlinks_and_keys_inside_state() {
     let f = Fixture::new();
-    let fails = || Vault::open(TEST_TENANT, &f.dir, &f.key).is_err();
+    let fails = || Vault::open(f.location()).is_err();
     fs::set_permissions(&f.dir, fs::Permissions::from_mode(0o750)).unwrap();
     assert!(fails());
     fs::set_permissions(&f.dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -115,10 +127,22 @@ fn rejects_public_files_symlinks_and_keys_inside_state() {
     fs::set_permissions(&f.key, fs::Permissions::from_mode(0o600)).unwrap();
     let copy = f.dir.join("master");
     fs::copy(&f.key, &copy).unwrap();
-    assert!(Vault::open(TEST_TENANT, &f.dir, &copy).is_err());
+    assert!(
+        Vault::open(Location {
+            key_file: &copy,
+            ..f.location()
+        })
+        .is_err()
+    );
     let link = f.root.join("alias");
     symlink(&f.key, &link).unwrap();
-    assert!(Vault::open(TEST_TENANT, &f.dir, &link).is_err());
+    assert!(
+        Vault::open(Location {
+            key_file: &link,
+            ..f.location()
+        })
+        .is_err()
+    );
     let vault = f.open();
     vault.put(SLOT, MESSAGE).unwrap();
     let path = f.record(SLOT);
@@ -140,7 +164,12 @@ fn corrupted_truncated_and_swapped_records_are_rejected_even_with_shared_master_
         .mode(0o700)
         .create(&south_dir)
         .unwrap();
-    let south = Vault::open("south", &south_dir, &f.key).unwrap();
+    let south = Vault::open(Location {
+        tenant: "south",
+        dir: &south_dir,
+        key_file: &f.key,
+    })
+    .unwrap();
     fs::copy(&path, south_dir.join(Vault::name(SLOT))).unwrap();
     assert!(south.load_bytes(SLOT).is_err());
     fs::copy(&path, f.record("different")).unwrap();
@@ -178,15 +207,41 @@ fn first_key_rewraps_all_slots_and_retires_old_key() {
 fn writer_lock_excludes_a_second_worker_and_invalid_key_files_fail_closed() {
     let f = Fixture::new();
     let vault = f.open();
-    let open = || Vault::open(TEST_TENANT, &f.dir, &f.key);
+    let open = || Vault::open(f.location());
     assert!(open().is_err());
     drop(vault);
     assert!(open().is_ok());
-    assert!(Vault::open("south", &f.dir, &f.key).is_err());
+    assert!(
+        Vault::open(Location {
+            tenant: "south",
+            ..f.location()
+        })
+        .is_err()
+    );
     f.keys(&[1, 2, 3, 4, 5]);
     assert!(open().is_err());
     for bytes in [b"".as_slice(), b"###", b"AA==", &[0xff], &[42; 1025]] {
         fs::write(&f.key, bytes).unwrap();
         assert!(open().is_err());
     }
+}
+
+#[test]
+fn a_new_writer_cannot_confirm_a_publication_from_the_previous_writer() {
+    let f = Fixture::new();
+    let first = f.open();
+    let active = first.publish(SLOT, b"before").unwrap();
+    let reader = f.snapshot();
+    let ((_lease, _next), observed) = reader
+        .with_publication(SLOT, || {
+            drop(active);
+            drop(first);
+            let next = f.open();
+            let lease = next.publish(SLOT, b"after")?;
+            Ok((lease, next))
+        })
+        .unwrap();
+    assert!(observed.is_none());
+    let ((), stable) = reader.with_publication(SLOT, || Ok(())).unwrap();
+    assert_eq!(&**stable.unwrap(), b"after");
 }
