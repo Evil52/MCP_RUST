@@ -1,5 +1,7 @@
 import importlib.util
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -46,6 +48,39 @@ class SonarLcovNormalizeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             report = "SF:/elsewhere/x.rs\nDA:1,1\nBRDA:1,0,0,1\nend_of_record\n"
             self.assertEqual(lcov.merge(report, Path(root)), {})
+
+
+class WorkspaceCoverageTests(unittest.TestCase):
+    def normalize(self, extra):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = [".", "crates/a", "crates/b"]\n')
+            raw = root / "input.lcov"
+            raw.write_text(
+                "SF:src/lib.rs\nDA:1,1\nend_of_record\n"
+                "SF:crates/a/src/lib.rs\nDA:1,1\nend_of_record\n"
+                "SF:crates/b/tests/external.rs\nDA:1,1\nend_of_record\n"
+                "SF:crates/b2/src/lib.rs\nDA:1,1\nend_of_record\n" + extra)
+            return subprocess.run(
+                [sys.executable, lcov.__file__, raw, root, root / "output.lcov"],
+                capture_output=True, text=True, timeout=5, check=False)
+
+    def test_missing_crate_blocks_even_with_tests_and_similarly_named_paths(self):
+        outcome = self.normalize("")
+        self.assertEqual(outcome.returncode, 1)
+        self.assertIn("crates/b/src/", outcome.stderr)
+
+    def test_each_crate_must_meet_95_8_percent_after_merging_aliases(self):
+        record = ("SF:crates/b/src/lib.rs\n"
+                  + "".join(f"DA:{line},{int(line <= 478)}\n" for line in range(1, 501))
+                  + "end_of_record\n")
+        below = self.normalize(record)
+        self.assertEqual(below.returncode, 1)
+        self.assertIn("478/500", below.stderr)
+        exact = self.normalize(record + "SF:tests/../crates/b/src/lib.rs\nDA:479,1\nend_of_record\n")
+        self.assertEqual(exact.returncode, 0, exact.stderr)
+        self.assertIn("479/500", exact.stdout)
 
 
 if __name__ == "__main__":

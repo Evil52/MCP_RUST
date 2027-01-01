@@ -12,6 +12,7 @@ fi
 sha="${BASH_REMATCH[1]}"
 run_id="${BASH_REMATCH[2]}"
 repo=Evil52/MCP_RUST
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 settings="${MCP_DEPLOY_SETTINGS:-/etc/mcp-deploy/host.env}"
 set -a
@@ -85,9 +86,11 @@ prepare_release() {
     downloaded=true
   fi
   test "$(jq -er .run_id "$evidence/release.json")" = "$run"
+  # Use the same host-installed verification policy for both checkouts,
+  # including archived releases that only checked provenance at installation.
   record="$(MCP_RELEASE_EVIDENCE="$evidence/release.json" \
     MCP_RELEASE_IMAGE_LOCK="$evidence/release-images.json" \
-    bash "$checkout/scripts/verify-release-images.sh" server)"
+    bash "$script_dir/verify-release-images.sh" --checkout "$checkout" server)"
   verified_image="$(jq -er --arg sha "$revision" 'select(.git_sha == $sha) | .images.server' <<<"$record")"
   # Git honours umask 077. The edge runs as UID 10002 and only sees this
   # public, tracked file as a read-only mount, not the private release tree.
@@ -120,11 +123,19 @@ prepare_release() {
 }
 
 activate_release() {
+  local readiness
   compose_release "$1" "$2" up --detach --no-build --pull never --wait --wait-timeout 120 || return 1
   curl --fail --silent --show-error --max-time 10 --retry 5 --retry-all-errors \
     "https://$MCP_PUBLIC_HOST/.well-known/oauth-protected-resource" \
     | jq -se --arg resource "https://$MCP_PUBLIC_HOST/mcp" \
-      'length == 1 and .[0].resource == $resource' >/dev/null
+      'length == 1 and .[0].resource == $resource' >/dev/null || return 1
+  # The public route deliberately excludes diagnostics. Probe the running
+  # server from the edge network after the public TLS and metadata checks.
+  readiness="$(compose_release "$1" "$2" exec -T edge wget -T 5 -O - http://server:8787/readyz)" || return 1
+  if [[ "$readiness" != ready ]]; then
+    echo "Unexpected readiness response for $1." >&2
+    return 1
+  fi
 }
 
 recover_release() {

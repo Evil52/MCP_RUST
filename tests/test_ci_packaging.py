@@ -1,5 +1,7 @@
 """Offline checks for the CI report and runtime image contracts."""
 
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -12,8 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def ci_jobs():
-    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+def ci_jobs(name="ci"):
+    workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
     return dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)+)", workflow, re.M))
 
 
@@ -26,6 +28,104 @@ class WorkflowReferences(unittest.TestCase):
                 self.assertTrue(references)
                 for reference in references:
                     self.assertRegex(reference.strip("'\""), r"^(?:\$/|[\w.-]+/[\w./-]+@[0-9a-f]{40}$)")
+
+
+class ClientRelease(unittest.TestCase):
+    def test_only_manual_release_cd_can_publish_the_combined_draft(self):
+        workflows = ROOT / ".github/workflows"
+        publishers = [path.name for path in workflows.glob("*.yml")
+                      if re.search(r"gh release (create|upload|edit) ", path.read_text())]
+        self.assertEqual(publishers, ["release.yml"])
+        client = (workflows / "client-binaries.yml").read_text()
+        self.assertNotIn("contents: write", client)
+        self.assertIn("name: mcp-ozon-client-bundle-", client)
+        draft = ci_jobs("release")["publish-version"]
+        self.assertIn("needs: release-evidence", draft)
+        self.assertIn("github.repository == 'Evil52/MCP_RUST'", draft)
+        self.assertIn("github.ref == 'refs/heads/master'", draft)
+        self.assertIn("github.event_name == 'workflow_dispatch'", draft)
+        self.assertIn("inputs.deploy_to == 'none'", draft)
+        self.assertIn("inputs.release_tag != ''", draft)
+        self.assertIn("name: mcp-ozon-client-bundle-${{ github.sha }}", draft)
+        self.assertIn("run-id: ${{ steps.clients.outputs.run_id }}", draft)
+        self.assertIn("run: ./scripts/resolve-client-build.sh", draft)
+        self.assertIn("run: ./scripts/assemble-client-release.sh", draft)
+        self.assertIn("gh release create --verify-tag --generate-notes --draft", draft)
+        self.assertNotIn("--clobber", draft)
+
+    def test_release_requires_a_successful_tag_build_in_this_repository(self):
+        script = ROOT / "scripts/resolve-client-build.sh"
+        repo = {"full_name": "Evil52/MCP_RUST"}
+        good = dict(id=221, status="completed", conclusion="success",
+                    path=".github/workflows/client-binaries.yml", event="push",
+                    head_branch="v1.2.3", head_sha="a" * 40, repository=repo, head_repository=repo)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stub = root / "gh"
+            stub.write_text('#!/bin/sh\necho "$RUNS"\n')
+            stub.chmod(0o700)
+            output = root / "output"
+            for change in (None, {}, "second page", "duplicate", {"event": "workflow_dispatch"}, {"head_sha": "b" * 40},
+                           {"path": ".github/workflows/ci.yml"}, {"status": "in_progress"},
+                           {"head_branch": "v1.2.4"}, {"conclusion": "skipped"},
+                           {"head_repository": {"full_name": "fork/MCP_RUST"}}):
+                with self.subTest(change=change):
+                    output.write_text("")
+                    if isinstance(change, str):
+                        previous = [] if change == "second page" else [dict(good, id=219)]
+                        pages = [previous, [good]]
+                    else:
+                        pages = [[] if change is None else [dict(good, **change)]]
+                    payload = " ".join(json.dumps({"workflow_runs": page}) for page in pages)
+                    result = subprocess.run(
+                        [script], cwd=root,
+                        env={"PATH": f"{root}:{os.environ['PATH']}", "GITHUB_SHA": good["head_sha"],
+                             "GITHUB_REPOSITORY": repo["full_name"], "RELEASE_TAG": "v1.2.3",
+                             "GITHUB_OUTPUT": str(output), "RUNS": payload},
+                        text=True, capture_output=True, timeout=5, check=False)
+                    accepted = change in ({}, "second page")
+                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                    self.assertEqual(output.read_text(), "run_id=221\n" if accepted else "")
+
+    def test_only_the_complete_verified_client_set_enters_the_signed_release(self):
+        script = ROOT / "scripts/assemble-client-release.sh"
+        archives = ["mcp-ozon-linux-x86_64.tar.gz", "mcp-ozon-macos-arm64.tar.gz",
+                    "mcp-ozon-macos-x86_64.tar.gz", "mcp-ozon-setup-windows-x86_64.exe",
+                    "mcp-ozon-windows-x86_64.zip"]
+        for case in ("complete", "missing", "extra", "modified", "empty", "no-checksums"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                clients = root / "target/clients"
+                draft = root / "target/version-release"
+                for folder in (clients, draft):
+                    folder.mkdir(parents=True)
+                for name in ("customer-release.json", "mcp-customer.zip"):
+                    (draft / name).write_bytes(b"fixture")
+                names = [*archives]
+                if case == "missing":
+                    names.pop()
+                if case == "extra":
+                    names.append("mcp-ozon-wrong.zip")
+                rows = []
+                for name in names:
+                    data = b"" if case == "empty" else name.encode()
+                    (clients / name).write_bytes(data)
+                    rows.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+                if case != "no-checksums":
+                    (clients / "SHA256SUMS.txt").write_text("".join(rows))
+                if case == "modified":
+                    (clients / names[0]).write_bytes(b"modified")
+                result = subprocess.run(
+                    [script], cwd=root,
+                    capture_output=True, text=True, timeout=5, check=False)
+                self.assertEqual(result.returncode == 0, case == "complete", result.stderr)
+                if case == "complete":
+                    checksums = (draft / "SHA256SUMS").read_text()
+                    for name in [*archives, "SHA256SUMS.txt", "customer-release.json", "mcp-customer.zip"]:
+                        checksum = hashlib.sha256((draft / name).read_bytes()).hexdigest()
+                        self.assertIn(f"{checksum}  {name}\n", checksums)
+                else:
+                    self.assertFalse((draft / "SHA256SUMS").exists())
 
 
 class SemgrepReport(unittest.TestCase):

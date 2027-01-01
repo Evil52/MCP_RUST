@@ -11,6 +11,7 @@ Function records are omitted because Sonar reads only DA and BRDA.
 """
 
 import sys
+import tomllib
 from pathlib import Path
 
 
@@ -69,10 +70,29 @@ def render(files: dict) -> str:
     return "\n".join(output) + "\n"
 
 
+def require_crate_coverage(files: dict, root: Path) -> None:
+    with (root / "Cargo.toml").open("rb") as manifest:
+        members = tomllib.load(manifest)["workspace"]["members"]
+    # cargo llvm-cov report checks the root package separately.
+    for member in sorted(set(members) - {"."}):
+        prefix = f"{member}/src/"
+        sources = [record["lines"] for name, record in files.items()
+                   if name.startswith(prefix) and name.endswith(".rs")]
+        total = sum(map(len, sources))
+        if not total:
+            sys.exit(f"Missing Rust line coverage for {prefix}")
+        hits = sum(count > 0 for lines in sources for count in lines.values())
+        summary = f"{prefix} {hits}/{total} lines ({hits * 100 / total:.2f}%)"
+        if hits * 1000 < total * 958:
+            sys.exit(f"{summary} below required 95.8%")
+        print(summary)
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 4:
         sys.exit("usage: sonar-lcov-normalize.py INPUT_LCOV PROJECT_ROOT OUTPUT_LCOV")
     merged = merge(Path(sys.argv[1]).read_text(), Path(sys.argv[2]))
     if not merged:
         sys.exit("LCOV report contains no project files")
+    require_crate_coverage(merged, Path(sys.argv[2]))
     Path(sys.argv[3]).write_text(render(merged))

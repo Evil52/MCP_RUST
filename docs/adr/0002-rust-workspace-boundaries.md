@@ -133,3 +133,15 @@ Run workspace tests including PostgreSQL contracts, strict Clippy, rustdoc,
 formatting, the structural gate and shared Docker-builder contract. Retain
 95.8% line / 95.5% function coverage gates; never lower them to accommodate a
 move. A green local check is not production rollout evidence.
+
+The required `Core library source lines` job retains both core thresholds.
+Before generating the core report, `scripts/sonar-lcov-normalize.py` (Python
+3.11+) reads the child members from `Cargo.toml`, merges duplicate LCOV paths
+and requires 95.8% line coverage in **each** member's `src/` directory.
+Missing or empty member data fails the job. This additional measure includes
+test code under `src/`. A larger crate cannot offset a smaller crate's deficit.
+
+The Sonar job checks both complementary Semgrep and zizmor SARIF artifacts
+from this run before contacting the scanner. Any finding, missing run,
+failed invocation or error notification blocks the gate. The original reports
+stay in their producer jobs for inspection.

@@ -14,6 +14,7 @@ mkdir -p "$work_dir/repo/scripts" "$work_dir/repo/target/fragments" "$work_dir/b
 cp \
   "$project_root/scripts/create-release-image-lock.sh" \
   "$project_root/scripts/validate-release-image-lock.sh" \
+  "$project_root/scripts/verify-release-images.sh" \
   "$project_root/scripts/verify-release-source.sh" \
   "$project_root/scripts/write-release-evidence.sh" \
   "$work_dir/repo/scripts/"
@@ -75,9 +76,41 @@ fi
 cat >"$work_dir/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-cat "$MOCK_RUN_JSON"
+if [[ "$1" == api ]]; then
+  cat "$MOCK_RUN_JSON"
+  exit 0
+fi
+[[ "$1 $2 $3" == "attestation verify oci://$DIGEST" ]] || exit 95
+[[ " $* " == *" --signer-workflow Evil52/MCP_RUST/.github/workflows/release.yml "* ]] || exit 95
+[[ " $* " == *" --source-digest $REVISION "* && " $* " == *" --deny-self-hosted-runners "* ]] || exit 95
+if [[ " $* " != *" --source-ref refs/heads/master "* ]]; then
+  echo "installer does not require provenance from master" >&2
+  exit 95
+fi
+echo provenance >>"$TRACE"
+[[ "$REJECT" != provenance ]]
 EOF
-chmod 700 "$work_dir/bin/gh"
+cat >"$work_dir/bin/cosign" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == verify && "${*: -1}" == "$DIGEST" ]] || exit 95
+[[ " $* " == *" --certificate-identity https://github.com/Evil52/MCP_RUST/.github/workflows/release.yml@refs/heads/master "* ]] || exit 95
+[[ " $* " == *" --certificate-oidc-issuer https://token.actions.githubusercontent.com "* ]] || exit 95
+[[ " $* " == *" --certificate-github-workflow-sha $REVISION "* ]] || exit 95
+echo signature >>"$TRACE"
+[[ "$REJECT" != signature ]]
+EOF
+cat >"$work_dir/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  info) exit 0 ;;
+  pull) [[ "$2" == "$DIGEST" ]] || exit 95; echo pull >>"$TRACE" ;;
+  image) [[ "$2" == inspect && "${*: -1}" == "$DIGEST" ]] || exit 95; echo "$REVISION" ;;
+  *) exit 95 ;;
+esac
+EOF
+chmod 700 "$work_dir/bin/"*
 
 verify() {
   PATH="$work_dir/bin:$PATH" \
@@ -97,6 +130,47 @@ jq -n --arg git_sha "$git_sha" '
   }
 ' >"$work_dir/run.json"
 verify >/dev/null
+
+verify_image() {
+  : >"$work_dir/trace"
+  local rejection="$1"
+  shift
+  PATH="$work_dir/bin:$PATH" \
+    DOCKER_BIN="$work_dir/bin/docker" \
+    MOCK_RUN_JSON="$work_dir/run.json" \
+    MCP_RELEASE_EVIDENCE="$work_dir/repo/target/release.json" \
+    MCP_RELEASE_IMAGE_LOCK="$work_dir/repo/target/release-images.json" \
+    DIGEST="$(jq -er .images.server.reference "$work_dir/repo/target/release-images.json")" \
+    REVISION="$git_sha" TRACE="$work_dir/trace" REJECT="$rejection" \
+    "$@" server
+}
+
+for rejection in provenance signature; do
+  if verify_image "$rejection" "$work_dir/repo/scripts/verify-release-images.sh" >"$work_dir/output"; then
+    echo "installer accepted an image without verified $rejection" >&2
+    exit 1
+  fi
+  grep -qx "$rejection" "$work_dir/trace"
+  if grep -qx pull "$work_dir/trace" || [[ -s "$work_dir/output" ]]; then
+    echo "installer used the image after a failed $rejection check" >&2
+    exit 1
+  fi
+done
+verify_image none "$work_dir/repo/scripts/verify-release-images.sh" | jq -e --arg sha "$git_sha" '.git_sha == $sha and .images.server' >/dev/null
+test "$(cat "$work_dir/trace")" = $'provenance\nsignature\npull'
+
+for checkout in "$work_dir/repo/scripts" ""; do
+  if verify_image none "$work_dir/repo/scripts/verify-release-images.sh" --checkout "$checkout" >"$work_dir/output"; then
+    echo "installer accepted a path that does not identify a checkout root" >&2
+    exit 1
+  fi
+  test ! -s "$work_dir/trace"
+done
+
+# The installed host policy verifies the selected tree, even on a rollback.
+cp "$work_dir/repo/scripts/"{verify-release-images,verify-release-source,validate-release-image-lock}.sh "$work_dir/bin/"
+verify_image none "$work_dir/bin/verify-release-images.sh" --checkout "$work_dir/repo" >/dev/null
+test "$(cat "$work_dir/trace")" = $'provenance\nsignature\npull'
 
 jq '.workflow_path = ".github/workflows/ci.yml"' \
   "$work_dir/repo/target/release.json" \

@@ -24,7 +24,8 @@ The fixed policy is:
   runtime through protected environment files or bind mounts and must never be
   baked into an image;
 - every release image is built and scanned for `linux/amd64` on native AMD64
-  GitHub-hosted runners and receives a GitHub build-provenance attestation;
+  GitHub-hosted runners and receives both a GitHub build-provenance attestation
+  and a keyless Cosign signature.
 - release evidence records the original verified image digests for `linux/amd64`;
   the installer also accepts historical AMD64 and ARM64 locks for rollback;
 - discovery tags are mutable and cannot be deployment input; installers accept
@@ -50,10 +51,17 @@ The implementation preserves these invariants:
    references.
 4. `release.json` binds the Git SHA, source tree, successful `Release CD`
    workflow run and SHA-256 of `release-images.json`. Historical artifacts
-   created by the former combined `Rust CI` workflow remain verifiable.
-5. Installers revalidate both files, query GitHub for the successful workflow,
-   verify the GitHub provenance attestation, pull the digest, verify
-   `org.opencontainers.image.revision`, and invoke Compose with `--no-build`.
+   created by the former combined `Rust CI` workflow retain their evidence
+   format. Both checks below also apply to historical images.
+5. `scripts/verify-release-images.sh` revalidates both files and queries GitHub
+   for the successful workflow. For every selected digest it requires
+   [GitHub provenance](https://cli.github.com/manual/gh_attestation_verify)
+   from a hosted runner and an independent
+   [Cosign signature](https://github.com/sigstore/cosign/blob/v3.1.6/doc/cosign_verify.md)
+   issued through GitHub Actions OIDC. The expected identity is the repository's
+   recorded workflow on `refs/heads/master` at the release SHA. Only then does
+   the verifier pull the digest and check `org.opencontainers.image.revision`.
+   Installers invoke Compose with `--no-build`.
 6. Canary and production consume the same digest lock. Rollback selects a
    previously retained lock; it never rebuilds an old checkout.
 7. Production has anonymous, read-only registry access. CI's publish identity
@@ -96,7 +104,10 @@ builder stage or expected runtime artifact drifts from this contract.
 
 GitHub CLI still needs an authenticated user able to read this repository
 because installers execute `gh attestation verify`. That identity does not need
-package read permission for the public registry object.
+package read permission for the public registry object. Install Cosign 3.1.6
+on each verifier host. Validate both candidate and fallback digests before
+a deployment window. An archive of the evidence files alone cannot replace
+access to GitHub, GHCR and Sigstore during preparation.
 
 ## Deployment and rollback
 
@@ -120,8 +131,8 @@ export MCP_RELEASE_IMAGE_LOCK="$release_dir/release-images.json"
 Run `scripts/canary-up.sh`, validate `/livez`, `/readyz`, `/health` and
 `/metrics`, then run the relevant production installer. The installer rejects a
 dirty checkout, a workflow run that is not successful, a mismatched lock hash,
-an invalid attestation, an unavailable platform digest, or a revision-label
-mismatch.
+an invalid attestation or signature, an unavailable platform digest, or a
+revision-label mismatch.
 
 For rollback, check out the exact historical Git SHA and supply its matching
 retained `release.json` plus `release-images.json`. Repeat canary before the
