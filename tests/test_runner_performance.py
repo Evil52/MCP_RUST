@@ -1,4 +1,9 @@
 """Exercise the runner policy on a fake sysfs tree, never the developer's CPU."""
+import os
+import select
+import signal
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -73,3 +78,61 @@ class RunnerPolicyTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "readback"):
                 with runner.performance(self.root):
                     self.fail("the governor was not set")
+
+    def test_write_that_changed_governor_before_failing_is_rolled_back(self):
+        active = self.policy(0)
+
+        def partial_write(control, setting):
+            self.write(control, setting)
+            if setting == "performance":
+                raise OSError("write failed after applying policy")
+
+        with patch.object(runner, "set_governor", side_effect=partial_write):
+            with self.assertRaisesRegex(OSError, "write failed"):
+                with runner.performance(self.root):
+                    self.fail("incomplete setup")
+        self.assertEqual(active.read_text().strip(), "powersave")
+
+    def test_sigterm_stops_child_before_restoring_policy(self):
+        active = self.policy(0)
+        # Isolate the CLI's sysfs root and put only a local tee stub on PATH.
+        sudo = self.root / "sudo"
+        sudo.write_text('#!/bin/sh\n[ "$3" = "$CONTROL" ] || exit 1\n'
+                        'IFS= read -r setting && echo "$setting" > "$CONTROL"\n')
+        sudo.chmod(0o700)
+        wrapper = """
+import runpy, sys
+from pathlib import Path
+main = runpy.run_path(sys.argv[1])['main']
+sys.exit(main(sys.argv[2:], Path.cwd()))
+"""
+        child = """
+import os, signal, sys
+from pathlib import Path
+def stopped(signum, frame):
+    Path('stopped').write_text(Path(os.environ['CONTROL']).read_text())
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stopped)
+print(os.getpid(), flush=True)
+sys.stdin.read()
+"""
+        with subprocess.Popen(
+            [sys.executable, "-B", "-c", wrapper, runner.__file__, sys.executable, "-c", child],
+            cwd=self.root, env={"CONTROL": str(active.resolve()), "PATH": str(self.root)},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        ) as process:
+            try:
+                self.assertTrue(select.select([process.stdout], [], [], 5)[0], "child not ready")
+                pid = int(process.stdout.readline())
+                self.assertEqual(active.read_text().strip(), "performance")
+                process.send_signal(signal.SIGTERM)
+                process.wait(timeout=5)
+                self.assertEqual(active.read_text().strip(), "powersave")
+                self.assertEqual((self.root / "stopped").read_text().strip(), "performance")
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+                self.assertEqual(process.returncode, 128 + signal.SIGTERM)
+            finally:
+                process.stdin.close()
+                if process.poll() is None:
+                    process.kill()

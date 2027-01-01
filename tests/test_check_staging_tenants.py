@@ -166,6 +166,20 @@ class StagingTest(unittest.TestCase):
             self.assertNotEqual(self.invoke({("south", "tools/list"): failure}), 0)
             self.assertEqual(self.trace[-1], ("south", "DELETE"))
 
+    def test_initialize_read_failure_still_closes_valid_session(self):
+        class InterruptedReply(Reply):
+            def read(self, limit):
+                raise OSError("private-response")
+
+        oversized = Reply(session="session-north")
+        oversized.data = b"x" * (staging.MAX_RESPONSE + 1)
+        for reply in (oversized, InterruptedReply(session="session-north")):
+            with self.subTest(reply=type(reply).__name__):
+                self.trace.clear()
+                self.assertEqual(self.invoke({("north", "initialize"): reply}), 1)
+                self.assertEqual(self.trace, [("north", "GET"), ("north", "initialize"),
+                                              ("north", "DELETE")])
+
     def test_missing_auth_and_failed_cleanup_fail_acceptance(self):
         for step in ["initialize", "DELETE"]:
             self.trace.clear()

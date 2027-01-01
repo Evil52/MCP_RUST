@@ -59,7 +59,8 @@ def request(url, payload=None, session=None):
         with OPENER.open(req, timeout=8) as result:
             return result.status, result.read().decode(), result.headers
     except urllib.error.HTTPError as error:
-        return error.code, error.read().decode(), error.headers
+        with error:
+            return error.code, error.read().decode(), error.headers
 
 
 def eventually(check, seconds=90):
@@ -218,7 +219,12 @@ def main():
                 if code != 200:
                     raise RuntimeError("MCP initialize failed")
                 session = headers.get("Mcp-Session-Id")
-                request(base + "/mcp", {"jsonrpc": "2.0", "method": "notifications/initialized"}, session)
+                if not re.fullmatch(r"[a-zA-Z0-9_-]{1,256}", session or ""):
+                    raise RuntimeError("MCP initialize returned an invalid session identifier")
+                status, _, _ = request(base + "/mcp", {
+                    "jsonrpc": "2.0", "method": "notifications/initialized"}, session)
+                if status not in (200, 202, 204):
+                    raise RuntimeError("MCP notifications/initialized failed")
                 return session
 
             def collection_result(base, session):
@@ -325,8 +331,9 @@ def main():
         for kind, name in reversed(resources):
             try:
                 record = json.loads(run("docker", kind, "inspect", name))[0]
-                labels = record["Config"]["Labels"] if kind == "container" else record["Labels"]
-                if labels.get("mcp.ozon.recovery-drill") != prefix:
+                details = record.get("Config") if kind == "container" else record
+                labels = details.get("Labels") if isinstance(details, dict) else None
+                if not isinstance(labels, dict) or labels.get("mcp.ozon.recovery-drill") != prefix:
                     errors.append("resource ownership mismatch: " + name)
                     continue
                 if kind == "container":

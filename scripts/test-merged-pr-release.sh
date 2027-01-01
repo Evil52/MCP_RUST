@@ -76,6 +76,11 @@ case "$endpoint" in
     cat "$MOCK_PULLS_JSON"
     ;;
   */check-runs?filter=latest\&per_page=100)
+    if [[ -n "${MOCK_SLOW_CHECKS-}" ]]; then
+      : >"$MOCK_SLOW_CHECKS.started"
+      sleep 2
+      : >"$MOCK_SLOW_CHECKS.finished"
+    fi
     if [[ -n "${MOCK_FIRST_CHECKS-}" && -e "$MOCK_FIRST_CHECKS" ]]; then
       cat "$MOCK_FIRST_CHECKS"
       mv "$MOCK_FIRST_CHECKS" "$MOCK_FIRST_CHECKS.used"
@@ -93,6 +98,16 @@ case "$endpoint" in
 esac
 EOF
 chmod 700 "$work_dir/bin/gh"
+
+# A successful result past the deadline must not reach release evidence.
+if PATH="$work_dir/bin:$PATH" MOCK_SLOW_CHECKS="$work_dir/slow" \
+  MOCK_CHECKS_JSON="$work_dir/fixtures/checks.json" \
+  "$work_dir/repo/scripts/verify-codeql-check.sh" Evil52/MCP_RUST "$tested_head_sha" 1 --json \
+    >"$work_dir/late.json"; then
+  echo "CodeQL verification accepted a late success" >&2
+  exit 1
+fi
+[[ -e "$work_dir/slow.started" && ! -e "$work_dir/slow.finished" && ! -s "$work_dir/late.json" ]] || exit 1
 
 run_verifier() {
   PATH="$work_dir/bin:$PATH" \
@@ -129,6 +144,15 @@ jq '(.check_runs[] | select(.name == "CodeQL")).conclusion = "neutral"' \
   "$work_dir/fixtures/complete.json" >"$work_dir/fixtures/first.json"
 jq '{check_runs:.check_runs[:-1]}, {check_runs:.check_runs[-1:]}' \
   "$work_dir/fixtures/complete.json" >"$work_dir/fixtures/checks.json"
+cp "$work_dir/fixtures/first.json" "$work_dir/fixtures/once.json"
+if PATH="$work_dir/bin:$PATH" \
+  MOCK_FIRST_CHECKS="$work_dir/fixtures/once.json" \
+  MOCK_CHECKS_JSON="$work_dir/fixtures/checks.json" \
+  "$work_dir/repo/scripts/verify-codeql-check.sh" Evil52/MCP_RUST "$tested_head_sha" 0; then
+  echo "CodeQL verification retried a neutral snapshot without a wait" >&2
+  exit 1
+fi
+test -e "$work_dir/fixtures/once.json.used"
 PATH="$work_dir/bin:$PATH" \
   MOCK_FIRST_CHECKS="$work_dir/fixtures/first.json" \
   MOCK_CHECKS_JSON="$work_dir/fixtures/checks.json" \

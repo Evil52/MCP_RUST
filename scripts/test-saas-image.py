@@ -10,6 +10,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import time
 import uuid
 from contextlib import ExitStack, contextmanager
 
@@ -96,17 +97,47 @@ def verify(compose, tenant, other, port):
                 f"{base}/mcp", expect_denial=expected)
 
 
+def verify_standby_stop(compose):
+    """Keep the live writer in place while Docker signals a waiting PID 1."""
+    name = f"smoke-standby-{secrets.token_hex(8)}"
+
+    def docker(*args):
+        return subprocess.check_output(
+            ["docker", *args], stderr=subprocess.STDOUT, timeout=15,
+        )
+
+    compose("run", "--detach", "--no-deps", "--pull", "never", "--name", name,
+            "-T", "worker", "--standby")
+    try:
+        deadline = time.monotonic() + 10
+        while b"waiting for tenant lease" not in docker("logs", name):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("standby did not wait for the active tenant")
+            time.sleep(0.1)
+        if docker("exec", name, "cat", "/proc/1/comm").strip() != b"mcp-ozon":
+            raise RuntimeError("standby must receive SIGTERM as PID 1")
+        docker("stop", "--signal", "SIGTERM", "--timeout", "5", name)
+        if docker("inspect", "--format", "{{.State.ExitCode}}", name).strip() != b"0":
+            raise RuntimeError("standby failed to exit cleanly on SIGTERM")
+    finally:
+        docker("rm", "--force", name)
+
+
 def main(image):
     config = json.loads(subprocess.check_output(
         ["docker", "image", "inspect", "--format", "{{json .Config}}", image], timeout=15))
     names = {pair.partition("=")[0] for pair in config["Env"]}
-    if names.intersection({"MCP_TRANSPORT", "MCP_ACCESS_CONFIG", "MCP_AUTH_MODE", "OZON_API_BASE_URL"}):
+    forbidden = (ROOT / "scripts/saas-forbidden-env.txt").read_text().splitlines()
+    if not forbidden:
+        raise RuntimeError("empty tenant worker environment contract")
+    if names.intersection(forbidden):
         raise RuntimeError("image injects legacy settings into tenant workers")
     if config["User"] != "mcp":
         raise RuntimeError("tenant image must run as mcp")
     with ExitStack() as stack:
         north = stack.enter_context(worker(image, "north", 9881))
         south = stack.enter_context(worker(image, "south", 9882))
+        verify_standby_stop(north)
         verify(north, "north", "south", 9881)
         verify(south, "south", "north", 9882)
         north("stop", "worker")

@@ -22,22 +22,22 @@ fi
 # These are the GitHub App IDs of github-actions and github-advanced-security.
 # Rules from every active ruleset on master apply cumulatively.
 problems="$(jq -r --argjson writers "$writers" '
-  def pinned($context; $app):
-    any(.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[];
-        .context == $context and .integration_id == $app);
-  def scanning:
-    any(.[] | select(.type == "code_scanning") | .parameters.code_scanning_tools[];
-        .tool == "CodeQL" and .alerts_threshold == "all" and .security_alerts_threshold == "all");
+  [.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] as $checks |
+  ["Quality", "Core library source lines", "Dependency security", "Hardened container",
+   "Analyze (rust)", "Analyze (actions)", "Dependency review"] as $required |
   [
+    ((["required_linear_history", "deletion", "non_fast_forward"] - map(.type))[]
+      | "master must enforce the \(.) rule"),
     if any(.[]; .type == "pull_request" and .parameters.required_review_thread_resolution == true)
       then empty else "master must require a PR with resolved conversations" end,
     if $writers < 2 or any(.[]; .type == "pull_request" and .parameters.required_approving_review_count >= 1)
       then empty else "master must require an independent review" end,
     if any(.[]; .type == "required_status_checks" and .parameters.strict_required_status_checks_policy == true)
       then empty else "master must require an up-to-date branch" end,
-    if pinned("Production Readiness Gate";15368) then empty
+    (($required - ($checks | map(.context)))[] | "master must require \(.)"),
+    if any($checks[]; .context == "Production Readiness Gate" and .integration_id == 15368) then empty
       else "master must require Production Readiness Gate from GitHub Actions" end,
-    if pinned("CodeQL";57789) or scanning then empty
+    if any($checks[]; .context == "CodeQL" and .integration_id == 57789) then empty
       else "master must require CodeQL from GitHub Code Scanning" end
   ] | .[]
 ' <<<"$rules")"

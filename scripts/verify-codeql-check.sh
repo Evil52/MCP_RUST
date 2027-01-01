@@ -13,17 +13,34 @@ fi
 
 repository="$1"
 tested_head_sha="$2"
-deadline=$((SECONDS + wait_seconds))
+# Use a fractional deadline so a clock tick cannot consume a short wait.
+# Without a wait the release verifier reads exactly one snapshot.
+deadline=null
+if (( wait_seconds > 0 )); then
+  deadline="$(jq -n --argjson wait "$wait_seconds" 'now + $wait')"
+fi
 while true; do
-  checks="$(
-    gh api --paginate -H 'Accept: application/vnd.github+json' \
+  request=(gh api)
+  if (( wait_seconds > 0 )); then
+    if ! remaining="$(jq -ne --argjson deadline "$deadline" '$deadline - now | select(. > 0)')"; then
+      echo "CodeQL verdict timed out for $tested_head_sha" >&2
+      exit 1
+    fi
+    request=(timeout -s KILL "$remaining" gh api)
+  fi
+  if ! checks="$(
+    "${request[@]}" --paginate -H 'Accept: application/vnd.github+json' \
       "repos/$repository/commits/$tested_head_sha/check-runs?filter=latest&per_page=100" \
       | jq -ces '[.[].check_runs[] | {name, head_sha, status, conclusion, app: {slug: .app.slug}}]'
-  )"
+  )"; then
+    echo "CodeQL request failed or timed out for $tested_head_sha" >&2
+    exit 1
+  fi
   state="$(
-    jq -er --arg sha "$tested_head_sha" '
+    jq -er --arg sha "$tested_head_sha" --argjson deadline "$deadline" '
       map(select(.name == "CodeQL" and .app.slug == "github-advanced-security"))
-      | if length == 0 then "missing"
+      | if $deadline != null and now >= $deadline then "timed out"
+        elif length == 0 then "missing"
         elif length != 1 then "ambiguous"
         elif .[0].head_sha != $sha then "wrong revision"
         elif .[0].status != "completed" then "pending"
@@ -42,9 +59,12 @@ while true; do
       ;;
     missing|pending|neutral)
       # Actions and Rust upload separately. An incomplete set can be neutral.
-      remaining=$((deadline - SECONDS))
-      if (( remaining > 0 )); then
-        sleep "$(( remaining < 5 ? remaining : 5 ))"
+      if (( wait_seconds > 0 )); then
+        # Leave time for a retry when the remaining budget is short.
+        delay="$(jq -n --argjson deadline "$deadline" '
+          $deadline - now | if . > 5 then 5 elif . > 1 then 1 else [0, .] | max end
+        ')"
+        sleep "$delay"
         continue
       fi
       ;;

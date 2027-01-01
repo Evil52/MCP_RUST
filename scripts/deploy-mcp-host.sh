@@ -97,7 +97,22 @@ prepare_release() {
     exit 1
   fi
   chmod 0644 "$edge_config"
-  compose_release "$revision" "$verified_image" config --quiet
+  # verify-release-images has pulled and inspected the server. Check that
+  # Compose uses it and prepare the edge from this specific Git checkout.
+  local edge_image
+  if ! edge_image="$(compose_release "$revision" "$verified_image" config --format json \
+    | jq -er --arg server "$verified_image" 'select(.services.server.image == $server) | .services.edge.image')"; then
+    echo "Expected the verified server digest and an edge image in Compose for $revision." >&2
+    exit 1
+  fi
+  if [[ ! "$edge_image" =~ ^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}$ ]]; then
+    echo "Expected an edge image pinned by digest for $revision." >&2
+    exit 1
+  fi
+  if ! docker image inspect "$edge_image" >/dev/null 2>&1; then
+    docker pull "$edge_image" >&2
+    docker image inspect "$edge_image" >/dev/null
+  fi
   if [[ "$downloaded" == true ]]; then
     mkdir -p "$archive"
     install -m 0600 "$evidence/release.json" "$evidence/release-images.json" "$archive/"
@@ -105,7 +120,7 @@ prepare_release() {
 }
 
 activate_release() {
-  compose_release "$1" "$2" up --detach --no-build --wait --wait-timeout 120 || return 1
+  compose_release "$1" "$2" up --detach --no-build --pull never --wait --wait-timeout 120 || return 1
   curl --fail --silent --show-error --max-time 10 --retry 5 --retry-all-errors \
     "https://$MCP_PUBLIC_HOST/.well-known/oauth-protected-resource" \
     | jq -se --arg resource "https://$MCP_PUBLIC_HOST/mcp" \

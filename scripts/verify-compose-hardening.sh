@@ -2343,9 +2343,14 @@ verify_control_ozon_guards "$control_ozon_live_rendered" "$control_ozon_static_g
 
 # These values must come from the on-premise deployment or the Rust defaults.
 # Tenant workers deliberately reject them even if the supplied value is blank.
-for legacy in MCP_TRANSPORT MCP_ACCESS_CONFIG OZON_API_BASE_URL MCP_AUTH_MODE; do
+forbidden_env="$project_dir/scripts/saas-forbidden-env.txt"
+if [[ ! -s "$forbidden_env" ]]; then
+  echo "Missing or empty tenant worker environment contract" >&2
+  exit 1
+fi
+while IFS= read -r legacy || [[ -n "$legacy" ]]; do
   check_not_contains "server image omits $legacy" "$project_dir/Dockerfile" "$legacy="
-done
+done <"$forbidden_env"
 
 saas_rendered="$(
   MCP_SERVER_IMAGE=mcp-ozon:ci MCP_TENANT_PORT=9944 \

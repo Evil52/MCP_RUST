@@ -30,9 +30,19 @@ cat >"$work/reference" <<'JSON'
       "strict_required_status_checks_policy":true,
       "required_status_checks":[
         {"context":"Production Readiness Gate","integration_id":15368},
-        {"context":"CodeQL","integration_id":57789}
+        {"context":"CodeQL","integration_id":57789},
+        {"context":"Quality"},
+        {"context":"Core library source lines"},
+        {"context":"Dependency security"},
+        {"context":"Hardened container"},
+        {"context":"Analyze (rust)"},
+        {"context":"Analyze (actions)"},
+        {"context":"Dependency review"}
       ]
-    }}
+    }},
+    {"type":"required_linear_history"},
+    {"type":"deletion"},
+    {"type":"non_fast_forward"}
   ],
   "writers":[
     [{"type":"User","permissions":{"push":true}}],
@@ -61,17 +71,22 @@ check() {
   fi
 }
 check accepted '.'
-check accepted '.rules += [.rules[1]] | del(.rules[1].parameters.required_status_checks[1]) | del(.rules[2].parameters.required_status_checks[0])'
+check accepted '.rules += [.rules[1]] | del(.rules[1].parameters.required_status_checks[2:]) | del(.rules[-1].parameters.required_status_checks[:2])'
 check rejected 'del(.rules[0])'
+check rejected '.rules[0].parameters.required_review_thread_resolution=false'
+for rule in required_linear_history deletion non_fast_forward; do
+  check rejected "del(.rules[] | select(.type == \"$rule\"))"
+done
 check rejected '.rules[0].parameters.required_approving_review_count=0'
 check accepted '.rules[0].parameters.required_approving_review_count=0 | .writers[1][0].type="Bot" | .environments[1].protection_rules=[]'
 check rejected '.rules[1].parameters.strict_required_status_checks_policy=false'
-check rejected 'del(.rules[1].parameters.required_status_checks[0])'
+for index in {0..8}; do
+  check rejected "del(.rules[1].parameters.required_status_checks[$index])"
+done
 check rejected '.rules[1].parameters.required_status_checks[0].integration_id=57789'
 check rejected '.rules[1].parameters.required_status_checks[1].integration_id=15368'
 check rejected 'del(.rules[1].parameters.required_status_checks[1].integration_id)'
-check rejected 'del(.rules[1].parameters.required_status_checks[1])'
-check accepted 'del(.rules[1].parameters.required_status_checks[1]) | .rules += [{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"CodeQL","alerts_threshold":"all","security_alerts_threshold":"all"}]}}]'
+check rejected 'del(.rules[1].parameters.required_status_checks[1]) | .rules += [{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"CodeQL","alerts_threshold":"all","security_alerts_threshold":"all"}]}}]'
 check rejected 'del(.rules[1].parameters.required_status_checks[1]) | .rules += [{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"CodeQL","alerts_threshold":"none","security_alerts_threshold":"critical"}]}}]'
 check rejected '.environments=[]'
 check rejected 'del(.environments[0])'

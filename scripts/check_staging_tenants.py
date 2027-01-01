@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 import http.client
 import json
@@ -103,7 +103,8 @@ class Response:
 
 
 def request(tenant: Tenant, method: str, statuses: tuple[int, ...],
-            message: dict | None = None, session: str | None = None) -> Response:
+            message: dict | None = None, session: str | None = None, *,
+            cleanup: ExitStack | None = None) -> Response:
     path = "/.well-known/oauth-protected-resource"
     headers = {"Accept": "application/json"}
     if method != "GET":
@@ -122,10 +123,16 @@ def request(tenant: Tenant, method: str, statuses: tuple[int, ...],
         conn.request(method, path, body=body, headers=headers)
         reply = conn.getresponse()
         require(reply.status in statuses, "Unexpected HTTP status")
+        session_id = reply.getheader("Mcp-Session-Id")
+        if cleanup is not None:
+            require(bool(re.fullmatch("[a-zA-Z0-9_-]{1,256}", session_id or "")),
+                    "Invalid session identifier")
+            # The server already allocated a session, even if the body never arrives.
+            cleanup.callback(request, tenant, "DELETE", (200, 202, 204), session=session_id)
         mime = reply.getheader("Content-Type", "").partition(";")[0].strip().lower()
         data = reply.read(MAX_RESPONSE + 1)
         require(len(data) <= MAX_RESPONSE, "Response too large")
-        return Response(mime, data, reply.getheader("Mcp-Session-Id"))
+        return Response(mime, data, session_id)
 
 
 def check(tenant: Tenant) -> None:
@@ -138,14 +145,13 @@ def check(tenant: Tenant) -> None:
             and set(metadata.get("scopes_supported", [])) == {"mcp:tools", "mcp:local-model"},
             "OAuth metadata does not match the staging profile")
 
-    first = request(tenant, "POST", (200,), {
-        "id": 1, "method": "initialize",
-        "params": {"protocolVersion": PROTOCOL, "capabilities": {},
-                   "clientInfo": {"name": "mcp-staging-check", "version": "1"}},
-    })
-    session = first.session
-    require(bool(re.fullmatch("[a-zA-Z0-9_-]{1,256}", session or "")), "Invalid session identifier")
-    try:
+    with ExitStack() as cleanup:
+        first = request(tenant, "POST", (200,), {
+            "id": 1, "method": "initialize",
+            "params": {"protocolVersion": PROTOCOL, "capabilities": {},
+                       "clientInfo": {"name": "mcp-staging-check", "version": "1"}},
+        }, cleanup=cleanup)
+        session = first.session
         result = first.result(1)
         require(result.get("protocolVersion") == PROTOCOL and isinstance(result.get("serverInfo"), dict),
                 "Unexpected MCP protocol")
@@ -156,8 +162,6 @@ def check(tenant: Tenant) -> None:
         tools = listing.result(2).get("tools")
         require(isinstance(tools, list) and any(isinstance(t, dict) and t.get("name") == "list_members"
                                                 for t in tools), "Unexpected MCP tool catalogue")
-    finally:
-        request(tenant, "DELETE", (200, 202, 204), session=session)
 
 
 def main(argv: list[str] | None = None) -> int:
