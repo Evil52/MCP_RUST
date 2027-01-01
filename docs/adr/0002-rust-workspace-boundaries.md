@@ -130,6 +130,15 @@ and remains separate debt. New code still inherits all other denied lints.
 ## Verification
 
 Run workspace tests including PostgreSQL contracts, strict Clippy, rustdoc,
-formatting, the structural gate and shared Docker-builder contract. Retain
-95.8% line / 95.5% function coverage gates; never lower them to accommodate a
-move. A green local check is not production rollout evidence.
+formatting, the structural gate and shared Docker-builder contract. Require
+95.8% line and 95.5% function coverage for each package and the workspace.
+
+Local CI and GitHub Actions share `scripts/sonar-reports.sh --rust-ci`.
+Collect profiles once with `cargo llvm-cov --workspace`. Version 0.8.7 accepts
+`--workspace` during collection. Its `report` subcommand selects packages
+via repeated `--package` arguments derived from `cargo metadata --no-deps`.
+This keeps a regression in a small crate visible even when the total passes.
+Exclude `test_support` and `test_files` from both report types. LCOV retains
+the runtime entrypoints for SonarQube. The LLVM thresholds use the default
+test filters and the existing entrypoint exclusions. Inline tests can still
+contribute to counts.

@@ -163,7 +163,7 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.8.7
 
-      - name: Test every target with PostgreSQL and enforce core coverage
+      - name: Test every target with PostgreSQL and enforce core and workspace coverage
         run: ./scripts/sonar-reports.sh --rust-ci
       - name: Save rust reports from this run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -188,6 +188,7 @@ jobs:
       - name: Run Python tests, ShellCheck and zizmor
         run: ./scripts/sonar-reports.sh --analysis-ci
       - name: Save analysis reports from this run
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sonar-analysis
@@ -473,6 +474,7 @@ jobs:
       - name: Run complementary Semgrep packs for SonarQube
         run: sh scripts/sonar-semgrep.sh
       - name: Save Semgrep report from this run
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sonar-semgrep
