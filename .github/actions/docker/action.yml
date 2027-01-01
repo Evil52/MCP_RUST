@@ -82,8 +82,13 @@ runs:
             --read-only \
             --cap-drop ALL \
             --security-opt no-new-privileges=true \
-            --entrypoint "$path" \
-            "$image" --version)"
+            --entrypoint /bin/sh "$image" -ec '
+              bundle=/etc/ssl/certs/ca-certificates.crt
+              test -r "$bundle"
+              test -s "$bundle"
+              grep -q "^-----BEGIN CERTIFICATE-----$" "$bundle"
+              exec "$1" --version
+            ' sh "$path")"
           test "$output" = "$binary $package_version"
         }
         smoke_runtime mcp-ozon:ci mcp-ozon
@@ -104,7 +109,6 @@ runs:
         test "$(docker image inspect --format '{{.Config.User}}' mcp-ozon:ci)" = "mcp"
         docker run --rm --entrypoint /bin/sh mcp-ozon:ci -ec '
           test -f /etc/alpine-release
-          test -r /etc/ssl/certs/ca-certificates.crt
           command -v wget >/dev/null
           if command -v curl >/dev/null; then
             echo "curl must not be present in the runtime image" >&2
