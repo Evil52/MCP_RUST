@@ -20,12 +20,18 @@ internal static class Program
         throw new InvalidDataException("Expected rejection");
     }
 
-    private static string Token(int acc = 3, long exp = 4102444800)
+    private const string Seller = "123e4567-e89b-42d3-a456-426614174000";
+    private const ulong ReadOnly = 1UL << 30;
+
+    private static string Token(int acc = 3, long exp = 4102444800, string sid = Seller,
+        string audience = "self", bool sandbox = false, ulong rights = ReadOnly | 4) =>
+        TokenWithPayload(new { acc, exp, sid, @for = audience, t = sandbox, s = rights });
+
+    private static string TokenWithPayload(object payload)
     {
         static string Encode(object obj) => Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(obj))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        return Encode(new { alg = "HS256", typ = "JWT" }) + "." +
-            Encode(new { acc, exp, sid = "123e4567-e89b-42d3-a456-426614174000" }) + ".YWJjZA";
+        return Encode(new { alg = "HS256", typ = "JWT" }) + "." + Encode(payload) + ".YWJjZA";
     }
 
     private static Profile Both(string[] clients) => new()
@@ -159,6 +165,17 @@ internal static class Program
             Reject(() => new Profile { OzonId = "x", OzonKey = Key }.Validate());
             Reject(() => new Profile { WbToken = Token(1) }.Validate());
             Reject(() => new Profile { WbToken = Token(exp: 1) }.Validate());
+            Reject(() => new Profile { WbToken = Token(rights: 4) }.Validate());
+            Reject(() => new Profile { WbToken = Token(sandbox: true) }.Validate());
+            Reject(() => new Profile { WbToken = Token(audience: "service") }.Validate());
+            Reject(() => new Profile { WbToken = Token(sid: Guid.Empty.ToString()) }.Validate());
+            Reject(() => new Profile { WbToken = Token(sid: Seller.ToUpperInvariant()) }.Validate());
+            Reject(() => new Profile { WbToken = TokenWithPayload(new {
+                acc = 3, exp = 4102444800, sid = Seller
+            }) }.Validate());
+            Reject(() => new Profile { WbToken = TokenWithPayload(new {
+                acc = 3, sid = Seller, @for = "self", t = false, s = ReadOnly
+            }) }.Validate());
             Reject(() => new Profile { WbToken = Token(), PerformanceId = "x" }.Validate());
             CheckClients(clients, Path.Combine(root, "Клиент MCP", Server.Launcher));
             CheckRollback(root);
