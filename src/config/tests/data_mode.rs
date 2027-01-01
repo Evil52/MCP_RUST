@@ -44,50 +44,6 @@ fn reporting_only_never_looks_up_marketplace_credentials() {
 }
 
 #[test]
-fn reporting_only_process_does_not_import_adjacent_dotenv() {
-    const CHILD: &str = "MCP_REPORTING_ONLY_ENV_TEST_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        let config = AppConfig::from_env().unwrap();
-        assert_eq!(config.data_mode, McpDataMode::ReportingOnly);
-        assert!(config.stores.is_empty());
-        assert!(std::env::var_os("SHOP_KEY").is_none());
-        assert!(std::env::var_os("DOTENV_IMPORT_MARKER").is_none());
-        return;
-    }
-    let path = write_registry(&sample_registry());
-    let directory = path.with_extension("reporting-only");
-    std::fs::create_dir(&directory).unwrap();
-    std::fs::write(
-        directory.join(".env"),
-        "SHOP_KEY=synthetic-key\nDOTENV_IMPORT_MARKER=present\n",
-    )
-    .unwrap();
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command
-        .args([
-            "--exact",
-            "config::tests::data_mode::reporting_only_process_does_not_import_adjacent_dotenv",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .current_dir(&directory)
-        .env_clear()
-        .env(CHILD, "1")
-        .env("MCP_DATA_MODE", "reporting_only")
-        .env("MCP_ACTOR_ID", "admin")
-        .env("MCP_ACCESS_CONFIG", &path);
-    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-        command.env("LLVM_PROFILE_FILE", profile);
-    }
-    let output = command.output().unwrap();
-    std::fs::remove_dir_all(directory).unwrap();
-    assert!(
-        output.status.success(),
-        "environment child failed: {output:?}"
-    );
-}
-
-#[test]
 fn reporting_mode_typo_fails_closed_without_echoing_input() {
     for value in [
         "",

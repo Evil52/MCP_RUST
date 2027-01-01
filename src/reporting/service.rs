@@ -322,64 +322,29 @@ fn read_bounded_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-        sync::atomic::{AtomicU64, Ordering},
-    };
-
     use super::*;
+    use crate::{
+        reporting::test_files::{Inputs, directory, file},
+        test_support::private_tempdir,
+    };
+    use std::{fs, path::PathBuf};
 
-    static NEXT_FILE: AtomicU64 = AtomicU64::new(1);
-
-    fn file(label: &str, body: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "mcp-ozon-report-worker-{label}-{}",
-            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::write(&path, body).unwrap();
-        path
-    }
-
-    #[cfg(unix)]
-    fn set_mode(path: &Path, mode: u32) {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    #[cfg(not(unix))]
-    fn set_mode(_path: &Path, _mode: u32) {}
-
-    fn private_file(label: &str, body: &str) -> PathBuf {
-        let path = file(label, body);
-        set_mode(&path, 0o600);
-        path
-    }
-
-    fn gmail_credentials() -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "mcp-ozon-report-worker-gmail-{}-{}",
-            std::process::id(),
-            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        set_mode(&path, 0o700);
+    fn gmail_credentials(root: &tempfile::TempDir) -> PathBuf {
+        let path = directory(root, "gmail");
         for (name, value) in [
             ("client_id", "client-id.apps.googleusercontent.com"),
             ("client_secret", "client-secret"),
             ("refresh_token", "refresh-token"),
         ] {
-            let file = path.join(name);
-            fs::write(&file, value).unwrap();
-            set_mode(&file, 0o600);
+            file(&path, name, value);
         }
         path
     }
 
-    fn canary_entries() -> Vec<(&'static str, String)> {
-        let mut entries = valid_entries(true);
-        let routing = private_file(
+    fn canary_entries() -> Inputs {
+        let (root, mut entries) = valid_entries(true);
+        let routing = file(
+            &root,
             "routing",
             r#"{"version":1,"routes":[{"name":"DAILY_REPORT_SENDER_EMAIL","address":"sender@example.test"},{"name":"DAILY_REPORT_PILOT_RECIPIENT_EMAIL","address":"recipient@example.test"}]}"#,
         );
@@ -388,21 +353,21 @@ mod tests {
             (MAIL_ROUTING_PATH_ENV, routing.display().to_string()),
             (
                 GMAIL_CREDENTIAL_DIR_ENV,
-                gmail_credentials().display().to_string(),
+                gmail_credentials(&root).display().to_string(),
             ),
         ]);
-        entries
+        (root, entries)
     }
 
-    fn scheduled_delivery_entries() -> Vec<(&'static str, String)> {
-        let mut entries = canary_entries();
+    fn scheduled_delivery_entries() -> Inputs {
+        let (root, mut entries) = canary_entries();
         entries
             .iter_mut()
             .find(|(key, _)| *key == MODE_ENV)
             .unwrap()
             .1 = "scheduled_delivery".to_owned();
         entries.push((MAIL_CANARY_AUDIENCE_ENV, "pilot_owner".to_owned()));
-        entries
+        (root, entries)
     }
 
     fn registry() -> &'static str {
@@ -423,16 +388,12 @@ mod tests {
         })
     }
 
-    fn valid_entries(enabled: bool) -> Vec<(&'static str, String)> {
-        let registry = file("registry", registry());
-        let policy = file("policy", &policy(enabled));
-        let artifact_root = std::env::temp_dir().join(format!(
-            "mcp-ozon-report-artifacts-{}-{}",
-            std::process::id(),
-            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&artifact_root).unwrap();
-        vec![
+    fn valid_entries(enabled: bool) -> Inputs {
+        let root = private_tempdir();
+        let registry = file(&root, "registry", registry());
+        let policy = file(&root, "policy", &policy(enabled));
+        let artifact_root = directory(&root, "artifacts");
+        let entries = vec![
             (
                 DATABASE_URL_ENV,
                 "postgresql://report_worker:password@position-db/ozon_positions".to_owned(),
@@ -440,12 +401,14 @@ mod tests {
             (ACCESS_CONFIG_ENV, registry.display().to_string()),
             (POLICY_PATH_ENV, policy.display().to_string()),
             (ARTIFACT_ROOT_ENV, artifact_root.display().to_string()),
-        ]
+        ];
+        (root, entries)
     }
 
     #[test]
     fn disabled_worker_loads_only_registry_metadata_and_policy() {
-        let config = config(&valid_entries(false)).unwrap();
+        let (_root, entries) = valid_entries(false);
+        let config = config(&entries).unwrap();
         assert_eq!(config.mode(), ReportWorkerMode::Disabled);
         assert!(!config.policy().enabled);
         assert_eq!(config.policy().audiences[0].id, "pilot_owner");
@@ -509,25 +472,25 @@ mod tests {
             "postgresql://report_worker:password@/ozon_positions",
             "postgresql://report_worker:password@position-db/ozon_positions?options=-csearch_path%3Dpublic",
         ] {
-            let mut entries = valid_entries(false);
+            let (_root, mut entries) = valid_entries(false);
             entries[0] = (DATABASE_URL_ENV, url.to_owned());
             assert!(config(&entries).is_err());
         }
-        let mut entries = valid_entries(false);
+        let (_root, mut entries) = valid_entries(false);
         entries.push((MODE_ENV, "live".to_owned()));
         assert!(config(&entries).is_err());
-        let mut entries = valid_entries(false);
+        let (_root, mut entries) = valid_entries(false);
         entries.retain(|(key, _)| *key != POLICY_PATH_ENV);
         assert!(config(&entries).is_err());
-        let mut entries = valid_entries(false);
+        let (_root, mut entries) = valid_entries(false);
         entries.retain(|(key, _)| *key != ARTIFACT_ROOT_ENV);
         assert!(config(&entries).is_err());
-        let mut entries = valid_entries(false);
+        let (root, mut entries) = valid_entries(false);
         entries
             .iter_mut()
             .find(|(key, _)| *key == ARTIFACT_ROOT_ENV)
             .unwrap()
-            .1 = file("artifact-file", "not a directory")
+            .1 = file(&root, "artifact-file", "not a directory")
             .display()
             .to_string();
         assert!(config(&entries).is_err());
@@ -535,11 +498,11 @@ mod tests {
 
     #[test]
     fn single_manager_generation_uses_the_authoritative_actor_name() {
-        let entries = valid_entries(false);
+        let (_root, entries) = valid_entries(false);
         let policy_path = entries
             .iter()
             .find(|(key, _)| *key == POLICY_PATH_ENV)
-            .map(|(_, value)| value.clone())
+            .map(|(_, value)| value)
             .unwrap();
         fs::write(
             policy_path,
@@ -561,7 +524,7 @@ mod tests {
 
     #[test]
     fn explicit_dry_run_mode_is_available_without_mail_configuration() {
-        let mut entries = valid_entries(true);
+        let (_root, mut entries) = valid_entries(true);
         entries.push((MODE_ENV, "dry_run".to_owned()));
         let config = config(&entries).unwrap();
         assert_eq!(config.mode(), ReportWorkerMode::DryRun);
@@ -571,7 +534,7 @@ mod tests {
     #[test]
     fn disabled_and_dry_run_modes_never_lookup_mail_configuration() {
         for (mode, enabled) in [("disabled", false), ("dry_run", true)] {
-            let mut entries = valid_entries(enabled);
+            let (_root, mut entries) = valid_entries(enabled);
             entries.push((MODE_ENV, mode.to_owned()));
             let loaded = ReportWorkerConfig::from_lookup(|key| {
                 assert!(!matches!(
@@ -589,21 +552,23 @@ mod tests {
 
     #[test]
     fn delivery_canary_requires_enabled_policy_and_exact_private_mail_files() {
-        let canary = config(&canary_entries()).unwrap();
+        let (_canary_root, entries) = canary_entries();
+        let canary = config(&entries).unwrap();
         assert_eq!(canary.mode(), ReportWorkerMode::DeliveryCanary);
         assert!(canary.policy().enabled);
         assert!(canary.mail_provider.is_some());
 
-        let scheduled = config(&scheduled_delivery_entries()).unwrap();
+        let (_scheduled_root, entries) = scheduled_delivery_entries();
+        let scheduled = config(&entries).unwrap();
         assert_eq!(scheduled.mode(), ReportWorkerMode::ScheduledDelivery);
         assert!(scheduled.policy().enabled);
         assert!(scheduled.mail_provider.is_some());
         assert_eq!(scheduled.activation_audience_id(), Some("pilot_owner"));
 
-        let mut entries = scheduled_delivery_entries();
+        let (_root, mut entries) = scheduled_delivery_entries();
         entries.retain(|(key, _)| *key != MAIL_CANARY_AUDIENCE_ENV);
         assert!(config(&entries).is_err());
-        let mut entries = scheduled_delivery_entries();
+        let (_root, mut entries) = scheduled_delivery_entries();
         entries
             .iter_mut()
             .find(|(key, _)| *key == MAIL_CANARY_AUDIENCE_ENV)
@@ -612,35 +577,34 @@ mod tests {
         assert!(config(&entries).is_err());
 
         for missing in [MAIL_ROUTING_PATH_ENV, GMAIL_CREDENTIAL_DIR_ENV] {
-            let mut entries = canary_entries();
+            let (_root, mut entries) = canary_entries();
             entries.retain(|(key, _)| *key != missing);
             assert!(config(&entries).is_err());
         }
 
-        let disabled_policy = canary_entries();
-        let policy_path = disabled_policy
+        let (_root, disabled_policy) = canary_entries();
+        let policy_path = &disabled_policy
             .iter()
             .find(|(key, _)| *key == POLICY_PATH_ENV)
             .unwrap()
-            .1
-            .clone();
+            .1;
         fs::write(policy_path, policy(false)).unwrap();
         assert!(config(&disabled_policy).is_err());
 
-        let mut invalid_routing = canary_entries();
+        let (root, mut invalid_routing) = canary_entries();
         invalid_routing
             .iter_mut()
             .find(|(key, _)| *key == MAIL_ROUTING_PATH_ENV)
             .unwrap()
-            .1 = private_file("bad-routing", "{}").display().to_string();
+            .1 = file(&root, "bad-routing", "{}").display().to_string();
         assert!(config(&invalid_routing).is_err());
 
-        let mut invalid_credentials = canary_entries();
+        let (root, mut invalid_credentials) = canary_entries();
         invalid_credentials
             .iter_mut()
             .find(|(key, _)| *key == GMAIL_CREDENTIAL_DIR_ENV)
             .unwrap()
-            .1 = std::env::temp_dir().display().to_string();
+            .1 = directory(&root, "empty-credentials").display().to_string();
         assert!(config(&invalid_credentials).is_err());
     }
 
@@ -649,7 +613,7 @@ mod tests {
     async fn canary_builds_the_non_looping_delivery_worker() {
         let database_url = std::env::var("REPORT_OUTBOX_TEST_WORKER_URL")
             .expect("isolated test fixture must provide REPORT_OUTBOX_TEST_WORKER_URL");
-        let mut entries = canary_entries();
+        let (_root, mut entries) = canary_entries();
         entries
             .iter_mut()
             .find(|(key, _)| *key == DATABASE_URL_ENV)
@@ -665,29 +629,29 @@ mod tests {
 
     #[test]
     fn invalid_registry_or_policy_cannot_enable_the_worker() {
-        let invalid_registry = file("bad-registry", "{}");
-        let mut entries = valid_entries(false);
+        let (root, mut entries) = valid_entries(false);
+        let invalid_registry = file(&root, "bad-registry", "{}");
         entries[1] = (ACCESS_CONFIG_ENV, invalid_registry.display().to_string());
         assert!(config(&entries).is_err());
 
         let oversized_length =
             usize::try_from(MAX_POLICY_BYTES + 1).expect("policy limit fits usize");
-        let oversized = file("oversized", &" ".repeat(oversized_length));
-        let mut entries = valid_entries(false);
+        let (root, mut entries) = valid_entries(false);
+        let oversized = file(&root, "oversized", &" ".repeat(oversized_length));
         entries[2] = (POLICY_PATH_ENV, oversized.display().to_string());
         assert!(config(&entries).is_err());
 
-        let invalid_policy = file("bad-policy", "{}");
-        let mut entries = valid_entries(true);
+        let (root, mut entries) = valid_entries(true);
+        let invalid_policy = file(&root, "bad-policy", "{}");
         entries[2] = (POLICY_PATH_ENV, invalid_policy.display().to_string());
         assert!(config(&entries).is_err());
     }
 
     #[test]
     fn bounded_file_reader_rejects_non_files_and_invalid_limits() {
-        let directory = std::env::temp_dir();
-        assert!(read_bounded_file(&directory, MAX_POLICY_BYTES).is_err());
-        let path = file("small", "{}{}");
+        let directory = private_tempdir();
+        assert!(read_bounded_file(directory.path(), MAX_POLICY_BYTES).is_err());
+        let path = file(&directory, "small", "{}{}");
         assert!(read_bounded_file(&path, 1).is_err());
         assert_eq!(read_bounded_file(&path, 4).unwrap(), b"{}{}".to_vec());
     }

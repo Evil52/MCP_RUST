@@ -401,7 +401,7 @@ fn sha256(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use crate::test_support::private_tempdir;
 
     use chrono::{NaiveDate, TimeZone, Utc};
 
@@ -413,18 +413,6 @@ mod tests {
         kpi::calculate_kpis,
         snapshot::{SnapshotQuality, SnapshotSource},
     };
-
-    static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
-
-    fn root(label: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "mcp-ozon-artifact-{label}-{}-{}",
-            std::process::id(),
-            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        path
-    }
 
     fn bundle() -> ReportBundle {
         let key = ReportKey {
@@ -469,7 +457,7 @@ mod tests {
 
     #[test]
     fn deterministic_bundle_is_created_reused_and_verified() {
-        let root = root("roundtrip");
+        let root = private_tempdir();
         let store = LocalArtifactStore::open(&root).unwrap();
         let bundle = bundle();
         let first = store.persist(&bundle).unwrap();
@@ -488,12 +476,12 @@ mod tests {
 
     #[test]
     fn writable_probe_is_ephemeral_and_fails_for_an_unusable_root() {
-        let root = root("writable-probe");
+        let root = private_tempdir();
         let store = LocalArtifactStore::open(&root).unwrap();
         store.verify_writable().unwrap();
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
 
-        fs::remove_dir(&root).unwrap();
+        root.close().unwrap();
         assert!(matches!(
             store.verify_writable(),
             Err(ArtifactStoreError::Unavailable)
@@ -502,7 +490,7 @@ mod tests {
 
     #[test]
     fn interrupted_pair_is_recovered_but_tampering_fails_closed() {
-        let root = root("recovery");
+        let root = private_tempdir();
         let store = LocalArtifactStore::open(&root).unwrap();
         let bundle = bundle();
         let relative = validate_object_key(&bundle.artifact.object_key).unwrap();
@@ -523,12 +511,13 @@ mod tests {
 
     #[test]
     fn invalid_roots_keys_and_bundle_metadata_are_rejected() {
-        let missing = std::env::temp_dir().join("mcp-ozon-artifact-missing-root");
+        let dir = private_tempdir();
+        let missing = dir.path().join("missing-root");
         assert!(matches!(
             LocalArtifactStore::open(&missing),
             Err(ArtifactStoreError::InvalidRoot)
         ));
-        let file = root("file").join("not-a-directory");
+        let file = dir.path().join("not-a-directory");
         fs::write(&file, b"x").unwrap();
         assert!(matches!(
             LocalArtifactStore::open(&file),
@@ -547,7 +536,7 @@ mod tests {
         for key in invalid_keys {
             assert!(validate_object_key(&key).is_err(), "{key}");
         }
-        let root = root("invalid-bundle");
+        let root = private_tempdir();
         let store = LocalArtifactStore::open(&root).unwrap();
         let mut invalid_bundle = bundle();
         invalid_bundle.artifact.object_key = "../escape.xlsx".to_owned();
@@ -581,30 +570,35 @@ mod tests {
 
     #[test]
     fn low_level_commit_and_read_guards_cover_races_and_invalid_files() {
-        let root = root("low-level");
-        let existing = root.join("existing.xlsx");
-        let temp = root.join("temp.xlsx");
+        let root = private_tempdir();
+        let existing = root.path().join("existing.xlsx");
+        let temp = root.path().join("temp.xlsx");
         fs::write(&existing, b"same").unwrap();
         fs::write(&temp, b"same").unwrap();
         let digest = sha256(b"same");
         assert!(!link_temp(&temp, &existing, &digest, 16).unwrap());
         assert!(matches!(
-            link_temp(&temp, &root.join("missing/report.xlsx"), &digest, 16),
+            link_temp(&temp, &root.path().join("missing/report.xlsx"), &digest, 16),
             Err(ArtifactStoreError::Unavailable)
         ));
         assert!(matches!(
-            persist_one(&root.join("empty.xlsx"), b"", &sha256(b""), 16),
+            persist_one(&root.path().join("empty.xlsx"), b"", &sha256(b""), 16),
             Err(ArtifactStoreError::Integrity)
         ));
         assert!(matches!(
-            persist_one(&root.join("wrong.xlsx"), b"data", &sha256(b"other"), 16),
+            persist_one(
+                &root.path().join("wrong.xlsx"),
+                b"data",
+                &sha256(b"other"),
+                16
+            ),
             Err(ArtifactStoreError::Integrity)
         ));
         assert!(matches!(
-            verify_existing(&root, &digest, 16),
+            verify_existing(root.path(), &digest, 16),
             Err(ArtifactStoreError::Integrity)
         ));
-        let empty = root.join("zero");
+        let empty = root.path().join("zero");
         fs::write(&empty, b"").unwrap();
         assert!(matches!(
             read_bounded(&empty, 16),
@@ -619,11 +613,12 @@ mod tests {
 
     #[test]
     fn blank_or_non_utf8_stored_html_is_rejected_on_load() {
-        let root = root("invalid-html");
+        let root = private_tempdir();
         let store = LocalArtifactStore::open(&root).unwrap();
         let bundle = bundle();
         store.persist(&bundle).unwrap();
         let html_path = root
+            .path()
             .join(validate_object_key(&bundle.artifact.object_key).unwrap())
             .with_extension("html");
         fs::write(&html_path, b" ").unwrap();
@@ -651,26 +646,26 @@ mod tests {
     fn symbolic_links_are_never_followed() {
         use std::os::unix::fs::symlink;
 
-        let artifact_root = root("symlink");
-        let outside = root("outside");
-        symlink(&outside, artifact_root.join("daily-reports")).unwrap();
+        let artifact_root = private_tempdir();
+        let outside = private_tempdir();
+        symlink(&outside, artifact_root.path().join("daily-reports")).unwrap();
         let store = LocalArtifactStore::open(&artifact_root).unwrap();
         assert!(matches!(
             store.persist(&bundle()),
             Err(ArtifactStoreError::Unavailable)
         ));
-        let linked_root = root("linked-root");
-        let link = linked_root.with_extension("link");
+        let linked_root = private_tempdir();
+        let link = artifact_root.path().join("linked-root");
         symlink(&linked_root, &link).unwrap();
         assert!(matches!(
             LocalArtifactStore::open(&link),
             Err(ArtifactStoreError::InvalidRoot)
         ));
 
-        let load_root = root("load-symlink-parent");
-        let load_outside = root("load-outside");
-        fs::write(load_outside.join("report.xlsx"), b"outside").unwrap();
-        symlink(&load_outside, load_root.join("linked")).unwrap();
+        let load_root = private_tempdir();
+        let load_outside = private_tempdir();
+        fs::write(load_outside.path().join("report.xlsx"), b"outside").unwrap();
+        symlink(&load_outside, load_root.path().join("linked")).unwrap();
         let store = LocalArtifactStore::open(&load_root).unwrap();
         assert!(matches!(
             store.resolve_existing(Path::new("linked/report.xlsx")),

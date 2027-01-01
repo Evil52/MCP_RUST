@@ -9,14 +9,13 @@ use super::{
     tighten_traffic_frontier_corridor_postgres,
 };
 use anyhow::{Result, ensure};
-use mcp_ozon::runtime::print_runtime_version_if_requested;
+use mcp_ozon::runtime::runtime_arguments;
 use std::path::Path;
 
 pub async fn run() -> Result<()> {
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    if print_runtime_version_if_requested("wb-automation", &arguments)? {
+    let Some(arguments) = runtime_arguments(env!("CARGO_BIN_NAME"))? else {
         return Ok(());
-    }
+    };
     if arguments
         .first()
         .is_some_and(|arg| arg == "campaign-prepare")

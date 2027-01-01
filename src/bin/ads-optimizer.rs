@@ -22,7 +22,7 @@ use mcp_ozon::{
         wb_recommendations::recommend_export,
         wb_review::analyze_wb_export,
     },
-    runtime::print_runtime_version_if_requested,
+    runtime::runtime_arguments,
 };
 
 const USAGE: &str = "usage: ads-optimizer recommend <evidence.json> [--journal-dir <new-run-directory>]\n       ads-optimizer prepare <bundle.json>\n       ads-optimizer reconcile <exports.json>\n       ads-optimizer campaign-history <campaign-days.json>\n       ads-optimizer analyze-daily <daily-export.json>\n       ads-optimizer review-wb <wb-evidence.json>\n       ads-optimizer baseline-wb <wb-baseline.json>\n       ads-optimizer recommend-wb <wb-recommendations.json>\n       ads-optimizer --help\n       ads-optimizer --version";
@@ -69,19 +69,9 @@ fn read_evidence(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
 }
 
 fn main() -> Result<()> {
-    let arguments = std::env::args_os()
-        .skip(1)
-        .map(|argument| {
-            argument
-                .into_string()
-                .map_err(|_| anyhow!("arguments must be valid Unicode"))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if print_runtime_version_if_requested("ads-optimizer", &arguments)
-        .map_err(|_| anyhow!("output is unavailable"))?
-    {
+    let Some(arguments) = runtime_arguments(env!("CARGO_BIN_NAME"))? else {
         return Ok(());
-    }
+    };
     if matches!(arguments.as_slice(), [argument] if argument == "--help" || argument == "-h") {
         writeln!(std::io::stdout().lock(), "{USAGE}")
             .map_err(|_| anyhow!("output is unavailable"))?;

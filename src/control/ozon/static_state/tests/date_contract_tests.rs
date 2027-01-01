@@ -77,7 +77,7 @@ fn oversized_date_input_is_invalid_and_disk_input_remains_byte_bounded() {
 
     // The read boundary rejects an oversized serialized file independently
     // of whether its JSON or binding values would otherwise parse.
-    let untrusted_path = directory.0.join("oversized.json");
+    let untrusted_path = directory.path().join("oversized.json");
     let bytes = serde_json::to_vec(&malformed).unwrap();
     assert!(u64::try_from(bytes.len()).unwrap() > MAX_OZON_STATIC_GUARD_STATE_BYTES);
     fs::write(&untrusted_path, &bytes).unwrap();

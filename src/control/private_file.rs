@@ -121,35 +121,24 @@ mod tests {
 
     use super::*;
 
-    static DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-    struct TestDirectory(PathBuf);
+    struct TestDirectory(tempfile::TempDir);
 
     impl TestDirectory {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "mcp-ozon-private-file-{}-{}",
-                std::process::id(),
-                DIRECTORY_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&path).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-            Self(path)
+            Self(crate::test_support::private_tempdir())
+        }
+
+        fn path(&self) -> &std::path::Path {
+            self.0.path()
         }
 
         fn names(&self) -> Vec<String> {
-            let mut names = fs::read_dir(&self.0)
+            let mut names = fs::read_dir(self.0.path())
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().into_string().unwrap())
                 .collect::<Vec<_>>();
             names.sort();
             names
-        }
-    }
-
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -165,16 +154,22 @@ mod tests {
         // A run killed between creating its temporary and renaming it, with
         // the same PID as the next run: PID 1 in a restarted container. The
         // former `.name-{pid}.tmp` scheme made every later write fail here.
-        let (crashed, mut partial) = create_temporary(&directory.0, "state.json").unwrap();
+        let (crashed, mut partial) = create_temporary(directory.path(), "state.json").unwrap();
         partial.write_all(b"partial").unwrap();
         drop(partial);
 
         for bytes in [&b"first"[..], b"second"] {
-            replace_private_file(&directory.0, "state.json", bytes, write_all, "test state")
-                .unwrap();
+            replace_private_file(
+                directory.path(),
+                "state.json",
+                bytes,
+                write_all,
+                "test state",
+            )
+            .unwrap();
         }
 
-        let published = directory.0.join("state.json");
+        let published = directory.path().join("state.json");
         assert_eq!(fs::read(&published).unwrap(), b"second");
         assert_eq!(
             fs::metadata(&published).unwrap().permissions().mode() & 0o777,
@@ -191,8 +186,8 @@ mod tests {
     #[test]
     fn temporary_names_are_unique_and_owner_only() {
         let directory = TestDirectory::new();
-        let (first, _) = create_temporary(&directory.0, "state.json").unwrap();
-        let (second, _) = create_temporary(&directory.0, "state.json").unwrap();
+        let (first, _) = create_temporary(directory.path(), "state.json").unwrap();
+        let (second, _) = create_temporary(directory.path(), "state.json").unwrap();
         assert_ne!(first, second);
         for path in [first, second] {
             assert_eq!(
@@ -205,9 +200,9 @@ mod tests {
     #[test]
     fn failed_write_or_publication_removes_its_own_temporary() {
         let directory = TestDirectory::new();
-        fs::write(directory.0.join("state.json"), b"previous").unwrap();
+        fs::write(directory.path().join("state.json"), b"previous").unwrap();
         let error = replace_private_file(
-            &directory.0,
+            directory.path(),
             "state.json",
             b"next",
             |_, _| Err(anyhow::anyhow!("injected write failure")),
@@ -216,15 +211,15 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("injected write failure"));
         assert_eq!(
-            fs::read(directory.0.join("state.json")).unwrap(),
+            fs::read(directory.path().join("state.json")).unwrap(),
             b"previous"
         );
         assert_eq!(directory.names(), ["state.json"]);
 
         // A directory at the target makes the rename itself fail.
-        fs::create_dir(directory.0.join("blocked.json")).unwrap();
+        fs::create_dir(directory.path().join("blocked.json")).unwrap();
         let error = replace_private_file(
-            &directory.0,
+            directory.path(),
             "blocked.json",
             b"next",
             write_all,
@@ -238,16 +233,16 @@ mod tests {
     #[test]
     fn a_lease_is_exclusive_until_its_holder_releases_it() {
         let directory = TestDirectory::new();
-        let held = try_acquire_private_lease(&directory.0, ".state.lease", "test state")
+        let held = try_acquire_private_lease(directory.path(), ".state.lease", "test state")
             .unwrap()
             .expect("an unowned lease is acquired");
         // A second open file description is what another process would hold.
         assert!(
-            try_acquire_private_lease(&directory.0, ".state.lease", "test state")
+            try_acquire_private_lease(directory.path(), ".state.lease", "test state")
                 .unwrap()
                 .is_none()
         );
-        let path = directory.0.join(".state.lease");
+        let path = directory.path().join(".state.lease");
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
@@ -255,7 +250,7 @@ mod tests {
 
         drop(held);
         assert!(
-            try_acquire_private_lease(&directory.0, ".state.lease", "test state")
+            try_acquire_private_lease(directory.path(), ".state.lease", "test state")
                 .unwrap()
                 .is_some(),
             "a released or crashed holder never wedges the next run"
@@ -265,29 +260,41 @@ mod tests {
     #[test]
     fn an_unsafe_lease_file_fails_closed() {
         let directory = TestDirectory::new();
-        fs::write(directory.0.join("target"), b"").unwrap();
-        symlink(directory.0.join("target"), directory.0.join(".link.lease")).unwrap();
+        fs::write(directory.path().join("target"), b"").unwrap();
+        symlink(
+            directory.path().join("target"),
+            directory.path().join(".link.lease"),
+        )
+        .unwrap();
         let error =
-            try_acquire_private_lease(&directory.0, ".link.lease", "test state").unwrap_err();
+            try_acquire_private_lease(directory.path(), ".link.lease", "test state").unwrap_err();
         assert!(error.to_string().contains("test state: lease небезопасен"));
 
-        let shared = directory.0.join(".shared.lease");
+        let shared = directory.path().join(".shared.lease");
         fs::write(&shared, b"").unwrap();
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o640)).unwrap();
-        assert!(try_acquire_private_lease(&directory.0, ".shared.lease", "test state").is_err());
-
-        fs::create_dir(directory.0.join(".directory.lease")).unwrap();
-        assert!(try_acquire_private_lease(&directory.0, ".directory.lease", "test state").is_err());
         assert!(
-            try_acquire_private_lease(&directory.0.join("missing"), ".state.lease", "test state")
-                .is_err()
+            try_acquire_private_lease(directory.path(), ".shared.lease", "test state").is_err()
+        );
+
+        fs::create_dir(directory.path().join(".directory.lease")).unwrap();
+        assert!(
+            try_acquire_private_lease(directory.path(), ".directory.lease", "test state").is_err()
+        );
+        assert!(
+            try_acquire_private_lease(
+                &directory.path().join("missing"),
+                ".state.lease",
+                "test state"
+            )
+            .is_err()
         );
     }
 
     #[test]
     fn a_missing_directory_is_reported_before_any_write() {
         let directory = TestDirectory::new();
-        let missing = directory.0.join("missing");
+        let missing = directory.path().join("missing");
         let error = replace_private_file(&missing, "state.json", b"next", write_all, "test state")
             .unwrap_err();
         assert!(format!("{error:#}").contains("test state: временный файл недоступен"));

@@ -19,3 +19,20 @@ pub fn wb_campaign_v3(campaign_id: u64, status: i32, bids: [u64; 3]) -> serde_js
         "nms":products
     }],"next":""})
 }
+
+/// A test owns the directory until the last filesystem operation completes.
+pub fn private_tempdir() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().unwrap()
+}
+
+pub fn registry_file(registry: &impl serde::Serialize) -> tempfile::TempPath {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    serde_json::to_writer_pretty(file.as_file(), registry).unwrap();
+    file.into_temp_path()
+}

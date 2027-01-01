@@ -1315,8 +1315,6 @@ mod tests {
 
     use super::*;
 
-    static AUTH_TEST_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
-
     // Intentionally not Clone. The transport must share its handler.
     struct FirstBlockingReadinessServer {
         entered: Arc<AtomicUsize>,
@@ -1543,14 +1541,7 @@ mod tests {
     }
 
     fn test_authenticator() -> JwtAuthenticator {
-        let sequence = AUTH_TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "mcp-ozon-http-auth-{}-{sequence}.json",
-            std::process::id()
-        ));
-        std::fs::write(
-            &path,
-            serde_json::to_vec(&json!({
+        let registry = RegistrySource::fixture(&json!({
                 "version": 1,
                 "actors": [{
                     "id": "admin",
@@ -1559,11 +1550,7 @@ mod tests {
                     "oidc": {"subject": "http-test-subject", "username": "admin"}
                 }],
                 "accounts": []
-            }))
-            .expect("test registry serializes"),
-        )
-        .expect("test registry is writable");
-        let registry = RegistrySource::new(path).expect("test registry is valid");
+        }));
         JwtAuthenticator::new(
             JwtConfig {
                 issuer: "http://issuer.test/realms/ofk".to_owned(),

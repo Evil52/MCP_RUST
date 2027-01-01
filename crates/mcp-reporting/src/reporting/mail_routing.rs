@@ -177,18 +177,11 @@ fn private_permissions(_metadata: &fs::Metadata) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        path::PathBuf,
-        sync::atomic::{AtomicU64, Ordering},
-    };
-
     use serde_json::{Value, json};
 
-    use crate::test_support::MailRegistry;
+    use crate::test_support::{MailRegistry, private_file, private_tempdir};
 
     use super::*;
-
-    static NEXT_FILE: AtomicU64 = AtomicU64::new(1);
 
     fn policy() -> DailyReportPolicy {
         let registry = MailRegistry;
@@ -209,27 +202,6 @@ mod tests {
             ]
         })
     }
-
-    fn private_file(value: &[u8]) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "mcp-ozon-mail-routing-{}-{}",
-            std::process::id(),
-            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::write(&path, value).unwrap();
-        set_mode(&path, 0o600);
-        path
-    }
-
-    #[cfg(unix)]
-    fn set_mode(path: &Path, mode: u32) {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    #[cfg(not(unix))]
-    fn set_mode(_path: &Path, _mode: u32) {}
 
     #[test]
     fn exact_policy_routes_resolve_and_debug_never_exposes_addresses() {
@@ -315,7 +287,8 @@ mod tests {
     #[test]
     fn private_regular_file_is_required_and_loaded_exactly_once() {
         let bytes = serde_json::to_vec(&document()).unwrap();
-        let path = private_file(&bytes);
+        let dir = private_tempdir();
+        let path = private_file(&dir, "routing.json", &bytes);
         let routing = MailRouting::load(&path, &policy()).unwrap();
         assert_eq!(
             routing.resolve("anna_report").unwrap().recipient(),
@@ -329,33 +302,31 @@ mod tests {
 
         let oversized_length =
             usize::try_from(MAX_ROUTING_BYTES).expect("routing limit fits usize") + 1;
-        for value in [Vec::new(), vec![b'x'; oversized_length]] {
-            let path = private_file(&value);
+        for (name, value) in [
+            ("empty", Vec::new()),
+            ("oversized", vec![b'x'; oversized_length]),
+        ] {
+            let path = private_file(&dir, name, &value);
             assert_eq!(
                 MailRouting::load(&path, &policy()),
                 Err(MailRoutingError::InvalidFile)
             );
-            fs::remove_file(path).unwrap();
         }
 
-        let path = private_file(&bytes);
-        set_mode(&path, 0o644);
-        assert_eq!(
-            MailRouting::load(&path, &policy()),
-            Err(MailRoutingError::InvalidFile)
-        );
-        fs::remove_file(path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let path = private_file(&dir, "public", &bytes);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                MailRouting::load(&path, &policy()),
+                Err(MailRoutingError::InvalidFile)
+            );
+        }
 
-        let directory = std::env::temp_dir().join(format!(
-            "mcp-ozon-mail-routing-directory-{}-{}",
-            std::process::id(),
-            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&directory).unwrap();
         assert_eq!(
-            MailRouting::load(&directory, &policy()),
+            MailRouting::load(dir.path(), &policy()),
             Err(MailRoutingError::InvalidFile)
         );
-        fs::remove_dir(directory).unwrap();
     }
 }

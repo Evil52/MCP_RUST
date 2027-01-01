@@ -528,10 +528,7 @@ mod tests {
     mod stats_scope;
     mod stock_pagination;
 
-    use std::{
-        sync::atomic::{AtomicU64, Ordering},
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use chrono::{TimeZone, Utc};
@@ -542,10 +539,9 @@ mod tests {
     use crate::test_support::mock_http;
 
     const TEST_SELLER_SID: &str = "123e4567-e89b-42d3-a456-426614174000";
-    static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
     struct Fixture {
-        root: PathBuf,
+        root: tempfile::TempDir,
         policy: PathBuf,
         registry: PathBuf,
         reader_token: PathBuf,
@@ -553,16 +549,10 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let id = FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "mcp-wb-automation-observer-{}-{id}",
-                std::process::id()
-            ));
-            fs::create_dir(&root).unwrap();
-            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-            let policy = root.join("policy.json");
-            let registry = root.join("access.json");
-            let reader_token = root.join("reader.token");
+            let root = crate::test_support::private_tempdir();
+            let policy = root.path().join("policy.json");
+            let registry = root.path().join("access.json");
+            let reader_token = root.path().join("reader.token");
             fs::write(
                 &policy,
                 serde_json::to_vec_pretty(&policy_fixture()).unwrap(),
@@ -613,12 +603,6 @@ mod tests {
                 proxy_url,
             )
             .unwrap()
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
         }
     }
 
@@ -723,11 +707,11 @@ mod tests {
         assert!(snapshot.observation.attribution_complete);
         assert_eq!(snapshot.observation.skus[0].sellable_stock, 10);
 
-        let history = persist_wb_automation_snapshot(&fixture.root, &snapshot).unwrap();
+        let history = persist_wb_automation_snapshot(fixture.root.path(), &snapshot).unwrap();
         assert!(history.is_file());
         assert_eq!(
             serde_json::from_slice::<WbAutomationSnapshot>(
-                &fs::read(fixture.root.join("latest.json")).unwrap()
+                &fs::read(fixture.root.path().join("latest.json")).unwrap()
             )
             .unwrap(),
             snapshot
@@ -874,7 +858,7 @@ mod tests {
         assert!(read_regular_file(&fixture.policy, MAX_POLICY_BYTES, "policy").is_ok());
         assert!(
             read_regular_file(
-                &fixture.root.join("missing-policy"),
+                &fixture.root.path().join("missing-policy"),
                 MAX_POLICY_BYTES,
                 "policy"
             )
@@ -999,14 +983,14 @@ mod tests {
 
         assert!(
             write_atomic_file_with(
-                &fixture.root,
+                fixture.root.path(),
                 "never-published.json",
                 b"snapshot",
                 |_, _| Err(anyhow::anyhow!("injected write failure"))
             )
             .is_err()
         );
-        assert!(!fixture.root.join("never-published.json").exists());
+        assert!(!fixture.root.path().join("never-published.json").exists());
     }
 
     #[tokio::test]

@@ -12,8 +12,8 @@ use mcp_ozon::{
     reporting::{mcp_read::ReportingReader, refresh_queue::RefreshRequestService},
     runtime::{
         HTTP_CANCELLED_DRAIN_TIMEOUT, HTTP_HEADER_READ_TIMEOUT, HTTP_MAX_CONNECTIONS,
-        HTTP_NATURAL_DRAIN_TIMEOUT, ShutdownFuture, print_runtime_version_if_requested,
-        run_http_until_bounded_shutdown, serve_hardened_http,
+        HTTP_NATURAL_DRAIN_TIMEOUT, ShutdownFuture, run_http_until_bounded_shutdown,
+        runtime_arguments, serve_hardened_http,
     },
     server::{OzonMcp, ToolTextContent},
     tool_groups::McpToolGroups,
@@ -27,10 +27,9 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    if print_runtime_version_if_requested("mcp-ozon", &arguments)? {
+    let Some(arguments) = runtime_arguments(env!("CARGO_BIN_NAME"))? else {
         return Ok(());
-    }
+    };
     let maintenance = arguments.first().is_some_and(|s| s == "tenant");
     let standby = arguments.iter().any(|arg| arg == "--standby");
     anyhow::ensure!(

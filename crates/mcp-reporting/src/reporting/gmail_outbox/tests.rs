@@ -2,13 +2,11 @@ mod shutdown;
 
 use std::{
     collections::VecDeque,
-    fs,
     future::IntoFuture,
-    path::Path,
     str::FromStr,
     sync::{
         Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -29,9 +27,7 @@ use crate::reporting::{
     gmail::GmailSendReceipt,
     postgres_outbox::{CreateOutcome, PostgresOutboxError},
 };
-use crate::test_support::MailRegistry;
-
-static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+use crate::test_support::{MailRegistry, gmail_directory, private_tempdir};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Recorded {
@@ -337,35 +333,14 @@ fn policy(audience_id: &str) -> super::super::policy::DailyReportPolicy {
     super::super::policy::DailyReportPolicy::from_slice(&bytes, &registry).unwrap()
 }
 
-fn credential_directory() -> std::path::PathBuf {
-    let directory = std::env::temp_dir().join(format!(
-        "mcp-ozon-gmail-outbox-{}-{}",
-        std::process::id(),
-        NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&directory).unwrap();
-    set_mode(&directory, 0o700);
-    for (name, value) in [
+fn credentials() -> GmailOAuthCredentials {
+    let directory = gmail_directory([
         ("client_id", "client-id.apps.googleusercontent.com\n"),
         ("client_secret", "client-secret\n"),
         ("refresh_token", "refresh-token\n"),
-    ] {
-        let path = directory.join(name);
-        fs::write(&path, value).unwrap();
-        set_mode(&path, 0o600);
-    }
-    directory
+    ]);
+    GmailOAuthCredentials::load(directory).unwrap()
 }
-
-#[cfg(unix)]
-fn set_mode(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-}
-
-#[cfg(not(unix))]
-fn set_mode(_path: &Path, _mode: u32) {}
 
 async fn local_mail_server() -> (String, JoinHandle<std::io::Result<()>>) {
     async fn token() -> (StatusCode, &'static str) {
@@ -780,11 +755,9 @@ fn concrete_constructors_and_redacted_provider_debug_are_available_for_runtime_w
         &policy,
     )
     .unwrap();
-    let directory = credential_directory();
-    let credentials = GmailOAuthCredentials::load(&directory).unwrap();
+    let credentials = credentials();
     let provider = GmailProvider::new(service, routing, credentials);
     assert!(!format!("{provider:?}").contains("example.test"));
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[ignore = "requires the isolated report-worker PostgreSQL role"]
@@ -816,11 +789,7 @@ async fn exercise_concrete_delivery(database_url: &str) {
     );
     setup.start_generation(batch_id).await.unwrap();
 
-    let root = std::env::temp_dir().join(format!(
-        "mcp-ozon-gmail-outbox-artifacts-{}",
-        std::process::id()
-    ));
-    fs::create_dir(&root).unwrap();
+    let root = private_tempdir();
     let store = LocalArtifactStore::open(&root).unwrap();
     persist_and_mark_ready(&store, &setup, batch_id, report_bundle(&recipient))
         .await
@@ -840,8 +809,7 @@ async fn exercise_concrete_delivery(database_url: &str) {
     }))
     .unwrap();
     let routing = MailRouting::from_slice(&routing_document, &policy(&recipient)).unwrap();
-    let credential_root = credential_directory();
-    let credentials = GmailOAuthCredentials::load(&credential_root).unwrap();
+    let credentials = credentials();
     let provider = GmailProvider::new(service, routing, credentials);
     let outbox = PostgresOutboxRepository::connect(&config).await.unwrap();
     let worker = GmailOutboxWorker::for_test(
@@ -901,6 +869,4 @@ async fn exercise_concrete_delivery(database_url: &str) {
     assert!(format!("{concrete:?}").contains("single-attempt"));
     assert!(SystemClock.now() <= Utc::now());
     server.abort();
-    fs::remove_dir_all(root).unwrap();
-    fs::remove_dir_all(credential_root).unwrap();
 }

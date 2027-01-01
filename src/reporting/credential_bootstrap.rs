@@ -247,28 +247,13 @@ impl Drop for IncompleteDirectory {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::BTreeMap,
-        fs,
-        os::unix::fs::PermissionsExt,
-        path::Path,
-        sync::atomic::{AtomicU64, Ordering},
-    };
+    use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path};
 
     use super::{MAX_INPUT_BYTES, bootstrap_report_credentials, create_credential_directory};
 
-    static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(1);
-
-    fn directory(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "mcp-ozon-credential-bootstrap-{name}-{}-{}",
-            std::process::id(),
-            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
-        ))
-    }
+    use crate::test_support::private_tempdir;
 
     fn write_fixture(root: &Path, enabled: bool, dotenv: &str) {
-        fs::create_dir_all(root).unwrap();
         fs::write(
             root.join("access.json"),
             r#"{
@@ -313,34 +298,33 @@ mod tests {
 
     #[test]
     fn standalone_collection_bootstrap_does_not_require_or_copy_email() {
-        let root = directory("collection-only");
+        let root = private_tempdir();
         write_fixture(
-            &root,
+            root.path(),
             true,
             "OZON_ID=123\nOZON_KEY=key\nPERF_ID=456\nPERF_SECRET=secret\nWB_TOKEN=token\nSMTP_PASSWORD=ignored\n",
         );
-        fs::write(root.join("policy.json"),
+        fs::write(root.path().join("policy.json"),
             r#"{"version":1,"enabled":true,"timezone":"Asia/Yekaterinburg","account_ids":["ozon","wb"]}"#).unwrap();
-        let summary = bootstrap(&root).unwrap();
+        let summary = bootstrap(root.path()).unwrap();
         assert_eq!(summary.account_count, 2);
         assert_eq!(summary.credential_count, 5);
-        assert!(!root.join("credentials/SMTP_PASSWORD").exists());
-        fs::remove_dir_all(root).unwrap();
+        assert!(!root.path().join("credentials/SMTP_PASSWORD").exists());
     }
 
     #[test]
     fn writes_only_policy_scoped_credentials_with_restrictive_permissions() {
-        let root = directory("happy");
+        let root = private_tempdir();
         write_fixture(
-            &root,
+            root.path(),
             true,
             "# local secrets\nOZON_ID=123\nOZON_KEY=key=value\nPERF_ID=456\nPERF_SECRET=secret\nWB_TOKEN=not-selected\nUNRELATED=ignored\n",
         );
-        select_both_accounts(&root);
-        let summary = bootstrap(&root).unwrap();
+        select_both_accounts(root.path());
+        let summary = bootstrap(root.path()).unwrap();
         assert_eq!(summary.account_count, 2);
         assert_eq!(summary.credential_count, 5);
-        let output = root.join("credentials");
+        let output = root.path().join("credentials");
         assert_eq!(
             fs::metadata(&output).unwrap().permissions().mode() & 0o777,
             0o700
@@ -399,63 +383,63 @@ mod tests {
                 "is empty",
             ),
         ] {
-            let root = directory(name);
-            write_fixture(&root, enabled, dotenv);
-            let error = format!("{:#}", bootstrap(&root).unwrap_err());
-            assert!(error.contains(expected), "{error}");
-            assert!(!root.join("credentials").exists());
+            let root = private_tempdir();
+            write_fixture(root.path(), enabled, dotenv);
+            let error = format!("{:#}", bootstrap(root.path()).unwrap_err());
+            assert!(error.contains(expected), "{name}: {error}");
+            assert!(!root.path().join("credentials").exists());
         }
     }
 
     #[test]
     fn refuses_overwrite_symlink_and_oversized_inputs() {
-        let missing = directory("missing-input");
+        let missing = private_tempdir();
         assert!(
             bootstrap_report_credentials(
-                &missing.join("access.json"),
-                &missing.join("policy.json"),
-                &missing.join("source.env"),
-                &missing.join("credentials"),
+                &missing.path().join("access.json"),
+                &missing.path().join("policy.json"),
+                &missing.path().join("source.env"),
+                &missing.path().join("credentials"),
             )
             .unwrap_err()
             .to_string()
             .contains("unavailable")
         );
 
-        let existing = directory("existing");
+        let existing = private_tempdir();
         write_fixture(
-            &existing,
+            existing.path(),
             true,
             "OZON_ID=1\nOZON_KEY=2\nPERF_ID=3\nPERF_SECRET=4\n",
         );
-        fs::create_dir(existing.join("credentials")).unwrap();
+        fs::create_dir(existing.path().join("credentials")).unwrap();
         assert!(
-            bootstrap(&existing)
+            bootstrap(existing.path())
                 .unwrap_err()
                 .to_string()
                 .contains("overwrite")
         );
 
-        let symlink = directory("symlink");
+        let symlink = private_tempdir();
         write_fixture(
-            &symlink,
+            symlink.path(),
             true,
             "OZON_ID=1\nOZON_KEY=2\nPERF_ID=3\nPERF_SECRET=4\n",
         );
-        let real = symlink.join("real.env");
-        fs::rename(symlink.join("source.env"), &real).unwrap();
-        std::os::unix::fs::symlink(&real, symlink.join("source.env")).unwrap();
+        let real = symlink.path().join("real.env");
+        fs::rename(symlink.path().join("source.env"), &real).unwrap();
+        std::os::unix::fs::symlink(&real, symlink.path().join("source.env")).unwrap();
         assert!(
-            bootstrap(&symlink)
+            bootstrap(symlink.path())
                 .unwrap_err()
                 .to_string()
                 .contains("non-symlink")
         );
 
-        let oversized = directory("oversized");
-        write_fixture(&oversized, true, "unused=1\n");
+        let oversized = private_tempdir();
+        write_fixture(oversized.path(), true, "unused=1\n");
         fs::write(
-            oversized.join("source.env"),
+            oversized.path().join("source.env"),
             vec![
                 b'X';
                 usize::try_from(MAX_INPUT_BYTES).expect("bootstrap input limit fits usize") + 1
@@ -463,18 +447,17 @@ mod tests {
         )
         .unwrap();
         assert!(
-            bootstrap(&oversized)
+            bootstrap(oversized.path())
                 .unwrap_err()
                 .to_string()
                 .contains("1 MiB")
         );
 
-        let interrupted = directory("interrupted");
-        fs::create_dir(&interrupted).unwrap();
+        let interrupted = private_tempdir();
         let mut values = BTreeMap::new();
         values.insert("A".to_owned(), "first".to_owned());
         values.insert("A/B".to_owned(), "cannot-open".to_owned());
-        let output = interrupted.join("credentials");
+        let output = interrupted.path().join("credentials");
         assert!(create_credential_directory(&output, &values).is_err());
         assert!(!output.exists());
     }

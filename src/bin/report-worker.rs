@@ -20,7 +20,7 @@ use mcp_ozon::reporting::{
     report_cutoff,
     service::{ReportPreviewScope, ReportWorkerConfig, ReportWorkerMode},
 };
-use mcp_ozon::runtime::print_runtime_version_if_requested;
+use mcp_ozon::runtime::runtime_arguments;
 use tokio::{
     signal,
     time::{MissedTickBehavior, timeout},
@@ -43,10 +43,9 @@ const MAX_CONSECUTIVE_TICK_FAILURES: u32 = 5;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    if print_runtime_version_if_requested("report-worker", &arguments)? {
+    let Some(arguments) = runtime_arguments(env!("CARGO_BIN_NAME"))? else {
         return Ok(());
-    }
+    };
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()

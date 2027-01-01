@@ -43,6 +43,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
 
 [dev-dependencies]
+tempfile.workspace = true
 mcp-wb-client = { version = "=0.2.1", path = "../mcp-wb-client", features = ["test-support"] }
 mcp-ozon-client = { version = "=0.2.1", path = "../mcp-ozon-client", features = ["test-support"] }
 mcp-transport = { version = "=0.1.0", path = "../mcp-transport", features = ["test-support"] }

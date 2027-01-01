@@ -2,6 +2,9 @@
 //! this executable to live clients, application configuration or Control.
 #![forbid(unsafe_code)]
 
+// Include only the CLI boundary. The demo must not link the live service.
+#[path = "../runtime/cli.rs"]
+mod cli;
 #[path = "mcp-marketplace-demo/ledger.rs"]
 mod ledger;
 
@@ -119,12 +122,10 @@ impl ServerHandler for Demo {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let Some(args) = cli::runtime_arguments(NAME)? else {
+        return Ok(());
+    };
     let ledger = match args.as_slice() {
-        [flag] if flag == "--version" => {
-            println!("{NAME} {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
-        }
         [flag] if flag == "--help" => {
             println!("{MODE}\n{USAGE}");
             return Ok(());
