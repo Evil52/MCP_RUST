@@ -184,6 +184,29 @@ fn corrupted_truncated_and_swapped_records_are_rejected_even_with_shared_master_
 }
 
 #[test]
+fn largest_record_reads_with_bounded_capacity_and_rotates_from_the_last_key() {
+    let f = Fixture::new();
+    let input = Zeroizing::new(vec![0x5a; MAX_RECORD]);
+    f.open().put(SLOT, &input).unwrap();
+    let path = f.record(SLOT);
+    // V1 stores a 12-byte nonce, the ciphertext and a 16-byte tag.
+    let wire_len = MAX_RECORD + 12 + 16;
+    let stored = secret_bytes(&path, wire_len).unwrap();
+    assert_eq!(stored.len(), wire_len);
+    assert!(stored.capacity() <= wire_len + 1);
+    drop(stored);
+
+    f.keys(&[4, 3, 2, 1]);
+    assert!(f.snapshot().load_bytes(SLOT).unwrap().unwrap().as_slice() == input.as_slice());
+    f.open().rewrap().unwrap();
+    f.keys(&[4]);
+    assert!(f.open().load_bytes(SLOT).unwrap().unwrap().as_slice() == input.as_slice());
+    assert_eq!(fs::metadata(&path).unwrap().len(), wire_len as u64);
+    f.keys(&[1, 2, 3, 5]);
+    assert!(f.open().load_bytes(SLOT).is_err());
+}
+
+#[test]
 fn first_key_rewraps_all_slots_and_retires_old_key() {
     let f = Fixture::new();
     let vault = f.open();

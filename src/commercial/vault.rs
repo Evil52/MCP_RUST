@@ -17,6 +17,10 @@ pub(super) const MAX_RECORD: usize = 8 * 1024 * 1024;
 const NONCE: usize = 12;
 type RecordBytes = Zeroizing<Vec<u8>>;
 
+fn sealed_limit() -> usize {
+    NONCE + MAX_RECORD + AES_256_GCM.tag_len()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Location<'a> {
     pub(super) tenant: &'a str,
@@ -50,12 +54,13 @@ pub(super) fn secret_bytes(path: &Path, max: usize) -> Result<RecordBytes> {
 }
 
 fn read_bytes(file: &File, max: usize) -> Result<RecordBytes> {
-    let mut bytes = Zeroizing::new(Vec::new());
-    file.take((max + 1) as u64).read_to_end(&mut bytes)?;
-    ensure!(
-        !bytes.is_empty() && bytes.len() <= max,
-        "invalid secret length"
-    );
+    let len = usize::try_from(file.metadata()?.len())?;
+    ensure!((1..=max).contains(&len), "invalid secret length");
+    // Reserve the EOF probe too. A concurrent size change must fail without
+    // growing the buffer and leaving an unwiped allocation behind.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(len + 1));
+    file.take((len + 1) as u64).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() == len, "secret length changed during read");
     Ok(bytes)
 }
 
@@ -102,17 +107,21 @@ impl<Lease> Vault<Lease> {
         &self.dir
     }
     fn unseal(&self, name: &str) -> Result<RecordBytes> {
-        let record = secret_bytes(&self.dir.join(name), MAX_RECORD + NONCE + 16)?;
+        let record = secret_bytes(&self.dir.join(name), sealed_limit())?;
         self.decrypt(name, &record)
     }
     fn decrypt(&self, name: &str, record: &[u8]) -> Result<RecordBytes> {
         let (prefix, data) = record.split_at_checked(NONCE).context("truncated record")?;
         let nonce: [u8; NONCE] = prefix.try_into()?;
+        let aad = self.aad(name);
+        let mut plain = Zeroizing::new(vec![0; data.len()]);
         for key in &self.keys {
-            let mut plain = Zeroizing::new(data.to_vec());
+            // A failed in-place open may overwrite the output. Each key must
+            // see the original ciphertext and tag in the same scratch buffer.
+            plain.copy_from_slice(data);
             if let Ok(bytes) = key.open_in_place(
                 Nonce::assume_unique_for_key(nonce),
-                Aad::from(self.aad(name).as_bytes()),
+                Aad::from(aad.as_bytes()),
                 &mut plain,
             ) {
                 let length = bytes.len();
@@ -161,7 +170,7 @@ impl Vault<()> {
             drop(file);
             return Ok((read()?, None));
         }
-        let bytes = self.decrypt(&name, &read_bytes(&file, MAX_RECORD + NONCE + 16)?)?;
+        let bytes = self.decrypt(&name, &read_bytes(&file, sealed_limit())?)?;
         let data = read()?;
         Ok((data, live()?.then_some(bytes)))
     }
@@ -201,7 +210,8 @@ impl Vault {
         getrandom::fill(&mut nonce)
             .ok()
             .context("nonce generation failed")?;
-        let mut buf = Zeroizing::new(value.to_vec());
+        let mut buf = Zeroizing::new(Vec::with_capacity(value.len() + AES_256_GCM.tag_len()));
+        buf.extend_from_slice(value);
         self.keys[0]
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce),
