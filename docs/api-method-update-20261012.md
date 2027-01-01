@@ -16,6 +16,17 @@ runtime, доступ всех кабинетов или полноту исто
 | `wb_analytics_report_status` | GET `/api/v2/nm-report/downloads` | Проверка одного UUID через `filter[downloadIds]`, без фонового опроса. |
 | `wb_analytics_report_download` | GET `/api/v2/nm-report/downloads/file/{downloadId}` | Готовый отчёт доступен 48 часов. ZIP читается в памяти, UTF-8 CSV возвращается в `files[].csv`; до 4 файлов и 2 МиБ суммарно. Превышение лимита — ошибка без частичных итогов. |
 
+Создание выгрузки и проверка статуса сохраняют общее поле
+`endpoint` со значением `analytics:/api/v2/nm-report/downloads`. В ответе и
+ошибке WB поле `operation_id` различает `analytics:POST:/api/v2/nm-report/downloads`
+и `analytics:GET:/api/v2/nm-report/downloads` соответственно. Это метки из
+политики запросов WB, без префикса биллинга `wb:`.
+
+`wb_stock_history_create` создаёт задание у WB, поэтому сообщает
+`readOnlyHint=false` и `idempotentHint=false`. При потере ответа сначала
+проверьте статус с тем же `download_id`. Проверка статуса и скачивание
+не создают заданий.
+
 `wb_promotion_budget` сохраняет параметр одной кампании и поле `total` для
 совместимости с Control, но использует v2. Адаптер проверяет ID, целое
 неотрицательное значение и RUB: существующая автоматизация переводит рубли

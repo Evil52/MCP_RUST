@@ -145,7 +145,7 @@ use crate::{
     tool_telemetry::{
         MAX_TOOL_CALL_LOG_ROWS, ToolCallLogResult, ToolTelemetryError, ToolTelemetryService,
     },
-    wb::WbClient,
+    wb::{WbClient, WbError},
 };
 
 const MAX_ANALYTICS_PERIOD_DAYS: i64 = 366;
@@ -644,7 +644,7 @@ impl OzonMcp {
     }
 
     #[allow(clippy::unused_self)]
-    fn wb_error(&self, account: &str, endpoint: &str, error: &crate::wb::WbError) -> String {
+    fn wb_error(&self, account: &str, endpoint: impl std::fmt::Display, error: &WbError) -> String {
         let kind = error.kind().code();
         let request_id = error.request_id().unwrap_or("-");
         format!(

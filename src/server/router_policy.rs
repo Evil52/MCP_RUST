@@ -51,9 +51,9 @@ impl OzonMcp {
         for route in tool_router.map.values_mut() {
             let read_only = !REPORT_REFRESH_WRITE_TOOLS.contains(&route.attr.name.as_ref());
             let annotations = route.attr.annotations.get_or_insert_default();
-            annotations.read_only_hint = Some(read_only);
-            annotations.destructive_hint = Some(false);
-            annotations.idempotent_hint = Some(true);
+            annotations.read_only_hint.get_or_insert(read_only);
+            annotations.destructive_hint.get_or_insert(false);
+            annotations.idempotent_hint.get_or_insert(true);
             annotations.open_world_hint.get_or_insert(true);
             route.attr.security_schemes = Some(security_schemes.clone());
             route

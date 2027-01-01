@@ -96,12 +96,15 @@ docker compose -f compose.yaml -f compose.dev.yaml watch
 Если изменились имя tool, его описание, input/output schema или annotations,
 после перезапуска откройте Plugins → OzonOFK → Refresh и начните новый чат.
 
-Read-only MCP-сервер на Rust для Ozon Seller API, Ozon Performance API и Wildberries API. Он
+Аналитический MCP-сервер на Rust для Ozon Seller API, Ozon Performance API и Wildberries API. Он
 предоставляет ChatGPT инструменты Ozon для аналитики, остатков, цен, заказов, возвратов,
 финансов, рейтинга, отзывов, вопросов и рекламной статистики, а также отдельные WB-инструменты
 аналитики.
 
-Сервер не содержит методов изменения данных. Все MCP tools помечены `readOnlyHint: true`.
+Инструменты не меняют товары, цены, заказы или остатки. Создание задания
+на выгрузку в WB (`wb_stock_history_create`) и постановка обновлений отчётов
+в локальную очередь помечены `readOnlyHint: false`. Проверка статуса и
+скачивание готового отчёта помечены `readOnlyHint: true`.
 
 ## Настройка
 

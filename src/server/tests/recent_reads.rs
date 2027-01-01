@@ -210,6 +210,33 @@ fn wired_tools() -> Vec<(&'static str, Value, &'static str)> {
 }
 
 #[tokio::test]
+async fn report_operations_keep_the_legacy_endpoint_and_identify_the_http_method() {
+    let endpoint = "analytics:/api/v2/nm-report/downloads";
+    for (name, method) in [
+        ("wb_stock_history_create", "POST"),
+        ("wb_analytics_report_status", "GET"),
+    ] {
+        let (_, mut args, _) = wired_tools()
+            .into_iter()
+            .find(|(tool, _, _)| *tool == name)
+            .unwrap();
+        args["account"] = json!("account_wb");
+        let (server, requests) = mock_wb_server_for("admin", 1);
+        let text = call_tool_over_http(server, name, args).await;
+        let envelope: Value = serde_json::from_str(&text).unwrap();
+        let result = &envelope["result"]["structuredContent"];
+        assert_eq!(result["endpoint"], endpoint, "{name}: {text}");
+        assert_eq!(
+            result["operation_id"],
+            format!("analytics:{method}:/api/v2/nm-report/downloads"),
+            "{name}: {text}"
+        );
+        let request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(request.starts_with(&format!("{method} /api/v2/nm-report/downloads")));
+    }
+}
+
+#[tokio::test]
 async fn recent_upstream_failures_name_the_wb_endpoint_that_failed() {
     for (name, mut args, label) in wired_tools() {
         let (server, requests) =
@@ -223,7 +250,16 @@ async fn recent_upstream_failures_name_the_wb_endpoint_that_failed() {
             text.contains(&format!("endpoint={label}")),
             "{name}: {text}"
         );
-        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let request = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        if label == "analytics:/api/v2/nm-report/downloads" {
+            let method = request.split_ascii_whitespace().next().unwrap();
+            assert!(
+                text.contains(&format!(
+                    "operation_id=analytics:{method}:/api/v2/nm-report/downloads;"
+                )),
+                "{name}: {text}"
+            );
+        }
     }
 }
 
@@ -313,8 +349,11 @@ async fn report_status_filters_by_the_requested_download_id() {
         .await
         .unwrap()
         .0;
-    assert_eq!(result.endpoint, "analytics:/api/v2/nm-report/downloads");
-    assert_eq!(result.data, status);
+    assert_eq!(
+        result.source.endpoint,
+        "analytics:/api/v2/nm-report/downloads"
+    );
+    assert_eq!(result.source.data, status);
     let request = requests.recv().unwrap();
     assert!(
         request.starts_with("GET /api/v2/nm-report/downloads?"),
