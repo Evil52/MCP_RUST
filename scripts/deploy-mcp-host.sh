@@ -12,6 +12,7 @@ fi
 sha="${BASH_REMATCH[1]}"
 run_id="${BASH_REMATCH[2]}"
 repo=Evil52/MCP_RUST
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 settings="${MCP_DEPLOY_SETTINGS:-/etc/mcp-deploy/host.env}"
 set -a
@@ -85,9 +86,11 @@ prepare_release() {
     downloaded=true
   fi
   test "$(jq -er .run_id "$evidence/release.json")" = "$run"
+  # Use the same host-installed verification policy for both checkouts,
+  # including archived releases that only checked provenance at installation.
   record="$(MCP_RELEASE_EVIDENCE="$evidence/release.json" \
     MCP_RELEASE_IMAGE_LOCK="$evidence/release-images.json" \
-    bash "$checkout/scripts/verify-release-images.sh" server)"
+    bash "$script_dir/verify-release-images.sh" --checkout "$checkout" server)"
   verified_image="$(jq -er --arg sha "$revision" 'select(.git_sha == $sha) | .images.server' <<<"$record")"
   # Git honours umask 077. The edge runs as UID 10002 and only sees this
   # public, tracked file as a read-only mount, not the private release tree.

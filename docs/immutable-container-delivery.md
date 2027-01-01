@@ -14,9 +14,9 @@ The fixed policy is:
 
 - the package must remain `public`; CI checks visibility before and after every
   publish and fails closed if it cannot prove that state;
-- CI uses a dedicated classic PAT scoped only to `write:packages`. It reads the
-  repository Actions secret `GHCR_PUBLISH_TOKEN` and falls back to `NEW` while
-  the rotated credential is stored under that name;
+- CI uses only the dedicated repository Actions secret `GHCR_PUBLISH_TOKEN`,
+  a classic PAT scoped to `write:packages`. Rotate it under the same name.
+  An empty or missing value blocks publication.
 - production pulls immutable image digests anonymously and stores no GHCR
   credential;
 - public visibility is irreversible in GitHub Packages: image layers,
@@ -24,7 +24,8 @@ The fixed policy is:
   runtime through protected environment files or bind mounts and must never be
   baked into an image;
 - every release image is built and scanned for `linux/amd64` on native AMD64
-  GitHub-hosted runners and receives a GitHub build-provenance attestation;
+  GitHub-hosted runners. Trivy must pass before GitHub issues provenance.
+  The server digest must also pass the two-tenant SaaS startup check.
 - release evidence records the original verified image digests for `linux/amd64`;
   the installer also accepts historical AMD64 and ARM64 locks for rollback;
 - discovery tags are mutable and cannot be deployment input; installers accept
@@ -50,9 +51,9 @@ The implementation preserves these invariants:
    references.
 4. `release.json` binds the Git SHA, source tree, successful `Release CD`
    workflow run and SHA-256 of `release-images.json`. Historical artifacts
-   created by the former combined `Rust CI` workflow remain verifiable.
+   from the former combined `Rust CI` workflow require the same signature checks.
 5. Installers revalidate both files, query GitHub for the successful workflow,
-   verify the GitHub provenance attestation, pull the digest, verify
+   verify GitHub provenance and the Cosign signature, pull the digest, verify
    `org.opencontainers.image.revision`, and invoke Compose with `--no-build`.
 6. Canary and production consume the same digest lock. Rollback selects a
    previously retained lock; it never rebuilds an old checkout.
@@ -98,6 +99,12 @@ GitHub CLI still needs an authenticated user able to read this repository
 because installers execute `gh attestation verify`. That identity does not need
 package read permission for the public registry object.
 
+Install Cosign 3.1.6 on each host. The certificate must identify the exact
+GitHub workflow on `refs/heads/master`, the GitHub Actions OIDC issuer and
+the release commit. The host-installed verifier applies these checks to the
+candidate and rollback images before either is started. An unsigned historical
+digest cannot be used for rollback.
+
 ## Deployment and rollback
 
 The standalone JWT server can use the HTTPS Compose edge and the manual
@@ -120,7 +127,7 @@ export MCP_RELEASE_IMAGE_LOCK="$release_dir/release-images.json"
 Run `scripts/canary-up.sh`, validate `/livez`, `/readyz`, `/health` and
 `/metrics`, then run the relevant production installer. The installer rejects a
 dirty checkout, a workflow run that is not successful, a mismatched lock hash,
-an invalid attestation, an unavailable platform digest, or a revision-label
+an invalid attestation or signature, an unavailable platform digest, or a revision-label
 mismatch.
 
 For rollback, check out the exact historical Git SHA and supply its matching

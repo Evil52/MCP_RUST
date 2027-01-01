@@ -2,19 +2,24 @@
 
 set -euo pipefail
 
-if [[ $# -lt 1 ]]; then
-  echo "usage: $0 IMAGE_ID [IMAGE_ID ...]" >&2
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+checkout="$script_dir/.."
+if [[ "${1:-}" == --checkout && $# -ge 3 ]]; then
+  checkout="$2"
+  shift 2
+fi
+if [[ $# -lt 1 || "$1" == --checkout ]]; then
+  echo "usage: $0 [--checkout PATH] IMAGE_ID [IMAGE_ID ...]" >&2
   exit 64
 fi
 
-project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 image_lock="${MCP_RELEASE_IMAGE_LOCK:?MCP_RELEASE_IMAGE_LOCK must point to release-images.json}"
 evidence="${MCP_RELEASE_EVIDENCE:?MCP_RELEASE_EVIDENCE must point to release.json}"
-release_sha="$("$project_root/scripts/verify-release-source.sh")"
+release_sha="$("$script_dir/verify-release-source.sh" "$checkout")"
 repository="$(jq -r '.repository' "$evidence")"
 workflow_path="$(jq -r '.workflow_path' "$evidence")"
 
-"$project_root/scripts/validate-release-image-lock.sh" \
+"$script_dir/validate-release-image-lock.sh" \
   "$image_lock" "$release_sha" "$repository"
 
 docker_bin="${DOCKER_BIN:-$(command -v docker || true)}"
@@ -31,6 +36,11 @@ if ! command -v gh >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! command -v cosign >/dev/null 2>&1; then
+  echo "Cosign is required to verify release signatures" >&2
+  exit 1
+fi
+
 selected='{}'
 for image_id in "$@"; do
   if ! jq -e --arg image_id "$image_id" '.images[$image_id] != null' \
@@ -44,8 +54,16 @@ for image_id in "$@"; do
   gh attestation verify "oci://$reference" \
     --repo "$repository" \
     --signer-workflow "$repository/$workflow_path" \
+    --source-ref refs/heads/master \
     --source-digest "$release_sha" \
     --deny-self-hosted-runners >&2
+
+  echo "==> verifying Cosign signature for $image_id" >&2
+  cosign verify \
+    --certificate-identity "https://github.com/$repository/$workflow_path@refs/heads/master" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --certificate-github-workflow-sha "$release_sha" \
+    "$reference" >/dev/null
 
   echo "==> pulling immutable $image_id image" >&2
   if ! "$docker_bin" pull "$reference" >&2; then
