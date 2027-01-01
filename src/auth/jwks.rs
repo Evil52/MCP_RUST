@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -10,40 +11,59 @@ use jsonwebtoken::{
     jwk::{AlgorithmParameters, JwkSet},
 };
 
-use super::{JwtAuthenticationFailure, JwtAuthenticator, read_bounded};
+use super::{
+    Algorithm, JWT_CLOCK_SKEW_LEEWAY_SECONDS, JwtAuthenticationFailure, JwtAuthenticator,
+    JwtConfig, Validation, read_bounded,
+};
+
+pub(super) fn validation(config: &JwtConfig) -> Validation {
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_issuer(&[config.issuer.as_str()]);
+    validation.set_audience(&[config.audience.as_str()]);
+    validation.validate_exp = true;
+    validation.validate_nbf = true;
+    validation.leeway = JWT_CLOCK_SKEW_LEEWAY_SECONDS;
+    validation.required_spec_claims = ["exp", "iss", "aud", "sub"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    validation
+}
 
 #[derive(Debug)]
 pub(super) struct CachedJwks {
     fetched_at: Instant,
-    keys: JwkSet,
     /// Keys parsed once per fetch instead of once per request, for the first
     /// JWK of each `kid` exactly as `JwkSet::find` selects it. `None` marks a
     /// `kid` whose key material is unusable.
-    decoding_keys: BTreeMap<String, Option<DecodingKey>>,
+    decoding_keys: BTreeMap<String, Option<Arc<DecodingKey>>>,
 }
 
 impl CachedJwks {
     fn new(fetched_at: Instant, keys: JwkSet) -> Self {
         let mut decoding_keys = BTreeMap::new();
-        for jwk in &keys.keys {
-            if let Some(kid) = jwk.common.key_id.as_ref()
-                && !decoding_keys.contains_key(kid)
-            {
-                decoding_keys.insert(kid.clone(), DecodingKey::from_jwk(jwk).ok());
+        for mut jwk in keys.keys {
+            if let Some(kid) = jwk.common.key_id.take() {
+                decoding_keys
+                    .entry(kid)
+                    .or_insert_with(|| DecodingKey::from_jwk(&jwk).ok().map(Arc::new));
             }
         }
         Self {
             fetched_at,
-            keys,
             decoding_keys,
         }
     }
 
     /// `None` when the set has no such `kid`.
-    fn decoding_key(&self, kid: &str) -> Option<Result<DecodingKey, JwtAuthenticationFailure>> {
+    fn decoding_key(
+        &self,
+        kid: &str,
+    ) -> Option<Result<Arc<DecodingKey>, JwtAuthenticationFailure>> {
         let key = self.decoding_keys.get(kid)?;
         Some(
-            key.clone()
+            key.as_ref()
+                .map(Arc::clone)
                 .ok_or(JwtAuthenticationFailure::VerifierUnavailable),
         )
     }
@@ -119,7 +139,7 @@ impl JwtAuthenticator {
         &self,
         state: &JwksCacheState,
         kid: &str,
-    ) -> std::result::Result<Option<DecodingKey>, JwtAuthenticationFailure> {
+    ) -> std::result::Result<Option<Arc<DecodingKey>>, JwtAuthenticationFailure> {
         let fresh_cache = state
             .cache
             .as_ref()
@@ -146,7 +166,7 @@ impl JwtAuthenticator {
     pub(super) async fn decoding_key(
         &self,
         kid: &str,
-    ) -> std::result::Result<DecodingKey, JwtAuthenticationFailure> {
+    ) -> std::result::Result<Arc<DecodingKey>, JwtAuthenticationFailure> {
         let cached_key = {
             let state = self.cache.read().await;
             self.cached_decoding_key(&state, kid)?
@@ -169,7 +189,7 @@ impl JwtAuthenticator {
         let refresh_is_for_unknown_kid =
             self.cache.read().await.cache.as_ref().is_some_and(|cache| {
                 cache.fetched_at.elapsed() < self.config.jwks_cache_ttl
-                    && cache.keys.find(kid).is_none()
+                    && !cache.decoding_keys.contains_key(kid)
             });
         let keys = match self.fetch_jwks().await {
             Ok(keys) => keys,

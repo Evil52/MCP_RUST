@@ -1,5 +1,29 @@
 # Operational monitoring contract
 
+## HTTP probes and request metrics
+
+Scrape `/metrics` from the private network. The public edge exposes only MCP
+and its discovery metadata. The analytics and Control routers share a single
+readiness slot per process for `/readyz` and `/health`. Space probes so they
+do not overlap. A concurrent check can return 503 while the first is running.
+Check `/livez` separately. Loss of the configured quota connection must fail
+readiness while liveness can still succeed.
+
+The request counter includes probes and errors. Its only label is the numeric
+HTTP status. The histogram measures time to response headers, including
+authentication and queueing. It does not time the lifetime of an SSE stream.
+`mcp_http_sessions` reports open sessions. The current scrape appears on the
+next scrape. Use a separate time series per instance for these PromQL queries.
+
+```promql
+sum by (instance) (rate(mcp_http_requests_total{status=~"5.."}[5m]))
+histogram_quantile(0.95, sum by (instance, le) (rate(mcp_http_duration_seconds_bucket[5m])))
+```
+
+In an isolated acceptance environment, interrupt the disposable quota
+connection, confirm readiness fails, and record notification receipt and
+recovery. A successful local probe test covers only the HTTP signal.
+
 ## PostgreSQL session contention
 
 The application's existing HTTP `/metrics` surface exports fixed, unlabelled,

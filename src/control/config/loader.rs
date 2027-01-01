@@ -27,10 +27,7 @@ impl ControlAppConfig {
     /// therefore cannot inherit Seller, Performance, or WB keys from the
     /// analytics process environment.
     pub fn from_env() -> Result<Self> {
-        Self::from_lookup_with_ozon_identity(
-            |key| std::env::var(key).ok(),
-            OzonRuntimeIdentity::Planner,
-        )
+        Self::from_lookup(|key| std::env::var(key).ok())
     }
 
     /// Loads the same fail-closed Control configuration while binding the Ozon
@@ -42,9 +39,9 @@ impl ControlAppConfig {
         )
     }
 
-    #[cfg(test)]
-    pub(super) fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Result<Self> {
-        Self::from_lookup_inner(&mut lookup, OzonRuntimeIdentity::Planner)
+    /// Load the planner from an explicit settings source, with the same validation as the process environment.
+    pub fn from_lookup(lookup: impl FnMut(&str) -> Option<String>) -> Result<Self> {
+        Self::from_lookup_with_ozon_identity(lookup, OzonRuntimeIdentity::Planner)
     }
 
     #[cfg(test)]
@@ -116,11 +113,13 @@ impl ControlAppConfig {
         if policy_database.is_some() && !matches!(auth, ControlAuthConfig::Jwt(_)) {
             bail!("Control policy store разрешён только в JWT-режиме");
         }
+        // Validate the credentialless planner before opening any WB profile
+        // or reading any of its credential files.
+        let ozon_runtime = load_ozon_runtime(lookup, &auth, &policy, &snapshot, ozon_identity)?;
         let wb_runtime =
             load_wb_runtime(lookup, &auth, &policy, &snapshot, policy_database.as_ref())?;
         let wb_campaign_runtime =
             load_wb_campaign_runtime(lookup, &auth, &policy, &snapshot, &registry_path)?;
-        let ozon_runtime = load_ozon_runtime(lookup, &auth, &policy, &snapshot, ozon_identity)?;
         Ok(Self {
             bind,
             max_sessions,

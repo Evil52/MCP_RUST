@@ -15,9 +15,8 @@ pub(super) async fn authenticate_request(
     // bounds JWT/JWKS futures without letting unauthenticated work occupy the
     // subsequent MCP execution/stream budget.
     let mut authenticated_subject = None;
-    let method = request.method().clone();
     if let Some(authenticator) = &limits.authenticator {
-        let Some(auth_permit) = limits.try_enter_auth(&method) else {
+        let Some(auth_permit) = limits.try_enter_auth(request.method()) else {
             return Err(Box::new(capacity_exhausted_response(
                 "MCP authentication capacity exhausted",
             )));
@@ -27,7 +26,7 @@ pub(super) async fn authenticate_request(
             .await
         {
             Ok(access) => {
-                authenticated_subject = Some(access.subject.clone());
+                authenticated_subject = Some(access.subject);
                 request.extensions_mut().insert(access.actor);
                 request.extensions_mut().insert(access.registry);
             }
@@ -340,7 +339,7 @@ mod tests {
                         .unwrap()
                 })
                 .layer(middleware::from_fn_with_state(
-                    McpHttpLimits::for_test(2, 2, 2, Duration::from_secs(1)),
+                    Arc::new(McpHttpLimits::for_test(2, 2, 2, Duration::from_secs(1))),
                     limit_mcp_request_concurrency,
                 ));
             let request = HttpRequest::builder()
@@ -369,7 +368,7 @@ mod tests {
                 async { StatusCode::OK }
             })
             .layer(middleware::from_fn_with_state(
-                McpHttpLimits::for_test(2, 2, 2, Duration::from_secs(1)),
+                Arc::new(McpHttpLimits::for_test(2, 2, 2, Duration::from_secs(1))),
                 limit_mcp_request_concurrency,
             ));
         let request = HttpRequest::builder()

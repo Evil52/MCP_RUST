@@ -2,7 +2,6 @@
 
 #[path = "report-collector/shutdown.rs"]
 mod shutdown;
-use shutdown::shutdown_signal;
 
 #[path = "report-collector/background.rs"]
 mod background;
@@ -69,25 +68,51 @@ async fn main() -> Result<()> {
         );
         return Ok(());
     }
+    let cancellation = CancellationToken::new();
+    if matches!(
+        command,
+        Command::ServeDisabled
+            | Command::RunAdvertisingHistory
+            | Command::RunScheduler
+            | Command::CollectDue
+            | Command::RunSources
+    ) {
+        let signal = mcp_ozon::runtime::shutdown_signal()?;
+        shutdown::supervise(signal, &cancellation, execute(command, &cancellation)).await
+    } else {
+        execute(command, &cancellation).await
+    }
+}
+
+async fn execute(command: Command, cancellation: &CancellationToken) -> Result<()> {
     let config = ReportCollectorConfig::from_lookup(&mut |key| std::env::var(key).ok())?;
     // Health probes need one archive connection. The running worker separately
     // verifies and retains its quota connection; duplicating that connection in
     // every probe can exhaust the bounded report_collector role.
     if command == Command::AdvertisingHistoryPreflight {
-        return background::run_history(&config, true).await;
+        return background::run_history(&config, true, cancellation).await;
     }
-    mcp_ozon::marketplace_quota::SharedQuota::from_env()
-        .preflight()
-        .await?;
+    let quota = mcp_ozon::marketplace_quota::SharedQuota::from_env();
+    let Some(ready) = cancellation.run_until_cancelled(quota.preflight()).await else {
+        return Ok(());
+    };
+    ready?;
     if command == Command::RunAdvertisingHistory {
-        return background::run_history(&config, false).await;
+        return background::run_history(&config, false, cancellation).await;
     }
-    let writer = Arc::new(
-        PostgresSnapshotWriter::connect(config.database_config())
-            .await
-            .context("daily report snapshot writer is unavailable")?,
-    );
-    writer.verify_runtime_contract().await?;
+    let Some(writer) = cancellation
+        .run_until_cancelled(async {
+            let writer = PostgresSnapshotWriter::connect(config.database_config())
+                .await
+                .context("daily report snapshot writer is unavailable")?;
+            writer.verify_runtime_contract().await?;
+            Ok::<_, anyhow::Error>(Arc::new(writer))
+        })
+        .await
+    else {
+        return Ok(());
+    };
+    let writer = writer?;
     let targets = config.collection_plan();
     match command {
         Command::SourcesPreflight | Command::SourcesTick | Command::RunSources => {
@@ -110,7 +135,7 @@ async fn main() -> Result<()> {
                 .await?;
                 return Ok(());
             }
-            background::run_independent_sources(&config, &writer).await?;
+            background::run_independent_sources(&config, &writer, cancellation).await?;
             return Ok(());
         }
         Command::Healthcheck => {
@@ -150,7 +175,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Command::CollectDue => {
-            run_collect_due_command(&config, &writer).await?;
+            run_due_collection(&config, &writer, Utc::now(), cancellation).await?;
             return Ok(());
         }
         Command::RefreshOnce => {
@@ -158,11 +183,11 @@ async fn main() -> Result<()> {
                 config.mode() == ReportCollectorMode::Scheduled && config.policy().enabled,
                 "refresh-once requires scheduled mode and an enabled daily report policy"
             );
-            run_one_sales_refresh(&config, &writer).await?;
+            run_one_sales_refresh(&config, &writer, cancellation).await?;
             return Ok(());
         }
         Command::RunScheduler => {
-            run_scheduler_command(&config, &writer).await?;
+            run_scheduler_command(&config, &writer, cancellation).await?;
             return Ok(());
         }
         Command::BootstrapCredentials { .. } => {
@@ -180,7 +205,7 @@ async fn main() -> Result<()> {
         targets = targets.len(),
         "report collector is disabled; no marketplace request or snapshot write is performed"
     );
-    shutdown_signal().await;
+    cancellation.cancelled().await;
     Ok(())
 }
 
@@ -292,24 +317,10 @@ fn parse_dry_run_command(
     })
 }
 
-async fn run_collect_due_command(
-    config: &ReportCollectorConfig,
-    writer: &PostgresSnapshotWriter,
-) -> Result<()> {
-    let cancellation = CancellationToken::new();
-    let signal_cancellation = cancellation.clone();
-    let signal_task = tokio::spawn(async move {
-        shutdown_signal().await;
-        signal_cancellation.cancel();
-    });
-    let result = run_due_collection(config, writer, Utc::now(), &cancellation).await;
-    signal_task.abort();
-    result
-}
-
 async fn run_scheduler_command(
     config: &ReportCollectorConfig,
     writer: &PostgresSnapshotWriter,
+    cancellation: &CancellationToken,
 ) -> Result<()> {
     ensure!(
         config.mode() == ReportCollectorMode::Scheduled && config.policy().enabled,
@@ -318,21 +329,13 @@ async fn run_scheduler_command(
     let receipt = writer
         .verify_collection_activation(config.collection_plan(), Utc::now())
         .await?;
-    let cancellation = CancellationToken::new();
-    let signal_cancellation = cancellation.clone();
-    let signal_task = tokio::spawn(async move {
-        shutdown_signal().await;
-        signal_cancellation.cancel();
-    });
     tracing::info!(
         targets = config.collection_plan().len(),
         activation_cutoff_at = %receipt.cutoff_at,
         tick_seconds = SCHEDULED_TICK.as_secs(),
         "daily report collection scheduler started"
     );
-    let result = run_collection_scheduler(config, writer, &cancellation).await;
-    signal_task.abort();
-    result
+    run_collection_scheduler(config, writer, cancellation).await
 }
 
 async fn run_collection_scheduler(
@@ -352,7 +355,7 @@ async fn run_collection_scheduler(
         let tick_at = Utc::now();
         let result = run_due_collection(config, writer, tick_at, cancellation).await;
         let result = if result.is_ok() && !cancellation.is_cancelled() {
-            run_one_sales_refresh(config, writer).await
+            run_one_sales_refresh(config, writer, cancellation).await
         } else {
             result
         };
@@ -381,6 +384,7 @@ async fn run_collection_scheduler(
 async fn run_one_sales_refresh(
     config: &ReportCollectorConfig,
     writer: &PostgresSnapshotWriter,
+    cancellation: &CancellationToken,
 ) -> Result<()> {
     if !refresh_window_is_open(Utc::now()) {
         return Ok(());
@@ -389,20 +393,15 @@ async fn run_one_sales_refresh(
     let Some(refresh_claim) = writer.claim_sales_refresh(&owner_id).await? else {
         return Ok(());
     };
-    let Some(target) = config
-        .collection_plan()
-        .iter()
-        .find(|target| {
-            target.account_id == refresh_claim.account_id()
-                && target.marketplace == refresh_claim.marketplace()
-        })
-        .cloned()
-    else {
+    let Some(target) = config.collection_plan().iter().find(|target| {
+        target.account_id == refresh_claim.account_id()
+            && target.marketplace == refresh_claim.marketplace()
+    }) else {
         finish_failed_refresh(writer, &refresh_claim, "account_not_in_policy").await?;
         return Ok(());
     };
     let Some(collection_claim) = writer
-        .claim_target(&target, refresh_claim.cutoff_at(), &owner_id)
+        .claim_target(target, refresh_claim.cutoff_at(), &owner_id)
         .await?
     else {
         finish_failed_refresh(writer, &refresh_claim, "snapshot_claim_busy").await?;
@@ -416,11 +415,21 @@ async fn run_one_sales_refresh(
         finish_failed_refresh(writer, &refresh_claim, "refresh_lease_expired").await?;
         return Ok(());
     }
-    let outcome = timeout(
+    let Some(outcome) = shutdown::collect(
+        cancellation,
         remaining.min(REPORT_TARGET_TOTAL_DEADLINE),
-        collect_sales_refresh_target(config, writer, &collection_claim, &refresh_claim, &target),
+        collect_sales_refresh_target(config, writer, &collection_claim, &refresh_claim, target),
     )
-    .await;
+    .await
+    else {
+        let released = writer
+            .release_claim(&collection_claim)
+            .await
+            .unwrap_or(false);
+        finish_failed_refresh(writer, &refresh_claim, "collection_cancelled").await?;
+        tracing::info!(released, "manager-requested snapshot refresh cancelled");
+        return Ok(());
+    };
     match outcome {
         Ok(Ok(snapshot_ids)) => {
             tracing::info!(
@@ -655,22 +664,21 @@ async fn run_due_collection(
             continue;
         };
         let deadline = remaining.min(REPORT_TARGET_TOTAL_DEADLINE);
-        let outcome = tokio::select! {
-            biased;
-            () = cancellation.cancelled() => {
-                let released = writer.release_claim(&claim).await.unwrap_or(false);
-                tracing::info!(
-                    account_id = target.account_id,
-                    marketplace = ?target.marketplace,
-                    released,
-                    "scheduled report collection cancelled and its live claim was released"
-                );
-                return Ok(());
-            }
-            outcome = timeout(
-                deadline,
-                collect_scheduled_target(config, writer, &claim, &target, &plan.occurrence),
-            ) => outcome
+        let Some(outcome) = shutdown::collect(
+            cancellation,
+            deadline,
+            collect_scheduled_target(config, writer, &claim, &target, &plan.occurrence),
+        )
+        .await
+        else {
+            let released = writer.release_claim(&claim).await.unwrap_or(false);
+            tracing::info!(
+                account_id = target.account_id,
+                marketplace = ?target.marketplace,
+                released,
+                "scheduled report collection cancelled"
+            );
+            return Ok(());
         };
         match outcome {
             Ok(Ok(snapshot_ids)) => {

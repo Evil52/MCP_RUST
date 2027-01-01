@@ -102,3 +102,130 @@ fn dry_run_windows_match_the_exact_morning_and_evening_cutoffs() {
         .is_err()
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_of_an_active_refresh_reaches_cleanup_before_its_deadline() {
+    let cancellation = CancellationToken::new();
+    let started = tokio::sync::Notify::new();
+    let active = async {
+        started.notify_one();
+        std::future::pending::<()>().await;
+    };
+    let released = std::cell::Cell::new(false);
+    let refresh = async {
+        let result = shutdown::collect(&cancellation, REPORT_TARGET_TOTAL_DEADLINE, active).await;
+        assert!(result.is_none());
+        released.set(true);
+        Ok(())
+    };
+    let start = tokio::time::Instant::now();
+    shutdown::supervise(started.notified(), &cancellation, refresh)
+        .await
+        .unwrap();
+    assert!(released.get());
+    assert_eq!(start.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_bounds_an_unresponsive_refresh_within_the_container_grace_period() {
+    let cancellation = CancellationToken::new();
+    let started = tokio::sync::Notify::new();
+    let refresh = async {
+        started.notify_one();
+        cancellation.cancelled().await;
+        tokio::time::sleep(REPORT_TARGET_TOTAL_DEADLINE).await;
+        Ok(())
+    };
+    timeout(
+        Duration::from_secs(10),
+        shutdown::supervise(started.notified(), &cancellation, refresh),
+    )
+    .await
+    .expect("SIGKILL would interrupt the collector")
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_sources_interrupts_planning_and_reads_and_releases_the_last_owner() {
+    for stop_in_plan in [true, false] {
+        let cancel = CancellationToken::new();
+        let started = tokio::sync::Notify::new();
+        let lease = Arc::new(());
+        let observer = Arc::downgrade(&lease);
+        let work = async {
+            let result = background::run_sources(
+                &cancel,
+                async |_| {
+                    if stop_in_plan {
+                        started.notify_one();
+                        std::future::pending().await
+                    } else {
+                        Ok(())
+                    }
+                },
+                async || {
+                    started.notify_one();
+                    std::future::pending().await
+                },
+            )
+            .await;
+            drop(lease);
+            result
+        };
+        timeout(
+            Duration::from_secs(3),
+            shutdown::supervise(started.notified(), &cancel, work),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(observer.upgrade().is_none());
+        assert!(cancel.is_cancelled());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_planning_returns_immediately_and_releases_the_signal_listener() {
+    let listener = Arc::new(());
+    let observer = Arc::downgrade(&listener);
+    let signal = async move {
+        std::future::pending::<()>().await;
+        drop(listener);
+    };
+    let cancel = CancellationToken::new();
+    let work = background::run_sources(
+        &cancel,
+        async |_| anyhow::bail!("plan unavailable"),
+        async || panic!("a failed plan must not reach the marketplace"),
+    );
+    let error = shutdown::supervise(signal, &cancel, work)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "plan unavailable");
+    assert!(observer.upgrade().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_transient_read_failure_waits_for_the_next_tick() {
+    let cancel = CancellationToken::new();
+    let calls = std::cell::Cell::new(0);
+    let started = tokio::time::Instant::now();
+    let work = background::run_sources(
+        &cancel,
+        async |_| Ok(()),
+        async || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                anyhow::bail!("upstream unavailable");
+            }
+            cancel.cancel();
+            Ok(true)
+        },
+    );
+    timeout(Duration::from_secs(3), work)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(calls.get(), 2);
+    assert!(started.elapsed() >= Duration::from_secs(1));
+}

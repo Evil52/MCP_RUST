@@ -986,3 +986,7 @@ async fn chatgpt_oauth_contract_is_request_scoped_on_the_mcp_wire() {
         .expect("authenticated session DELETE must complete");
     assert_eq!(deleted.status(), StatusCode::ACCEPTED);
 }
+
+#[cfg(unix)]
+#[path = "oauth_wire/control.rs"]
+mod control;

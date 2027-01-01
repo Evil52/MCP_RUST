@@ -329,3 +329,38 @@ fn concurrent_usage_sees_a_whole_nonempty_ledger_across_each_replacement() {
 }
 
 mod departure;
+
+#[test]
+fn cold_restore_preserves_paid_reservations_without_reviving_the_old_writer() {
+    let source = Fixture::new();
+    let mut tariff = policy();
+    tariff.allow_paid = true;
+    tariff.max_daily_kopecks = 20;
+    let writer = provision(&source, tariff);
+    let date = day("2026-12-30");
+    writer.reserve_at(date, "wb", "one", PAID).unwrap();
+    writer.reserve_at(date, "wb", "two", PAID).unwrap();
+    drop(writer);
+
+    // Independent private state directory and separately provisioned test key.
+    let restored = Fixture::new();
+    for slot in [SLOT, POLICY_SLOT] {
+        fs::copy(source.record(slot), restored.record(slot)).unwrap();
+    }
+    drop(source);
+    let mut tariff = policy();
+    tariff.allow_paid = true;
+    tariff.max_daily_kopecks = 20;
+    let report = usage_at(&restored.snapshot(), &tariff, date).unwrap();
+    assert_eq!(
+        report["monthly"],
+        json!({"requests":2, "units":4, "kopecks":20})
+    );
+    assert!(report["active_policy"].is_null());
+    let recovered = Meter::open(tariff, accounts(), Arc::new(restored.open())).unwrap();
+    assert!(recovered.reserve_at(date, "wb", "one", PAID).is_none());
+    assert_eq!(
+        recovered.usage_at(date).unwrap()["reservations"],
+        report["reservations"]
+    );
+}

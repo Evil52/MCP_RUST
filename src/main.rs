@@ -13,7 +13,7 @@ use mcp_ozon::{
     runtime::{
         HTTP_CANCELLED_DRAIN_TIMEOUT, HTTP_HEADER_READ_TIMEOUT, HTTP_MAX_CONNECTIONS,
         HTTP_NATURAL_DRAIN_TIMEOUT, ShutdownFuture, run_http_until_bounded_shutdown,
-        runtime_arguments, serve_hardened_http,
+        runtime_arguments, serve_hardened_http, shutdown_signal,
     },
     server::{OzonMcp, ToolTextContent},
     tool_groups::McpToolGroups,
@@ -21,9 +21,8 @@ use mcp_ozon::{
     wb::WbClient,
 };
 use rmcp::ServiceExt;
-use tokio::{signal, sync::Semaphore};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -61,11 +60,7 @@ async fn main() -> Result<()> {
                 arguments.is_empty() || standby,
                 "unexpected tenant worker arguments"
             );
-            tracing_subscriber::fmt()
-                .with_target(false)
-                .with_max_level(tracing::Level::WARN)
-                .with_writer(std::io::stderr)
-                .init();
+            mcp_ozon::runtime::init_logging()?;
             // PID 1 must install its handlers before waiting for a lease. Keep
             // the same signal streams across preflight, bind and HTTP drain.
             let mut shutdown = shutdown_signal()?;
@@ -90,13 +85,7 @@ async fn main() -> Result<()> {
             .await;
         }
     }
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "mcp_ozon=info,rmcp=info".into()),
-        )
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
-        .init();
+    mcp_ozon::runtime::init_logging()?;
 
     let config = AppConfig::from_env()?;
     anyhow::ensure!(
@@ -232,7 +221,7 @@ async fn serve_http(
         () = &mut shutdown => return Ok(()),
         result = tokio::net::TcpListener::bind(bind) => result?,
     };
-    tracing::info!(%bind, endpoint = %format!("http://{bind}/mcp"), "MCP Ozon запущен");
+    tracing::info!(event = "http_started", %bind, "MCP Ozon запущен");
     let (graceful_tx, graceful_rx) = tokio::sync::oneshot::channel();
     let serve = serve_hardened_http(
         listener,
@@ -252,8 +241,12 @@ async fn serve_http(
     .await;
     if let Some(result) = result {
         result?;
+        tracing::info!(event = "http_stopped", "MCP Ozon остановлен");
     } else {
-        tracing::warn!("HTTP shutdown deadline reached; remaining futures were dropped");
+        tracing::warn!(
+            event = "http_drain_timeout",
+            "HTTP shutdown deadline reached"
+        );
     }
     Ok(())
 }
@@ -263,28 +256,6 @@ async fn serve_stdio(server: OzonMcp) -> Result<()> {
     let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
-}
-
-fn shutdown_signal() -> Result<ShutdownFuture> {
-    #[cfg(unix)]
-    let wait = {
-        use signal::unix::{SignalKind, signal};
-        let mut interrupt = signal(SignalKind::interrupt())?;
-        let mut terminate = signal(SignalKind::terminate())?;
-        async move {
-            tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
-            }
-        }
-    };
-    #[cfg(not(unix))]
-    let wait = async {
-        if signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
-        }
-    };
-    Ok(Box::pin(wait))
 }
 
 #[cfg(test)]

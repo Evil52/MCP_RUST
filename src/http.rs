@@ -5,6 +5,8 @@
 //! the same guarantee: the copy drifts, and the routes that only exist in the
 //! binary — liveness/readiness and the OAuth resource metadata — go unverified.
 
+mod discovery;
+mod metrics;
 mod request;
 mod session;
 
@@ -19,7 +21,7 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
+    Router,
     body::{Body, HttpBody},
     extract::{Request, State},
     http::{
@@ -330,37 +332,6 @@ impl McpHttpLimits {
         Arc::clone(&self.post_response_permits)
             .try_acquire_owned()
             .ok()
-    }
-
-    fn prometheus_metrics(&self) -> String {
-        let in_flight = |capacity: usize, semaphore: &Semaphore| {
-            capacity.saturating_sub(semaphore.available_permits())
-        };
-        format!(
-            concat!(
-                "# TYPE mcp_http_in_flight_requests gauge\n",
-                "mcp_http_in_flight_requests {}\n",
-                "# TYPE mcp_http_retained_post_responses gauge\n",
-                "mcp_http_retained_post_responses {}\n",
-                "# TYPE mcp_http_post_wait_units gauge\n",
-                "mcp_http_post_wait_units {}\n",
-                "# TYPE mcp_http_active_streams gauge\n",
-                "mcp_http_active_streams {}\n",
-                "# TYPE mcp_http_auth_requests gauge\n",
-                "mcp_http_auth_requests {}\n",
-                "# TYPE mcp_http_auth_streams gauge\n",
-                "mcp_http_auth_streams {}\n",
-            ),
-            in_flight(MCP_MAX_IN_FLIGHT_REQUESTS, &self.request_permits),
-            in_flight(
-                MCP_MAX_IN_FLIGHT_POST_RESPONSES,
-                &self.post_response_permits,
-            ),
-            in_flight(request::WAIT_UNITS, &self.post_response_waiters),
-            in_flight(MCP_MAX_IN_FLIGHT_STREAMS, &self.stream_permits),
-            in_flight(MCP_MAX_IN_FLIGHT_REQUESTS, &self.auth_request_permits),
-            in_flight(MCP_MAX_IN_FLIGHT_STREAMS, &self.auth_stream_permits),
-        )
     }
 }
 
@@ -1012,7 +983,7 @@ fn unknown_mcp_session_response() -> Response {
 }
 
 async fn limit_mcp_request_concurrency(
-    State(limits): State<McpHttpLimits>,
+    State(limits): State<Arc<McpHttpLimits>>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -1200,12 +1171,15 @@ where
             .with_max_sessions(max_sessions)
             .with_session_idle_timeout(session_idle_timeout),
     );
-    let http_limits = McpHttpLimits::production(
+    let http_limits = Arc::new(McpHttpLimits::production(
         transport_config.clone(),
         server.transport_authenticator().cloned(),
         Arc::clone(&session_manager),
-    );
-    let metrics_limits = http_limits.clone();
+    ));
+    let metrics_limits = Arc::clone(&http_limits);
+    let measurements = Arc::new(metrics::Requests::default());
+    let http_measurements = Arc::clone(&measurements);
+    let metrics_sessions = Arc::clone(&session_manager);
     let server = Arc::new(server);
     let health_server = Arc::clone(&server);
     let readiness_server = Arc::clone(&server);
@@ -1237,31 +1211,21 @@ where
         .route(
             "/metrics",
             get(move || {
-                let limits = metrics_limits.clone();
-                async move { metrics_response(&limits) }
+                std::future::ready(metrics::response(
+                    &metrics_limits,
+                    &measurements,
+                    &metrics_sessions,
+                ))
             }),
         )
         .nest("/mcp", mcp_router);
     if let Some(metadata) = protected_resource_metadata {
-        router = router.route(
-            "/.well-known/oauth-protected-resource",
-            get(move || {
-                let metadata = metadata.clone();
-                async move { Json(metadata) }
-            }),
-        );
+        router = discovery::publish(router, metadata);
     }
-    router
-}
-
-fn metrics_response(limits: &McpHttpLimits) -> Response {
-    let mut metrics = limits.prometheus_metrics();
-    metrics.push_str(&crate::runtime::process_metrics());
-    (
-        [(CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
-        metrics,
-    )
-        .into_response()
+    router.layer(middleware::from_fn_with_state(
+        http_measurements,
+        metrics::observe,
+    ))
 }
 
 async fn readiness_response<S>(server: Arc<S>, gate: ReadinessGate) -> Response
@@ -1601,7 +1565,7 @@ mod tests {
         let mcp_router = Router::new()
             .fallback(endpoint)
             .layer(middleware::from_fn_with_state(
-                limits,
+                Arc::new(limits),
                 limit_mcp_request_concurrency,
             ));
         Router::new()

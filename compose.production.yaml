@@ -6,6 +6,8 @@ services:
     working_dir: /run/mcp-config
     environment:
       MCP_TRANSPORT: http
+      MCP_LOG_FORMAT: "${MCP_LOG_FORMAT:-json}"
+      RUST_LOG: "${RUST_LOG:-warn,mcp_ozon=info}"
       MCP_BIND: 0.0.0.0:8787
       MCP_AUTH_MODE: jwt
       MCP_ACCESS_CONFIG: /run/mcp-config/access.json

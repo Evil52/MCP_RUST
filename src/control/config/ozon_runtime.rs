@@ -156,6 +156,12 @@ fn validate_credentialless_planner(lookup: &mut dyn FnMut(&str) -> Option<String
         "CONTROL_MCP_OZON_EXECUTOR_PERFORMANCE_CLIENT_SECRET_FILE",
         "CONTROL_MCP_OZON_PROXY",
         "CONTROL_MCP_OZON_TIMEOUT_SECONDS",
+        "CONTROL_MCP_WB_ACCOUNT_ID",
+        "CONTROL_MCP_WB_PROXY",
+        "CONTROL_MCP_WB_PROMOTION_READ_TOKEN_FILE",
+        "CONTROL_MCP_WB_PROMOTION_WRITE_TOKEN_FILE",
+        "CONTROL_MCP_WB_CAMPAIGN_ROOT",
+        "CONTROL_MCP_WB_CAMPAIGN_ACCOUNT_ID",
     ] {
         if lookup(forbidden).is_some() {
             bail!(

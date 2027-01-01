@@ -5,6 +5,12 @@ It does not extend the analytics server or its read-only allowlists. Without an
 explicit policy, JWT auth, restricted PostgreSQL session, fixed egress and
 dedicated marketplace credentials, it starts with all writes disabled.
 
+The Control binary validates the shared marketplace quota at startup and on
+`/readyz` and `/health`. Loss of the configured quota database returns 503.
+`/livez` remains independent. These checks send no marketplace requests.
+Set `MCP_LOG_FORMAT=json` and `RUST_LOG=mcp_ozon::control=info` to capture
+`control_started`, `control_stopped` and `control_drain_timeout` on stderr.
+
 ## Reusable WB campaign setup
 
 New WB CPC search campaigns use one private account profile and the same
@@ -17,6 +23,12 @@ Control exposes nine campaign tools: `wb_promotion_prepare_campaign`,
 never a caller-provided filesystem path. A Control instance is bound to exactly
 one WB seller account and one admin actor; JWT auth, a private mounted profile,
 matching seller tokens, write gate, and enabled policy are required for WB writes.
+The Control binary loads the profile from `CONTROL_MCP_WB_CAMPAIGN_ROOT` for
+`CONTROL_MCP_WB_CAMPAIGN_ACCOUNT_ID`. In `plan_only`, prepare and find work
+locally without a writer token. Create, initial bids, funding and start require
+both `enabled` policy and `CONTROL_MCP_MARKETPLACE_WRITES_ENABLED=true`. These
+gates are in addition to the [WB promotion API](https://dev.wildberries.ru/en/docs/openapi/promotion)
+permissions, scope checks and approval recorded in the manifest.
 The shared fleet runner manages explicitly registered robot policies. See
 [WB campaign manager](wb-campaign-manager.md) for the exact stages and recovery.
 
@@ -519,7 +531,7 @@ Add distinct random `CONTROL_WRITER_DB_PASSWORD`,
 `OZON_CONTROL_PLANNER_DB_PASSWORD`, and
 `OZON_CONTROL_EXECUTOR_DB_PASSWORD` values to the ignored `.position.env`.
 A new database volume runs all migrations during initialization. For an
-existing volume, follow the [coordinated migration 060 procedure](marketplace-shared-quotas.md#upgrade-and-rollback)
+existing volume, follow the [coordinated migration 060 and 061 procedure](marketplace-shared-quotas.md#upgrade-and-rollback)
 before starting the planner or executor. Use the same verified release for
 the database, Control and the other clients. The planner needs all four
 shared quota functions even while marketplace writes remain disabled.

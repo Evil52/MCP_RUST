@@ -51,7 +51,15 @@ pub async fn run(config: &ReportCollectorConfig, cancellation: CancellationToken
         config.mode() == ReportCollectorMode::Scheduled && config.policy().enabled,
         "history requires enabled scheduled collection"
     );
-    let repository = HistoryRepository::connect_collector(config.database_config()).await?;
+    let Some(connection) = cancellation
+        .run_until_cancelled(HistoryRepository::connect_collector(
+            config.database_config(),
+        ))
+        .await
+    else {
+        return Ok(());
+    };
+    let repository = connection?;
     let scope = config
         .collection_plan()
         .iter()
@@ -67,7 +75,13 @@ pub async fn run(config: &ReportCollectorConfig, cancellation: CancellationToken
         tokio::select! { biased; ()=cancellation.cancelled()=>break, _=timer.tick()=>{} }
         let closed = last_closed_day();
         if refreshed != Some(closed) {
-            refresh_initialized(&repository, &scope, closed).await?;
+            let Some(result) = cancellation
+                .run_until_cancelled(refresh_initialized(&repository, &scope, closed))
+                .await
+            else {
+                break;
+            };
+            result?;
             refreshed = Some(closed);
         }
         tokio::select! { biased; ()=cancellation.cancelled()=>break,

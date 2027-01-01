@@ -12,7 +12,7 @@ http://{$MCP_PUBLIC_HOST} {
 
 {$MCP_PUBLIC_HOST} {
 	header Strict-Transport-Security "max-age=31536000"
-	@mcp path /mcp /.well-known/oauth-protected-resource
+	@mcp path /mcp /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp
 	handle @mcp {
 		reverse_proxy server:8787 {
 			flush_interval -1

@@ -19,6 +19,41 @@ pub const HTTP_CANCELLED_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 mod cli;
 pub use cli::runtime_arguments;
 
+/// Keep the MCP stdio channel free of diagnostics. Only application targets
+/// may opt in to verbose logging, never transport libraries dumping payloads.
+pub fn init_logging() -> anyhow::Result<()> {
+    use std::env::{VarError, var};
+    use tracing_subscriber::{
+        EnvFilter, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt,
+    };
+
+    let directives = match var("RUST_LOG") {
+        Ok(value) => value,
+        Err(VarError::NotPresent) => "warn,mcp_ozon=info".to_owned(),
+        Err(VarError::NotUnicode(_)) => anyhow::bail!("invalid RUST_LOG encoding"),
+    };
+    let filter = EnvFilter::builder()
+        .with_regex(false)
+        .parse(directives)
+        .map_err(|_| anyhow::anyhow!("invalid RUST_LOG filter"))?;
+    let subscriber = tracing_subscriber::registry()
+        .with(filter_fn(|metadata| {
+            *metadata.level() <= tracing::Level::WARN || metadata.target().starts_with("mcp_")
+        }))
+        .with(filter);
+    let output = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .with_ansi(false);
+    match var("MCP_LOG_FORMAT").as_deref() {
+        Ok("json") => subscriber
+            .with(output.json().with_current_span(false).with_span_list(false))
+            .try_init()?,
+        Ok("text") | Err(VarError::NotPresent) => subscriber.with(output).try_init()?,
+        _ => anyhow::bail!("MCP_LOG_FORMAT must be json or text"),
+    }
+    Ok(())
+}
+
 struct AcceptedTcpStream {
     stream: tokio::net::TcpStream,
     peer_addr: SocketAddr,
@@ -231,6 +266,30 @@ pub fn process_metrics() -> String {
 
 pub type HttpServerFuture = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send + 'static>>;
 pub type ShutdownFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
+/// Install signal streams before the first blocking startup operation.
+/// Keep this future through preflight and shutdown to avoid a lost signal.
+pub fn shutdown_signal() -> std::io::Result<ShutdownFuture> {
+    #[cfg(unix)]
+    let wait = {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        async move {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let wait = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    Ok(Box::pin(wait))
+}
 
 /// Stops accepting immediately and bounds both natural and cancelled drains.
 pub async fn run_http_until_bounded_shutdown(
