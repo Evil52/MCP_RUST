@@ -1,5 +1,6 @@
 //! Two short transactions bracket the only blocking operation. A ticket is
 //! neither a departure nor permission to send. Only final acquisition counts.
+use super::probe::Probe;
 use super::{DatabaseQuota, QuotaError, QuotaKey, acquire_slot, bounded_millis};
 use crate::meter::{Charge, Reservation};
 use std::time::Duration;
@@ -10,9 +11,18 @@ struct Hold<'a> {
     ticket: String,
 }
 
-enum Decision {
-    Accepted,
+#[derive(Debug)]
+enum SettlementError {
     Refused(QuotaError),
+    UnconfirmedCommit,
+}
+
+// Before the outer COMMIT, dropping the transaction can only roll it back.
+// The commit call itself is the sole boundary with an uncertain outcome.
+impl From<QuotaError> for SettlementError {
+    fn from(error: QuotaError) -> Self {
+        Self::Refused(error)
+    }
 }
 
 impl DatabaseQuota {
@@ -20,12 +30,13 @@ impl DatabaseQuota {
         &self,
         slots: &[(&QuotaKey, Duration)],
         charge: Charge<'_>,
+        probe: Option<&mut Probe>,
     ) -> Result<Option<Reservation>, QuotaError> {
         for &(_, interval) in slots {
             bounded_millis(interval)?;
         }
         let Some(job) = charge.writer().await else {
-            self.acquire_all(slots).await?;
+            self.acquire_all(slots, probe).await?;
             return Ok(Some(Reservation::unmetered()));
         };
         let holds = self.hold(slots).await?;
@@ -33,10 +44,10 @@ impl DatabaseQuota {
         let receipt = job.persist().await;
         // An unknown commit outcome retains the charge. Reversal requires a
         // definite refusal and runs only after dropping the database session.
-        let decision = self.settle(&holds, slots, receipt.is_some()).await?;
-        match decision {
-            Decision::Accepted => Ok(receipt),
-            Decision::Refused(error) => {
+        match self.settle(&holds, slots, receipt.is_some(), probe).await {
+            Ok(()) => Ok(receipt),
+            Err(SettlementError::UnconfirmedCommit) => Err(QuotaError::Unavailable),
+            Err(SettlementError::Refused(error)) => {
                 if let Some(reservation) = receipt
                     && !reservation.cancel_before_send().await
                 {
@@ -47,7 +58,11 @@ impl DatabaseQuota {
         }
     }
 
-    async fn acquire_all(&self, slots: &[(&QuotaKey, Duration)]) -> Result<(), QuotaError> {
+    async fn acquire_all(
+        &self,
+        slots: &[(&QuotaKey, Duration)],
+        probe: Option<&mut Probe>,
+    ) -> Result<(), QuotaError> {
         let mut client = self
             .connection()
             .await?
@@ -58,7 +73,7 @@ impl DatabaseQuota {
             .transaction()
             .await
             .map_err(|_| QuotaError::Unavailable)?;
-        acquire_slots(&tx, slots).await?;
+        acquire_slots(&tx, slots, probe).await?;
         tx.commit().await.map_err(|_| QuotaError::Unavailable)?;
         drop(client);
         Ok(())
@@ -102,7 +117,8 @@ impl DatabaseQuota {
         holds: &[Hold<'_>],
         slots: &[(&QuotaKey, Duration)],
         charged: bool,
-    ) -> Result<Decision, QuotaError> {
+        probe: Option<&mut Probe>,
+    ) -> Result<(), SettlementError> {
         let mut client = self
             .connection()
             .await?
@@ -127,7 +143,7 @@ impl DatabaseQuota {
                 .map_err(|_| QuotaError::Unavailable)?;
         }
         let decision = if !owned {
-            Decision::Refused(QuotaError::Unavailable)
+            Err(SettlementError::Refused(QuotaError::Unavailable))
         } else if charged {
             // Keep the releases on conflict but roll back ALL tentative
             // departures, including narrower buckets already acquired.
@@ -135,36 +151,45 @@ impl DatabaseQuota {
                 .transaction()
                 .await
                 .map_err(|_| QuotaError::Unavailable)?;
-            match acquire_slots(&savepoint, slots).await {
+            match acquire_slots(&savepoint, slots, probe).await {
                 Ok(()) => {
                     savepoint
                         .commit()
                         .await
                         .map_err(|_| QuotaError::Unavailable)?;
-                    Decision::Accepted
+                    Ok(())
                 }
                 Err(error @ QuotaError::Limited { .. }) => {
                     savepoint
                         .rollback()
                         .await
                         .map_err(|_| QuotaError::Unavailable)?;
-                    Decision::Refused(error)
+                    Err(SettlementError::Refused(error))
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         } else {
-            Decision::Accepted
+            Ok(())
         };
-        tx.commit().await.map_err(|_| QuotaError::Unavailable)?;
+        tx.commit()
+            .await
+            .map_err(|_| SettlementError::UnconfirmedCommit)?;
         drop(client);
-        Ok(decision)
+        decision
     }
 }
 
 async fn acquire_slots(
     tx: &Transaction<'_>,
     slots: &[(&QuotaKey, Duration)],
+    probe: Option<&mut Probe>,
 ) -> Result<(), QuotaError> {
+    if let Some(probe) = probe {
+        let [(key, interval)] = slots else {
+            return Err(QuotaError::Unavailable);
+        };
+        return probe.acquire(tx, key, bounded_millis(*interval)?).await;
+    }
     for &(key, interval) in slots {
         acquire_slot(tx, key, bounded_millis(interval)?).await?;
     }
@@ -190,16 +215,16 @@ mod tests {
         let holds = database.hold(&slots).await.unwrap();
         sibling.defer(&general, interval).await.unwrap();
         assert!(matches!(
-            database.settle(&holds, &slots, true).await.unwrap(),
-            Decision::Refused(QuotaError::Limited { .. })
+            database.settle(&holds, &slots, true, None).await,
+            Err(SettlementError::Refused(QuotaError::Limited { .. }))
         ));
         // A successful new hold proves that neither the scoped departure
         // nor its original ticket survived the conflict in the second slot.
         let retry = database.hold(&slots[..1]).await.unwrap();
-        assert!(matches!(
-            database.settle(&retry, &slots[..1], false).await.unwrap(),
-            Decision::Accepted
-        ));
+        database
+            .settle(&retry, &slots[..1], false, None)
+            .await
+            .unwrap();
         assert!(matches!(
             sibling.admit(&general, interval).await,
             Err(QuotaError::Limited { .. })

@@ -96,6 +96,12 @@ assert_marketplace_quota_contract() {
           'marketplace_quota.try_hold(text)','EXECUTE')
         AND has_function_privilege(role_name,
           'marketplace_quota.release_hold(text,text)','EXECUTE')
+        AND has_function_privilege(role_name,
+          'marketplace_quota.try_probe(text,bytea,bigint,bigint)','EXECUTE')
+          = (role_name IN ('position_collector','report_collector'))
+        AND has_function_privilege(role_name,
+          'marketplace_quota.confirm_probe(text,text)','EXECUTE')
+          = (role_name IN ('position_collector','report_collector'))
       ) FROM allowed_roles
     ) AND (
       SELECT bool_and(
@@ -112,9 +118,13 @@ assert_marketplace_quota_contract() {
           'marketplace_quota.try_hold(text)','EXECUTE')
         AND NOT has_function_privilege(role_name,
           'marketplace_quota.release_hold(text,text)','EXECUTE')
+        AND NOT has_function_privilege(role_name,
+          'marketplace_quota.try_probe(text,bytea,bigint,bigint)','EXECUTE')
+        AND NOT has_function_privilege(role_name,
+          'marketplace_quota.confirm_probe(text,text)','EXECUTE')
       ) FROM denied_roles
     ) AND (
-      SELECT count(*)=4
+      SELECT count(*)=6
         AND bool_and(prosecdef AND proconfig=ARRAY['search_path=pg_catalog'])
       FROM routines
     ) AND NOT EXISTS (
@@ -771,6 +781,7 @@ control_writer_psql=(
 docker exec "$container" /usr/local/bin/migrate-position-db >/dev/null
 assert_marketplace_quota_contract "fresh database" "${admin_psql[@]}"
 "${admin_psql[@]}" --command "$(cat "$project_root/tests/marketplace_quota_holds.sql")" >/dev/null
+"${admin_psql[@]}" --command "$(cat "$project_root/tests/marketplace_quota_probes.sql")" >/dev/null
 
 # Two independent application roles share a durable marketplace budget.
 # Use the existing disposable fixture, including its real startup health check.
@@ -806,6 +817,50 @@ expect_exact_validation_failure \
   "healthcheck rejects missing control_writer hold permission" "" \
   docker exec "$container" /usr/local/bin/position-db-healthcheck
 "${admin_psql[@]}" -c "GRANT EXECUTE ON FUNCTION marketplace_quota.try_hold(text) TO control_writer" >/dev/null
+for role in report_collector position_collector report_refresh_requester ozon_control_planner ozon_control_executor wb_automation_writer; do
+  "${admin_psql[@]}" -c "REVOKE EXECUTE ON FUNCTION marketplace_quota.try_hold(text) FROM $role" >/dev/null
+  expect_exact_validation_failure \
+    "healthcheck rejects missing $role hold permission" "" \
+    docker exec -e POSITION_DB_REQUIRE_MIGRATION_LEDGER=false "$container" /usr/local/bin/position-db-healthcheck
+  "${admin_psql[@]}" -c "GRANT EXECUTE ON FUNCTION marketplace_quota.try_hold(text) TO $role" >/dev/null
+done
+"${admin_psql[@]}" -c "GRANT EXECUTE ON FUNCTION marketplace_quota.release_hold(text,text) TO report_worker" >/dev/null
+expect_exact_validation_failure \
+  "healthcheck rejects unexpected quota privileges" "" \
+  docker exec "$container" /usr/local/bin/position-db-healthcheck
+"${admin_psql[@]}" -c "REVOKE EXECUTE ON FUNCTION marketplace_quota.release_hold(text,text) FROM report_worker" >/dev/null
+
+# Recreate 060 with the original cooldown implementation and permissions.
+# Even with a correct input signature and grants, a different OUT record
+# cannot be decoded by a client.
+"${admin_psql[@]}" --command "
+  DROP FUNCTION marketplace_quota.try_hold(text);
+  CREATE FUNCTION marketplace_quota.try_hold(text) RETURNS bigint LANGUAGE sql
+    SECURITY DEFINER SET search_path = pg_catalog AS 'SELECT 0::bigint';
+  REVOKE EXECUTE ON FUNCTION marketplace_quota.try_hold(text) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION marketplace_quota.try_hold(text) TO position_collector,
+    report_collector, report_refresh_requester, control_writer, ozon_control_planner,
+    ozon_control_executor, wb_automation_writer;
+" >/dev/null
+expect_exact_validation_failure \
+  "healthcheck rejects an incorrect hold result type" "" \
+  docker exec "$container" /usr/local/bin/position-db-healthcheck
+"${admin_psql[@]}" -c "DROP FUNCTION marketplace_quota.try_hold(text)" >/dev/null
+"${admin_psql[@]}" --command "
+  DROP FUNCTION marketplace_quota.try_probe(text,bytea,bigint,bigint),
+                marketplace_quota.confirm_probe(text,text);
+  ALTER TABLE marketplace_quota.departures DROP COLUMN probe_id, DROP COLUMN probe_credential,
+    DROP COLUMN probe_until, DROP COLUMN probe_interval_ms, DROP COLUMN provider_until;
+  DELETE FROM mcp_runtime.schema_migrations
+  WHERE migration_id = '061_marketplace_quota_probes.sql';
+" >/dev/null
+"${admin_psql[@]}" --file /opt/mcp-ozon/migrations/032_marketplace_shared_quotas.sql >/dev/null
+"${admin_psql[@]}" --file /opt/mcp-ozon/migrations/060_marketplace_quota_holds.sql >/dev/null
+assert_wb_control_contract t "pre-061 startup"
+expect_failure_containing \
+  "baseline of a pre-061 quota schema" \
+  "database schema does not match this image" \
+  docker exec "$container" /usr/local/bin/migrate-position-db --baseline-current
 
 # Reproduce the schema just before 060 on this disposable database only.
 "${admin_psql[@]}" --command "
@@ -846,27 +901,52 @@ expect_failure_containing \
 
 docker exec "$container" /usr/local/bin/migrate-position-db >/dev/null
 docker exec "$container" /usr/local/bin/position-db-healthcheck
-assert_wb_control_contract t "post-060 startup"
+assert_wb_control_contract t "post-060 and 061 startup"
+assert_marketplace_quota_contract "post-upgrade" "${admin_psql[@]}"
 
 # A matching pre-ledger deployment can still initialize the full ledger.
 "${admin_psql[@]}" -c "ALTER TABLE mcp_runtime.schema_migrations RENAME TO applied_ledger" >/dev/null
 docker exec "$container" /usr/local/bin/migrate-position-db --baseline-current >/dev/null
 docker exec "$container" /usr/local/bin/position-db-healthcheck
 
+# Fail on the second row, after one insert has actually happened. An
+# interrupted baseline must never look like an ordinary database upgrade.
+"${admin_psql[@]}" --command "$(cat "$project_root/tests/interrupt_baseline.sql")" >/dev/null
+expect_failure_containing "interrupted baseline" "simulated baseline interruption" \
+  docker exec "$container" /usr/local/bin/migrate-position-db --baseline-current
+"${admin_psql[@]}" --command 'DROP FUNCTION mcp_runtime.interrupt_baseline() CASCADE' >/dev/null
+if [[ "$("${admin_psql[@]}" -Atq -c 'SELECT count(*) FROM mcp_runtime.schema_migrations')" != 0 ]]; then
+  echo "interrupted baseline left committed rows" >&2
+  exit 1
+fi
+expect_failure_containing "normal migration after interrupted baseline" "empty migration ledger" \
+  docker exec "$container" /usr/local/bin/migrate-position-db
+# An older migrator committed one row per psql invocation. A live 060
+# schema with that partial ledger must never replay the earlier files.
+"${admin_psql[@]}" --command 'INSERT INTO mcp_runtime.schema_migrations
+  SELECT * FROM mcp_runtime.applied_ledger ORDER BY migration_id LIMIT 1' >/dev/null
+expect_failure_containing "normal migration after legacy interruption" "incomplete migration ledger" \
+  docker exec "$container" /usr/local/bin/migrate-position-db
+[[ "$("${admin_psql[@]}" -Atq -c 'SELECT count(*) FROM mcp_runtime.schema_migrations')" == 1 ]]
+docker exec "$container" /usr/local/bin/migrate-position-db --baseline-current >/dev/null
+docker exec "$container" /usr/local/bin/position-db-healthcheck
+
 # Simulate the old image manifest. The runner must refuse this database
 # without changing its existing deadlines or its migration ledger.
-hold_migration=/opt/mcp-ozon/migrations/060_marketplace_quota_holds.sql
-docker exec --user root "$container" mv "$hold_migration" "$hold_migration.saved"
-expect_failure_containing \
-  "pre-060 image rollback" "database contains migrations unknown to this binary" \
-  docker exec "$container" /usr/local/bin/migrate-position-db
-docker exec --user root "$container" mv "$hold_migration.saved" "$hold_migration"
+for migration in 060_marketplace_quota_holds.sql 061_marketplace_quota_probes.sql; do
+  path="/opt/mcp-ozon/migrations/$migration"
+  docker exec --user root "$container" mv "$path" "$path.saved"
+  expect_failure_containing \
+    "image rollback missing $migration" "database contains migrations unknown to this binary" \
+    docker exec "$container" /usr/local/bin/migrate-position-db
+  docker exec --user root "$container" mv "$path.saved" "$path"
+done
 docker exec "$container" /usr/local/bin/position-db-healthcheck
 if [[ "$("${admin_psql[@]}" -Atq -c "$deadline_query")" != "$old_deadline" ]]; then
   echo "upgrade or rollback refusal changed an existing quota deadline" >&2
   exit 1
 fi
-echo "Migration 060 verified with WB Control, including baseline and rollback refusal"
+echo "Migrations 060 and 061 verified with WB Control, including baseline and rollback refusal"
 
 # Durable oversized-response recovery must not lose coverage or bypass leases.
 "${admin_psql[@]}" --command "$(cat "$project_root/tests/wb_history_oversized.sql")" >/dev/null
@@ -1272,6 +1352,8 @@ migration_admin_psql=(
   --file /opt/mcp-ozon/migrations/032_marketplace_shared_quotas.sql >/dev/null
 "${migration_admin_psql[@]}" \
   --file /opt/mcp-ozon/migrations/060_marketplace_quota_holds.sql >/dev/null
+"${migration_admin_psql[@]}" \
+  --file /opt/mcp-ozon/migrations/061_marketplace_quota_probes.sql >/dev/null
 # Reapplying an additive migration is required to converge an existing volume
 # without changing the exposed contract or broadening the reader role.
 "${migration_admin_psql[@]}" \
@@ -1289,8 +1371,11 @@ migration_admin_psql=(
   --file /opt/mcp-ozon/migrations/032_marketplace_shared_quotas.sql >/dev/null
 "${migration_admin_psql[@]}" \
   --file /opt/mcp-ozon/migrations/060_marketplace_quota_holds.sql >/dev/null
+"${migration_admin_psql[@]}" \
+  --file /opt/mcp-ozon/migrations/061_marketplace_quota_probes.sql >/dev/null
 assert_marketplace_quota_contract "existing-volume migration" "${migration_admin_psql[@]}"
 "${migration_admin_psql[@]}" --command "$(cat "$project_root/tests/marketplace_quota_holds.sql")" >/dev/null
+"${migration_admin_psql[@]}" --command "$(cat "$project_root/tests/marketplace_quota_probes.sql")" >/dev/null
 quota_survived_migration="$({ "${migration_admin_psql[@]}" --tuples-only --no-align \
   --command "SELECT marketplace_quota.try_acquire(repeat('a',64),1)>0"; } | tr -d '[:space:]')"
 if [[ "$quota_survived_migration" != t ]]; then

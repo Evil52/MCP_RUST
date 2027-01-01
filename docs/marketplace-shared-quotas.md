@@ -8,11 +8,14 @@ frequency, or control another integration that uses the same seller account.
 ## Contract
 
 - Apply the full migration sequence through the existing runner, including
-  `032_marketplace_shared_quotas.sql` and `060_marketplace_quota_holds.sql`.
+  `032_marketplace_shared_quotas.sql`, `060_marketplace_quota_holds.sql` and
+  `061_marketplace_quota_probes.sql`.
 - `MCP_MARKETPLACE_QUOTA_DATABASE_URL` selects a restricted application identity
   on the shared position database. Never use an admin URL. The seven allowed
   roles have schema usage and execute access to `try_hold`, `release_hold`,
-  `try_acquire` and `extend_cooldown`. They cannot read or modify quota rows
+  `try_acquire` and `extend_cooldown`. Only `report_collector` and
+  `position_collector` also execute `try_probe` and `confirm_probe`.
+  Application roles cannot read or modify quota rows
   or columns directly. The functions run with definer rights and a fixed
   `pg_catalog` search path. The migration adds no business-data permissions.
 - `MCP_MARKETPLACE_QUOTA_REQUIRED=true` makes a missing URL fail closed. A present
@@ -55,13 +58,16 @@ extends the shared deadline monotonically and survives restarts.
 Holds coordinate metered callers. An unmetered client uses `try_acquire`
 directly and may depart during a hold. Its deadline or a late vendor cooldown
 can block the metered caller at the second check. An abandoned hold expires
-without moving the departure deadline. A confirmed pre-send refusal reverses
-the corresponding ledger entry once. An uncertain commit, cancellation or
-network error retains any persisted charge for reconciliation. See the
+without moving the departure deadline. A confirmed conflict or an explicit
+failure before the outer settlement commit reverses the persisted charge once.
+This includes an error in the acquisition savepoint. Losing the commit
+acknowledgement, a timeout, cancellation or a failed marketplace request
+retains any persisted charge for reconciliation. See the
 [billing rules](api-billing.md).
 
-The Rust coordinator caps stored provider cooldowns at 24 hours. Larger delays
-are logged and counted by `mcp_marketplace_quota_capped_cooldowns_total`.
+The ordinary shared gate caps stored provider cooldowns at 24 hours.
+The [WB Finance collector](#wb-finance-probes) has a separate long-pause
+policy. Larger delays in the ordinary gate are logged and counted by `mcp_marketplace_quota_capped_cooldowns_total`.
 Later shorter cooldowns never reduce an existing deadline. Original vendor delays remain available to
 callers; the source scheduler refuses automatic retries with delays exceeding
 one day instead of silently shortening those retry instructions.
@@ -84,6 +90,38 @@ A quota refusal sends no marketplace bytes and never creates an automatic write
 retry. Existing durable workflows may conservatively require reconciliation
 after recording dispatch intent. Once a write has departed, failure to persist
 a cooldown does not replace its actual vendor/ambiguous outcome.
+
+### WB Finance probes
+
+For a current Personal, read-only Finance credential the collector starts
+with a 12-hour reservation. PostgreSQL issues a random ticket and stores
+the credential's SHA-256 digest alongside the shared seller bucket. The
+digest is sensitive correlation data. Only the matching ticket can confirm
+this reservation, once, before it expires. A successfully decoded HTTP 200
+or terminal 204 and a fresh local permission check are required. The
+database then schedules the next departure at least 60 seconds after
+confirmation. A provider deadline, even one hidden by the provisional
+reservation, always takes precedence if later. A failed or interrupted probe
+keeps the conservative reservation.
+
+Only WB Finance uses `defer_probe` for supplier deadlines. It preserves
+delays through 366 days, including explicit `Retry-After` on HTTP 200 or
+204. A longer delay places the shared bucket at PostgreSQL `infinity` and
+blocks this local client. A 24-hour recheck during quarantine does not grant
+a departure. Investigate the warning `collector probe received an extended
+vendor cooldown` and reconcile the bucket with the provider before resuming.
+This can block collection on a malformed upstream response. The separate
+file journal preserves a conservative reservation and recorded throttles.
+The exact shared provider deadline remains in PostgreSQL, including when a
+successful response returned no throttle error to the journal.
+
+A fresh process using the same credential and seller bucket can continue
+after that deadline. Rotation requires a new successful probe. Neither
+a different key nor a different method in the same bucket can bypass the
+current wait. The proof only selects an interval. It does not grant access
+to a seller, waive per-attempt authorization or skip the billing check.
+Other database roles retain the conservative interval. For the independent
+on-disk gate see the [collector procedure](financial-ledger-operations.md).
 
 ## Local request reliability
 
@@ -130,9 +168,10 @@ restricted ACLs and post-permit contention without real marketplace calls.
 
 The `scripts/test-position-schema.sh` CI fixture exercises the transition on
 disposable PostgreSQL. It runs the WB Control query as `control_writer`,
-verifies that a pre-060 schema fails both that check and the baseline, applies
-060 with the normal migration runner and verifies that the deadline survives.
-A simulated older image manifest must refuse rollback.
+verifies that a pre-060 schema fails both that check and the baseline, and
+that 060 alone still permits Control but fails the new image's baseline.
+The runner applies the missing migrations and preserves existing deadlines.
+A simulated image missing either 060 or 061 must refuse rollback.
 
 For an existing database with a migration ledger, use this order during a
 reviewed maintenance window. For a database without a ledger, first follow
@@ -159,7 +198,8 @@ the [one-time baseline procedure](../position-monitor/README.md#existing-volume-
 
 3. In the same shell apply the outstanding migrations, verify the ledger
    and run the compiled-in WB Control contract query under its restricted
-   database login. Stop on any error or a result other than `t`.
+   database login. Verify that migration 061 is recorded. Stop on any
+   error or a result other than `t` from the contract check.
 
    ```bash
    "${db[@]}" exec -T position-db migrate-position-db
@@ -171,7 +211,11 @@ the [one-time baseline procedure](../position-monitor/README.md#existing-volume-
    test "$contract" = t
    ```
 
-4. Start matching clients from the same release, beginning with
+4. Validate the first WB Finance page on an authorized test profile with the
+   collector role before resuming the schedule. On a 200 or 204 verify that a
+   fresh collector observes the new wait and that longer provider cooldowns
+   survive. If a prior 12-hour reservation exists, let it expire naturally.
+5. Start matching clients from the same release, beginning with
    [planning-only Control](ads-control-mcp.md#postgresql-activation).
    Confirm quota preflight, WB Control startup and runtime readiness before
    resuming traffic. Keep write activation a separate operator decision.
@@ -183,9 +227,19 @@ the [one-time baseline procedure](../position-monitor/README.md#existing-volume-
   WB control contract rejects the expanded function list. The new contract
   requires all four signatures, and quota preflight checks execute access to
   all four. An older image also lacks the new migration in its manifest.
+- Migration 061 keeps the four signatures available to existing clients and
+  adds two functions only for the collectors. Control still requires exactly
+  four. The database health check and isolated restore verifier validate both
+  sets of privileges. Neither can infer whether a pre-061 deadline was a
+  provider cooldown. No migration shortens existing reservations.
 
 Keep scheduling paused if a check fails. Prefer a compatible forward fix.
-A binary-only rollback across either contract change can prevent startup.
+An image from 060 refuses a migration ledger containing 061. Do not remove
+ledger rows, functions or columns to force a downgrade. Verify a pre-061
+archive on an isolated host with the restore scripts and schema checks from
+the release that produced it. The 061 verifier requires the new columns and
+permissions and rejects an older archive. Preserve each version's scripts
+alongside its verified image manifest and recovery instructions.
 For a full rollback, use a verified matching database and runtime recovery
 point and reconcile any later dispatches, deadlines and ledger changes
 before re-enabling traffic. Never clear quota rows to recover readiness.

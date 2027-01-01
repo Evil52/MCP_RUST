@@ -8,6 +8,6 @@ pub mod marketplace_quota;
 pub mod meter;
 pub mod retry;
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support;

@@ -10,12 +10,12 @@ use mcp_ozon::{
         wb_official_reconciliation::reconcile_wb_official_report,
         wb_report_repository::PostgresWbReportRepository,
         wb_report_source::{
-            WbClientOfficialReportTransport, WbCompleteReportDetails, WbOfficialReportFuture,
-            WbOfficialReportTransport, WbSelectedReport, collect_report_list_checkpointed,
+            WbCompleteReportDetails, WbOfficialReportFuture, WbOfficialReportTransport,
+            WbSelectedReport, collect_report_list_checkpointed,
         },
         wb_source::WbReportSourceError,
     },
-    wb::WbErrorKind,
+    wb::{WbClient, WbErrorKind, WbFinancePeriod},
 };
 use serde_json::{Value, json};
 
@@ -23,7 +23,7 @@ use super::{
     Arguments, Command, access,
     arguments::{moscow_today, period_name},
     checkpoint::LocalJournal,
-    deferred,
+    deferred, finish_page,
 };
 
 pub fn collection_identity(arguments: &Arguments) -> Result<String> {
@@ -225,10 +225,6 @@ fn source_failure(
 ) -> Result<Value> {
     match error {
         WbReportSourceError::Checkpoint(CheckpointError::Deferred) => deferred(arguments, journal),
-        WbReportSourceError::RetryAfter { seconds } => {
-            journal.postpone(seconds)?;
-            deferred(arguments, journal)
-        }
         _ => Err(error.into()),
     }
 }
@@ -252,20 +248,10 @@ struct AuthorizedOfficialTransport<'a> {
 }
 
 impl AuthorizedOfficialTransport<'_> {
-    fn authorized(&self) -> Result<WbClientOfficialReportTransport, WbReportSourceError> {
-        let fresh = recheck(self.arguments, self.identity)
-            .map_err(|_| WbReportSourceError::Upstream(WbErrorKind::Forbidden))?;
-        Ok(WbClientOfficialReportTransport::new(
-            fresh.client,
-            self.arguments.account.clone(),
-        ))
-    }
-
-    fn confirmed(&self, response: Option<Value>) -> Result<Option<Value>, WbReportSourceError> {
-        self.journal
-            .confirm_personal_read()
-            .map_err(|_| WbReportSourceError::Checkpoint(CheckpointError::Unavailable))?;
-        Ok(response)
+    fn authorized(&self) -> Result<WbClient, WbReportSourceError> {
+        recheck(self.arguments, self.identity)
+            .map(|fresh| fresh.client)
+            .map_err(|_| WbReportSourceError::Upstream(WbErrorKind::Forbidden))
     }
 }
 
@@ -285,9 +271,19 @@ impl WbOfficialReportTransport for AuthorizedOfficialTransport<'_> {
         Box::pin(async move {
             let response = self
                 .authorized()?
-                .list_reports(from, to, period, limit, offset)
-                .await?;
-            self.confirmed(response)
+                .financial_reports_list_page(
+                    self.account_id(),
+                    from,
+                    to,
+                    match period {
+                        WbFinanceReportPeriod::Daily => WbFinancePeriod::Daily,
+                        WbFinanceReportPeriod::Weekly => WbFinancePeriod::Weekly,
+                    },
+                    limit,
+                    offset,
+                )
+                .await;
+            finish_page(self.journal, response)
         })
     }
 
@@ -300,15 +296,16 @@ impl WbOfficialReportTransport for AuthorizedOfficialTransport<'_> {
         Box::pin(async move {
             let response = self
                 .authorized()?
-                .report_details(report_id, limit, rrd_id)
-                .await?;
+                .financial_report_by_id_page(self.account_id(), report_id, limit, rrd_id)
+                .await;
+            let response = finish_page(self.journal, response)?;
             if let Some(diagnostics) = response.as_ref().and_then(|page| {
                 diagnose_finance_page(page, report_id, &self.arguments.currency, rrd_id)
             }) && let Ok(encoded) = serde_json::to_string(&diagnostics)
             {
                 eprintln!("WB financial protocol diagnostics: {encoded}");
             }
-            self.confirmed(response)
+            Ok(response)
         })
     }
 }

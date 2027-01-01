@@ -163,3 +163,5 @@ async fn proof_promotion_preserves_existing_vendor_retry_after_and_never_repromo
         .await;
     assert!(limiter.ready_in(RequestClass::FinanceReport).await > Duration::from_secs(86395));
 }
+
+mod postgres;

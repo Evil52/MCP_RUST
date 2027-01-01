@@ -346,6 +346,64 @@ if [[ -n "$missing_schemas" ]]; then
   exit 1
 fi
 
+# The disposable server has NOLOGIN roles and no production credentials.
+# Check the same catalog and ACLs as the image before invoking any routine.
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+quota_sql="$script_dir/quota-contract.sql"
+if [[ ! -f "$quota_sql" ]]; then
+  quota_sql="$script_dir/../position-monitor/quota-contract.sql"
+fi
+if [[ ! -s "$quota_sql" || -L "$quota_sql" ]] ||
+   ! quota_valid="$(psql_quiet <"$quota_sql")" || [[ "$quota_valid" != t ]]; then
+  echo "restored database does not satisfy the shared quota contract" >&2
+  exit 1
+fi
+
+# SET LOCAL ROLE exercises the restored grants without enabling logins.
+# Roll back the synthetic reservations even on a successful dry run.
+if ! psql_quiet <<'SQL' >/dev/null
+BEGIN;
+SET LOCAL statement_timeout = '10s';
+SET LOCAL search_path = pg_catalog;
+DO $$
+DECLARE
+    principal text;
+    bucket text;
+    reservation record;
+BEGIN
+    FOREACH principal IN ARRAY ARRAY[
+        'position_collector', 'report_collector', 'report_refresh_requester',
+        'control_writer', 'ozon_control_planner', 'ozon_control_executor',
+        'wb_automation_writer'
+    ] LOOP
+        EXECUTE format('SET LOCAL ROLE %I', principal);
+        bucket := encode(sha256(gen_random_uuid()::text::bytea), 'hex');
+        SELECT * INTO STRICT reservation FROM marketplace_quota.try_hold(bucket);
+        IF reservation.ticket IS NULL OR reservation.wait_ms IS DISTINCT FROM 0 THEN
+            RAISE EXCEPTION 'quota hold failed for %', principal;
+        END IF;
+        IF marketplace_quota.release_hold(bucket, reservation.ticket) IS NOT TRUE THEN
+            RAISE EXCEPTION 'quota release failed for %', principal;
+        END IF;
+        IF marketplace_quota.try_acquire(bucket, 60000) IS DISTINCT FROM 0 THEN
+            RAISE EXCEPTION 'quota acquisition failed for %', principal;
+        END IF;
+        PERFORM marketplace_quota.extend_cooldown(bucket, 120000);
+        SELECT * INTO STRICT reservation FROM marketplace_quota.try_hold(bucket);
+        IF reservation.ticket IS NOT NULL OR (reservation.wait_ms > 60000) IS NOT TRUE THEN
+            RAISE EXCEPTION 'quota cooldown failed for %', principal;
+        END IF;
+        RESET ROLE;
+    END LOOP;
+END
+$$;
+ROLLBACK;
+SQL
+then
+  echo "restored roles cannot use the shared quota contract" >&2
+  exit 1
+fi
+
 echo "==> restored row counts"
 psql_exec <<'SQL'
 SELECT
@@ -473,7 +531,7 @@ jq -n \
   --arg verified_at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
   --arg manifest_sha256 "$archive_identity" \
   --argjson guard_state_verified "$guard_verified" \
-  '{schema_version: 1, verified_at: $verified_at, archive_identity: $manifest_sha256, guard_state_verified: $guard_state_verified}' \
+  '{schema_version: 1, verified_at: $verified_at, archive_identity: $manifest_sha256, guard_state_verified: $guard_state_verified, quota_contract_verified: true}' \
   >"$temporary_marker"
 chmod 600 "$temporary_marker"
 mv -f "$temporary_marker" "$verification_marker"

@@ -56,20 +56,24 @@ fn snapshot(quota: &Quota) -> Value {
 #[test]
 fn first_reservation_is_conservative_and_only_matching_success_confirms_personal() {
     let mut quota = Quota::default();
-    assert!(quota.confirm(&key(), started()).is_err());
+    assert!(quota.confirm(&key(), started(), started()).is_err());
     assert!(quota.reserve(started(), Some(&key())).unwrap());
     assert_eq!(quota.next_allowed_at, Some(started() + CONSERVATIVE));
     assert!(!quota.reserve(started() + PERSONAL, Some(&key())).unwrap());
     let before = snapshot(&quota);
     assert!(
         quota
-            .confirm(&key(), started() + Duration::seconds(1))
+            .confirm(
+                &key(),
+                started() + Duration::seconds(1),
+                started() + Duration::seconds(1)
+            )
             .is_err()
     );
     assert_eq!(snapshot(&quota), before);
-    assert!(quota.confirm("unbound-key", started()).is_err());
+    assert!(quota.confirm("unbound-key", started(), started()).is_err());
     assert_eq!(snapshot(&quota), before);
-    quota.confirm(&key(), started()).unwrap();
+    quota.confirm(&key(), started(), started()).unwrap();
     quota.validate().unwrap();
     assert_eq!(quota.next_allowed_at, Some(started() + PERSONAL));
 }
@@ -78,7 +82,7 @@ fn first_reservation_is_conservative_and_only_matching_success_confirms_personal
 fn persisted_personal_proof_survives_restart_but_rotated_key_reserves_twelve_hours() {
     let mut quota = Quota::default();
     quota.reserve(started(), Some(&key())).unwrap();
-    quota.confirm(&key(), started()).unwrap();
+    quota.confirm(&key(), started(), started()).unwrap();
     let encoded = serde_json::to_vec(&quota).unwrap();
     let mut resumed: Quota = serde_json::from_slice(&encoded).unwrap();
     resumed.validate().unwrap();
@@ -94,7 +98,9 @@ fn persisted_personal_proof_survives_restart_but_rotated_key_reserves_twelve_hou
         resumed.next_allowed_at,
         Some(started() + PERSONAL * 2 + CONSERVATIVE)
     );
-    resumed.confirm(&rotated, started() + PERSONAL * 2).unwrap();
+    resumed
+        .confirm(&rotated, started() + PERSONAL * 2, started() + PERSONAL * 2)
+        .unwrap();
     assert_eq!(resumed.next_allowed_at, Some(started() + PERSONAL * 3));
     let mut unknown = Quota::default();
     unknown.reserve(started(), None).unwrap();
@@ -106,11 +112,11 @@ fn server_retry_after_is_monotonic_and_survives_personal_confirmation_and_restar
     let mut quota = Quota::default();
     quota.reserve(started(), Some(&key())).unwrap();
     quota.postpone(started(), 7200).unwrap();
-    quota.confirm(&key(), started()).unwrap();
+    quota.confirm(&key(), started(), started()).unwrap();
     let due = started() + Duration::hours(2);
     assert_eq!(quota.next_allowed_at, Some(due));
     quota.postpone(started() + PERSONAL, 1).unwrap();
-    quota.confirm(&key(), started()).unwrap();
+    quota.confirm(&key(), started(), started()).unwrap();
     assert_eq!(quota.next_allowed_at, Some(due));
     let mut resumed: Quota = serde_json::from_value(snapshot(&quota)).unwrap();
     resumed.validate().unwrap();
@@ -122,7 +128,7 @@ fn server_retry_after_is_monotonic_and_survives_personal_confirmation_and_restar
     assert!(resumed.reserve(due, Some(&key())).unwrap());
     assert_eq!(resumed.next_allowed_at, Some(due + PERSONAL));
     resumed.postpone(due, 86400).unwrap();
-    resumed.confirm(&key(), due).unwrap();
+    resumed.confirm(&key(), due, due).unwrap();
     assert_eq!(resumed.next_allowed_at, Some(due + Duration::hours(24)));
 }
 
@@ -136,7 +142,7 @@ fn future_legacy_quota_cannot_be_bypassed_by_a_personal_hint_or_confirmation() {
             .reserve(started() + Duration::hours(1), Some(&key()))
             .unwrap()
     );
-    assert!(quota.confirm(&key(), started()).is_err());
+    assert!(quota.confirm(&key(), started(), started()).is_err());
     assert_eq!(snapshot(&quota), before);
     assert!(
         quota
@@ -272,6 +278,9 @@ fn corrupt_or_unknown_quota_journals_are_rejected() {
         json!({"next_allowed_at":null}),
         json!({"version":1,"next_allowed_at":at}),
         json!({"version":2,"next_allowed_at":at}),
+        json!({"version":3,"next_allowed_at":at,"last_attempt_at":at}),
+        json!({"version":3,"next_allowed_at":at,"retry_after_until":at+PERSONAL}),
+        json!({"version":3,"next_allowed_at":at,"personal_key_fingerprint":"bad"}),
         json!({"version":0,"next_allowed_at":at,"last_attempt_at":at}),
         json!({"version":0,"next_allowed_at":at,"personal_key_fingerprint":key()}),
         json!({"version":0,"next_allowed_at":at,"legacy_receipt_sha256":receipt_hash()}),
@@ -319,7 +328,11 @@ fn extreme_timestamps_and_delays_return_errors_without_panics_or_partial_mutatio
     assert!(extreme.validate().is_err());
     let mut extreme = extreme;
     let before = snapshot(&extreme);
-    assert!(extreme.confirm(&key(), DateTime::<Utc>::MAX_UTC).is_err());
+    assert!(
+        extreme
+            .confirm(&key(), DateTime::<Utc>::MAX_UTC, DateTime::<Utc>::MAX_UTC)
+            .is_err()
+    );
     assert_eq!(snapshot(&extreme), before);
     let mut modified = receipt_value();
     modified["request_started_at"] = json!(DateTime::<Utc>::MAX_UTC);

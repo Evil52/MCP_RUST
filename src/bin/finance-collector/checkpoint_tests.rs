@@ -78,19 +78,70 @@ fn seller_lease_prevents_parallel_invocations_and_quota_is_shared_between_period
 }
 
 #[test]
+fn slow_personal_response_starts_the_minute_at_confirmation_even_after_restart() {
+    let directory = Directory::new("slow-confirmation");
+    let scope = sha256(b"seller-slow");
+    let key = sha256(b"personal-slow");
+    let journal = LocalJournal::open_personal(&directory.0, &scope, "first", &key).unwrap();
+    let started = Utc::now() - Duration::seconds(2);
+    journal.reserve(started).unwrap();
+    let confirmed = Utc::now();
+    journal.confirm_personal_read(confirmed).unwrap();
+    drop(journal);
+
+    let resumed = LocalJournal::open_personal(&directory.0, &scope, "second", &key).unwrap();
+    assert_eq!(
+        resumed.reserve(started + Duration::minutes(1)),
+        Err(CheckpointError::Deferred)
+    );
+    let due = resumed.next_allowed_at().unwrap().unwrap();
+    assert!((confirmed..=Utc::now()).contains(&(due - Duration::minutes(1))));
+    resumed.reserve(due).unwrap();
+}
+
+#[test]
+fn refusal_only_releases_this_invocations_unconfirmed_attempt_and_preserves_prior_proof() {
+    let directory = Directory::new("deferred-page");
+    let scope = sha256(b"seller-shared");
+    let key = sha256(b"personal-shared");
+    let open = || LocalJournal::open_personal(&directory.0, &scope, "second", &key).unwrap();
+    let journal = open();
+    let now = Utc::now();
+    journal.reserve(now - Duration::minutes(1)).unwrap();
+    journal
+        .confirm_personal_read(now - Duration::minutes(1))
+        .unwrap();
+    assert!(journal.defer_unsent(2).is_err());
+    journal.reserve(now).unwrap();
+    journal.defer_unsent(2).unwrap();
+    assert!(journal.confirm_personal_read(now).is_err());
+    drop(journal);
+
+    let resumed = open();
+    assert!(resumed.defer_unsent(1).is_err());
+    let due = resumed.next_allowed_at().unwrap().unwrap();
+    assert!((now..=Utc::now()).contains(&(due - Duration::seconds(2))));
+    resumed.reserve(due).unwrap();
+    assert_eq!(
+        resumed.next_allowed_at().unwrap(),
+        Some(due + Duration::minutes(1))
+    );
+}
+
+#[test]
 fn personal_success_is_persisted_and_a_rotated_key_gets_conservative_admission() {
     let directory = Directory::new("personal");
     let scope = sha256(b"synthetic-seller-personal");
     let key = sha256(b"synthetic-key-personal");
     let now = Utc::now();
     let journal = LocalJournal::open_personal(&directory.0, &scope, "period", &key).unwrap();
-    assert!(journal.confirm_personal_read().is_err());
+    assert!(journal.confirm_personal_read(now).is_err());
     journal.reserve(now).unwrap();
     assert_eq!(
         journal.next_allowed_at().unwrap(),
         Some(now + Duration::hours(12))
     );
-    journal.confirm_personal_read().unwrap();
+    journal.confirm_personal_read(now).unwrap();
     assert_eq!(
         journal.next_allowed_at().unwrap(),
         Some(now + Duration::seconds(60))
@@ -98,7 +149,7 @@ fn personal_success_is_persisted_and_a_rotated_key_gets_conservative_admission()
     drop(journal);
     let resumed =
         LocalJournal::open_personal(&directory.0, &scope, "another-period", &key).unwrap();
-    assert!(resumed.confirm_personal_read().is_err());
+    assert!(resumed.confirm_personal_read(now).is_err());
     assert_eq!(resumed.reserve(now), Err(CheckpointError::Deferred));
     resumed.reserve(now + Duration::seconds(60)).unwrap();
     assert_eq!(

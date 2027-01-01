@@ -28,6 +28,7 @@ for path in /opt/mcp-ozon/migrations/*.sql; do
 done
 [ -n "$expected_migrations" ] || exit 1
 
+quota_contract="$(cat /opt/mcp-ozon/quota-contract.sql)"
 healthy="$({
   PGPASSWORD="$POSTGRES_PASSWORD" psql \
     --host=127.0.0.1 \
@@ -37,6 +38,7 @@ healthy="$({
     --no-align \
     --tuples-only \
     --set=ON_ERROR_STOP=1 \
+    --set=quota_contract="$quota_contract" \
     --set=expected_migrations="$expected_migrations" \
     --set=require_migration_ledger="$require_migration_ledger" <<'SQL'
 SELECT
@@ -1426,29 +1428,7 @@ SELECT
           )
     )
     -- This must hold even when --baseline-current skips the ledger check.
-    -- The pre-060 schema cannot run the WB Control binary in this release.
-    AND (
-        SELECT count(*) = 2
-        FROM pg_catalog.pg_attribute
-        WHERE attrelid = to_regclass('marketplace_quota.departures')
-          AND NOT attisdropped AND NOT attnotnull
-          AND (attname, atttypid) IN (
-              ('hold_id', 'uuid'::regtype),
-              ('hold_until', 'timestamptz'::regtype)
-          )
-    )
-    AND has_schema_privilege('control_writer', 'marketplace_quota', 'USAGE')
-    AND NOT EXISTS (
-        SELECT 1 FROM unnest(ARRAY[
-            'marketplace_quota.try_acquire(text,bigint)',
-            'marketplace_quota.extend_cooldown(text,bigint)',
-            'marketplace_quota.try_hold(text)',
-            'marketplace_quota.release_hold(text,text)'
-        ]) AS required(signature)
-        WHERE has_function_privilege(
-            'control_writer', to_regprocedure(signature), 'EXECUTE'
-        ) IS NOT TRUE
-    )
+    AND (:quota_contract)
     AND has_schema_privilege('control_writer', 'control', 'USAGE')
     AND NOT has_schema_privilege('control_writer', 'control', 'CREATE')
     AND NOT has_schema_privilege('control_writer', 'daily_reporting', 'USAGE')

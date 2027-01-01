@@ -15,6 +15,8 @@ use std::{
 };
 
 mod metered;
+mod probe;
+pub use probe::ProbeTicket;
 
 use crate::meter::{Charge, Reservation};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -33,13 +35,13 @@ const REQUIRED_ENV: &str = "MCP_MARKETPLACE_QUOTA_REQUIRED";
 pub(crate) const OPERATION_TIMEOUT: Duration = Duration::from_secs(6);
 const CONNECT_COOLDOWN: Duration = Duration::from_secs(5);
 const MAX_DELAY_MILLIS: u128 = 86_400_000;
-/// Longest vendor-directed cooldown written to the shared departure table.
+/// PostgreSQL represents probe delays beyond 366 days as an indefinite hold.
+pub const MAX_PROBE_COOLDOWN: Duration = Duration::from_hours(366 * 24);
+/// Longest vendor-directed cooldown for ordinary shared departures.
 ///
 /// `Retry-After` is an unauthenticated response header: a misconfigured CDN
-/// or WAF can return a year, and the database would then refuse every process
-/// using that credential until an administrator edits the row. The in-process
-/// gates already cap untrusted delays at one day, so the cross-process
-/// deadline uses the same ceiling. A longer request is logged and counted.
+/// or WAF can return a year. Ordinary gates cap these delays at one day.
+/// Collectors with an explicit long-pause contract call `defer_probe` instead.
 const MAX_SHARED_COOLDOWN: Duration = Duration::from_hours(24);
 static CAPPED_COOLDOWNS: AtomicU64 = AtomicU64::new(0);
 // One supervised quota session per process, regardless of account/client count.
@@ -260,7 +262,11 @@ impl SharedQuota {
             SELECT has_function_privilege(current_user, 'marketplace_quota.try_acquire(text,bigint)', 'EXECUTE')
                AND has_function_privilege(current_user, 'marketplace_quota.extend_cooldown(text,bigint)', 'EXECUTE')
                AND has_function_privilege(current_user, 'marketplace_quota.try_hold(text)', 'EXECUTE')
-               AND has_function_privilege(current_user, 'marketplace_quota.release_hold(text,text)', 'EXECUTE')";
+               AND has_function_privilege(current_user, 'marketplace_quota.release_hold(text,text)', 'EXECUTE')
+               AND (NOT $1::boolean OR (
+                   has_function_privilege(current_user, 'marketplace_quota.try_probe(text,bytea,bigint,bigint)', 'EXECUTE')
+                   AND has_function_privilege(current_user, 'marketplace_quota.confirm_probe(text,text)', 'EXECUTE')
+               ))";
         let Some(database) = self.database()? else {
             return Ok(());
         };
@@ -274,7 +280,7 @@ impl SharedQuota {
                     .await
                     .map_err(|_| QuotaError::Unavailable)?;
                 let row = client
-                    .query_one(CHECK_PRIVILEGES, &[])
+                    .query_one(CHECK_PRIVILEGES, &[&database.supports_probes()])
                     .await
                     .map_err(|_| QuotaError::Unavailable)?;
                 drop(client);
@@ -339,9 +345,12 @@ impl SharedQuota {
             self.admit(key, *interval).await?;
             return Ok(Some(Reservation::unmetered()));
         }
-        timeout(OPERATION_TIMEOUT, Box::pin(database.reserve(slots, charge)))
-            .await
-            .map_err(|_| QuotaError::Unavailable)?
+        timeout(
+            OPERATION_TIMEOUT,
+            Box::pin(database.reserve(slots, charge, None)),
+        )
+        .await
+        .map_err(|_| QuotaError::Unavailable)?
     }
 
     /// Extends the shared deadline after a vendor throttle response. It cannot
@@ -358,21 +367,25 @@ impl SharedQuota {
                 "vendor cooldown exceeds the shared quota ceiling and was capped"
             );
         }
-        let millis = cooldown_millis(delay);
-        timeout(
-            OPERATION_TIMEOUT,
-            Box::pin(async {
-                let client = database
-                    .connection()
-                    .await?
-                    .acquire()
-                    .await
-                    .map_err(|_| QuotaError::Unavailable)?;
-                extend_slot(&*client, key, millis).await
-            }),
-        )
-        .await
-        .map_err(|_| QuotaError::Unavailable)?
+        database.store_cooldown(key, cooldown_millis(delay)).await
+    }
+
+    /// A collector probe cannot shorten an explicit supplier pause. The SQL
+    /// routine keeps the original delay or blocks until operator reconciliation.
+    pub async fn defer_probe(&self, key: &QuotaKey, delay: Duration) -> Result<(), QuotaError> {
+        let Some(database) = self.database()? else {
+            return Ok(());
+        };
+        if delay > MAX_SHARED_COOLDOWN {
+            tracing::warn!(
+                requested_seconds = delay.as_secs(),
+                requires_reconciliation = delay > MAX_PROBE_COOLDOWN,
+                "collector probe received an extended vendor cooldown"
+            );
+        }
+        database
+            .store_cooldown(key, rounded_cooldown_millis(delay))
+            .await
     }
 
     fn database(&self) -> Result<Option<&DatabaseQuota>, QuotaError> {
@@ -424,6 +437,30 @@ async fn extend_slot(
 }
 
 impl DatabaseQuota {
+    async fn store_cooldown(&self, key: &QuotaKey, millis: i64) -> Result<(), QuotaError> {
+        timeout(
+            OPERATION_TIMEOUT,
+            Box::pin(async {
+                let client = self
+                    .connection()
+                    .await?
+                    .acquire()
+                    .await
+                    .map_err(|_| QuotaError::Unavailable)?;
+                extend_slot(&*client, key, millis).await
+            }),
+        )
+        .await
+        .map_err(|_| QuotaError::Unavailable)?
+    }
+
+    fn supports_probes(&self) -> bool {
+        matches!(
+            self.config.get_user(),
+            Some("position_collector" | "report_collector")
+        )
+    }
+
     async fn connection(&self) -> Result<&SupervisedClient, QuotaError> {
         self.connection
             .get_or_try_init(|| async {
@@ -451,12 +488,12 @@ fn bounded_millis(duration: Duration) -> Result<i64, QuotaError> {
 }
 
 fn cooldown_millis(duration: Duration) -> i64 {
+    rounded_cooldown_millis(duration.min(MAX_SHARED_COOLDOWN))
+}
+
+fn rounded_cooldown_millis(duration: Duration) -> i64 {
     // extend_cooldown requires at least one millisecond, even for Retry-After 0.
-    let millis = duration
-        .min(MAX_SHARED_COOLDOWN)
-        .as_nanos()
-        .div_ceil(1_000_000)
-        .max(1);
+    let millis = duration.as_nanos().div_ceil(1_000_000).max(1);
     i64::try_from(millis).unwrap_or(i64::MAX)
 }
 
@@ -467,7 +504,7 @@ fn cooldown_millis(duration: Duration) -> i64 {
 #[must_use]
 pub fn prometheus_metrics() -> String {
     format!(
-        "# TYPE mcp_marketplace_quota_capped_cooldowns_total counter\n\
+        "# HELP mcp_marketplace_quota_capped_cooldowns_total Vendor cooldowns capped at the shared 24-hour limit.\n# TYPE mcp_marketplace_quota_capped_cooldowns_total counter\n\
          mcp_marketplace_quota_capped_cooldowns_total {}\n",
         CAPPED_COOLDOWNS.load(Ordering::Relaxed)
     )

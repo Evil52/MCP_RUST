@@ -25,9 +25,9 @@ use anyhow::{Context, Result, ensure};
 use chrono::{NaiveDate, Utc};
 use mcp_ozon::{
     reporting::{
-        checkpoint::{CheckpointError, Checkpoints},
+        checkpoint::{CheckpointError, Checkpoints, delay_seconds},
         finance_ledger::{FinanceLedgerError, PostgresFinanceLedger, WbFinanceBatch},
-        wb_finance_source::{WbClientFinanceTransport, WbFinanceTransport},
+        wb_finance_source::WbFinanceTransport,
         wb_source::WbReportSourceError,
     },
     runtime::runtime_arguments,
@@ -96,40 +96,26 @@ async fn execute(arguments: &Arguments) -> Result<Value> {
                 .client
                 .financial_report_page(&arguments.account, arguments.from, arguments.to, 1, 0)
                 .await;
+            record_response(&journal, &result)?;
             match result {
-                Ok(response) => {
-                    journal.confirm_personal_read()?;
-                    Ok(json!({
-                        "account_id": arguments.account, "actor_id": arguments.actor,
-                        "status": "method_read_succeeded", "http_status": if response.is_some() { 200 } else { 204 },
-                        "endpoint": "POST https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed",
-                        "checked_at": Utc::now(),
-                        "local_claims_only": { "personal": true, "read_only": true, "finance_category": true },
-                        "pagination_complete": response.is_none(),
-                        "next_request_at": journal.next_allowed_at()?,
-                        "financial_rows_emitted": 0,
-                    }))
-                }
-                Err(error) => {
-                    match &error {
-                        WbError::RateLimited {
-                            retry_after: Some(delay),
-                            ..
-                        }
-                        | WbError::LocalRateLimited { retry_after: delay } => {
-                            journal
-                                .postpone(mcp_ozon::reporting::checkpoint::delay_seconds(*delay))?;
-                        }
-                        _ => {}
-                    }
-                    Ok(
-                        json!({"account_id": arguments.account, "actor_id": arguments.actor,
+                Ok(response) => Ok(json!({
+                    "account_id": arguments.account, "actor_id": arguments.actor,
+                    "status": "method_read_succeeded", "http_status": if response.is_some() { 200 } else { 204 },
+                    "endpoint": "POST https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed",
+                    "checked_at": Utc::now(),
+                    "local_claims_only": { "personal": true, "read_only": true, "finance_category": true },
+                    "pagination_complete": response.is_none(),
+                    "next_request_at": journal.next_allowed_at()?,
+                    "financial_rows_emitted": 0,
+                })),
+                Err(WbError::LocalRateLimited { .. }) => deferred(arguments, &journal),
+                Err(error) => Ok(
+                    json!({"account_id": arguments.account, "actor_id": arguments.actor,
                         "status": "method_read_failed", "error_class": error.kind().code(),
                         "http_status": error_http_status(&error), "checked_at": Utc::now(),
                         "endpoint": "POST https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed",
                         "next_request_at": journal.next_allowed_at()?, "financial_rows_emitted": 0}),
-                    )
-                }
+                ),
             }
         }
         Command::CollectWb => {
@@ -168,10 +154,6 @@ async fn execute(arguments: &Arguments) -> Result<Value> {
                 ))) => {
                     return deferred(arguments, &journal);
                 }
-                Err(FinanceLedgerError::Source(WbReportSourceError::RetryAfter { seconds })) => {
-                    journal.postpone(seconds)?;
-                    return deferred(arguments, &journal);
-                }
                 Err(error) => return Err(error.into()),
             };
             let fresh = access::resolve(arguments)?;
@@ -205,6 +187,37 @@ async fn execute(arguments: &Arguments) -> Result<Value> {
     }
 }
 
+fn record_response(journal: &LocalJournal, result: &Result<Option<Value>, WbError>) -> Result<()> {
+    match result {
+        Ok(_) => journal.confirm_personal_read(Utc::now()),
+        Err(WbError::RateLimited {
+            retry_after: Some(delay),
+            ..
+        }) => journal.postpone(delay_seconds(*delay)),
+        Err(WbError::LocalRateLimited { retry_after }) => {
+            journal.defer_unsent(delay_seconds(*retry_after))
+        }
+        Err(_) => Ok(()),
+    }
+}
+
+// Keep the raw WB error until the journal has distinguished an unsent
+// departure from a server response. Both can defer a checkpointed collection.
+fn finish_page(
+    journal: &LocalJournal,
+    result: Result<Option<Value>, WbError>,
+) -> Result<Option<Value>, WbReportSourceError> {
+    record_response(journal, &result).map_err(|_| CheckpointError::Unavailable)?;
+    result.map_err(|error| match error {
+        WbError::LocalRateLimited { .. }
+        | WbError::RateLimited {
+            retry_after: Some(_),
+            ..
+        } => CheckpointError::Deferred.into(),
+        _ => WbReportSourceError::Upstream(error.kind()),
+    })
+}
+
 fn deferred(arguments: &Arguments, journal: &LocalJournal) -> Result<Value> {
     Ok(
         json!({"account_id": arguments.account, "actor_id": arguments.actor,
@@ -233,14 +246,11 @@ impl WbFinanceTransport for AuthorizedTransport<'_> {
             if &fresh.identity != self.identity {
                 return Err(WbReportSourceError::Upstream(WbErrorKind::Forbidden));
             }
-            let response =
-                WbClientFinanceTransport::new(fresh.client, self.arguments.account.clone())
-                    .finance_page(start, end, limit, rrd_id)
-                    .await?;
-            self.journal
-                .confirm_personal_read()
-                .map_err(|_| WbReportSourceError::Checkpoint(CheckpointError::Unavailable))?;
-            Ok(response)
+            let response = fresh
+                .client
+                .financial_report_page(&self.arguments.account, start, end, limit, rrd_id)
+                .await;
+            finish_page(self.journal, response)
         })
     }
 }

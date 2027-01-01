@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use mcp_transport::marketplace_quota::{QuotaError, QuotaKey};
+use mcp_transport::marketplace_quota::{ProbeTicket, QuotaError, QuotaKey};
 
 use super::{
     AUTHORIZATION, AttemptContext, AttemptOutcome, ClientPolicy, EndpointPolicy, Instant, Method,
@@ -21,7 +21,22 @@ const SHORT_SHARED_QUOTA_WAIT: Duration = Duration::from_millis(500);
 const SHARED_QUOTA_WAIT_MARGIN: Duration = Duration::from_millis(5);
 const MAX_SHORT_SHARED_QUOTA_RETRIES: usize = 3;
 
+struct PreparedAttempt<'a> {
+    request: RequestBuilder,
+    global: SemaphorePermit<'a>,
+    token: SemaphorePermit<'a>,
+    probe: Option<ProbeTicket>,
+}
+
 impl WbClient {
+    fn can_probe_finance(&self, context: AttemptContext<'_>) -> bool {
+        context.request_class == RequestClass::FinanceReport
+            && self
+                .access
+                .get(context.account)
+                .is_some_and(super::access::Policy::can_probe_finance)
+    }
+
     pub(super) async fn request(
         &self,
         account: &str,
@@ -95,7 +110,7 @@ impl WbClient {
         retry: bool,
         quota_key: Option<&QuotaKey>,
         request: RequestBuilder,
-    ) -> Result<(RequestBuilder, SemaphorePermit<'a>, SemaphorePermit<'a>), WbError> {
+    ) -> Result<PreparedAttempt<'a>, WbError> {
         let limiter = context.limiter;
         let request_class = context.request_class;
         let token = &self
@@ -111,7 +126,7 @@ impl WbClient {
                 limiter
                     .finance_access
                     .interval(self.policy.finance_interval)
-                    .await
+                    .await?
             } else {
                 self.policy.recent_interval(request_class, token)
             };
@@ -134,16 +149,28 @@ impl WbClient {
                 .map_err(|_| WbError::Overloaded)?;
 
             let charge = self.budget.charge("wb", context.account, context.endpoint);
-            let receipt = if let Some(key) = quota_key {
+            let (receipt, probe) = if let Some(key) = quota_key {
                 let shared_interval = ClientPolicy::production(self.logical_timeout)
                     .recent_interval(request_class, token);
                 let shared_interval =
                     self.access_interval(context.account, request_class, shared_interval);
-                match self
-                    .shared_quota
-                    .prepare_metered(&[(key, shared_interval)], charge)
-                    .await
-                {
+                let admission = if self.can_probe_finance(context) {
+                    self.shared_quota
+                        .prepare_probe(
+                            key,
+                            token,
+                            shared_interval,
+                            super::finance_quota::PERSONAL_INTERVAL,
+                            charge,
+                        )
+                        .await
+                } else {
+                    self.shared_quota
+                        .prepare_metered(&[(key, shared_interval)], charge)
+                        .await
+                        .map(|receipt| receipt.map(|receipt| (receipt, None)))
+                };
+                match admission {
                     Ok(receipt) => receipt,
                     Err(QuotaError::Limited { retry_after })
                         if retry_after <= SHORT_SHARED_QUOTA_WAIT
@@ -161,7 +188,7 @@ impl WbClient {
                     Err(error) => return Err(read_quota_error(error)),
                 }
             } else {
-                charge.prepare().await
+                charge.prepare().await.map(|receipt| (receipt, None))
             }
             .ok_or(BUDGET_DENIED)?;
             // Access may expire during the durable write or pacing wait. A
@@ -180,7 +207,12 @@ impl WbClient {
             drop(receipt);
             *next = Instant::now() + interval;
             drop(next);
-            return Ok((request, global_permit, token_permit));
+            return Ok(PreparedAttempt {
+                request,
+                global: global_permit,
+                token: token_permit,
+                probe,
+            });
         }
     }
 
@@ -199,18 +231,36 @@ impl WbClient {
             request = request.json(payload);
         }
 
-        let (request, _global_permit, _token_permit) = self
+        let PreparedAttempt {
+            request,
+            global,
+            token,
+            probe,
+        } = self
             .prepare_attempt(context, retry, quota_key.as_ref(), request)
             .await?;
         let started = Instant::now();
-        match request.send().await {
-            Ok(response) => {
-                self.response_outcome(context, attempt, started, response, quota_key.as_ref())
-                    .await
-            }
+        let response = match request.send().await {
+            Ok(response) => response,
             Err(source) => {
-                transport_failure_outcome(context, attempt, started, source, &self.policy)
+                return transport_failure_outcome(context, attempt, started, source, &self.policy);
             }
+        };
+        let outcome = self
+            .response_outcome(context, attempt, started, response, quota_key.as_ref())
+            .await?;
+        drop((global, token));
+        if matches!(
+            outcome,
+            AttemptOutcome::Complete(_) | AttemptOutcome::NoContent
+        ) && let (Some(key), Some(ticket)) = (quota_key.as_ref(), probe)
+            && self.can_probe_finance(context)
+        {
+            self.shared_quota
+                .confirm_probe(key, ticket)
+                .await
+                .map_err(read_quota_error)?;
         }
+        Ok(outcome)
     }
 }

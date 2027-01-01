@@ -39,6 +39,7 @@ domain="gui/$(id -u)"
 
 backup_source="$project_root/scripts/backup-position-stack.sh"
 verify_source="$project_root/scripts/verify-position-backup.sh"
+quota_source="$project_root/position-monitor/quota-contract.sql"
 health_source="$project_root/scripts/check-runtime-health.sh"
 backup_template="$project_root/ops/macos/com.ofk.mcp-ozon-backup.plist.in"
 health_template="$project_root/ops/macos/com.ofk.mcp-ozon-health.plist.in"
@@ -59,7 +60,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 for path in \
-  "$backup_source" "$verify_source" "$health_source" \
+  "$backup_source" "$verify_source" "$health_source" "$quota_source" \
   "$backup_template" "$health_template" "$restore_template" "$position_env_source" \
   "$project_root/scripts/reporting-health-contract.py" "$project_root/scripts/reporting-health.sql" \
   "$project_root/scripts/operations_notify.py" "$project_root/scripts/operations_heartbeat.py"; do
@@ -177,6 +178,7 @@ mkdir -p "$runtime_dir" "$libexec_dir" "$agent_dir" "$log_dir" "$backup_dir"
 chmod 700 "$runtime_dir" "$libexec_dir" "$backup_dir"
 install -m 700 "$backup_source" "$libexec_dir/backup-position-stack.sh"
 install -m 700 "$verify_source" "$libexec_dir/verify-position-backup.sh"
+install -m 600 "$quota_source" "$libexec_dir/quota-contract.sql"
 install -m 700 "$health_source" "$libexec_dir/check-runtime-health.sh"
 if [[ -L "$position_env_target" ]]; then
   echo "persistent database env must not be a symlink" >&2

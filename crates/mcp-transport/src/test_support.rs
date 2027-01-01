@@ -1,10 +1,16 @@
-//! Loopback HTTP fixtures shared by workspace tests.
+//! Loopback HTTP and ledger fixtures shared by workspace tests.
 
+use crate::meter::{Admission, Budget, Reservation};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    sync::mpsc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
+    time::Duration,
 };
 
 #[must_use]
@@ -69,4 +75,71 @@ pub fn read_request(stream: &TcpStream) -> String {
     reader.read_exact(&mut body).unwrap();
     request.extend_from_slice(&body);
     String::from_utf8(request).unwrap()
+}
+
+/// An independent writer that can pause its first durable write.
+#[derive(Default)]
+pub struct Ledger {
+    recorded: tokio::sync::Notify,
+    resume: Option<Mutex<mpsc::Receiver<()>>>,
+    charges: AtomicU64,
+    reversals: AtomicU64,
+}
+
+impl Ledger {
+    #[must_use]
+    pub fn paused() -> (Arc<Self>, mpsc::Sender<()>) {
+        let (resume, wait) = mpsc::channel();
+        (
+            Arc::new(Self {
+                resume: Some(Mutex::new(wait)),
+                ..Self::default()
+            }),
+            resume,
+        )
+    }
+
+    pub async fn recorded(&self) {
+        self.recorded.notified().await;
+    }
+
+    #[must_use]
+    pub fn budget(self: &Arc<Self>) -> Budget {
+        Budget::new(Arc::clone(self) as Arc<dyn Admission>)
+    }
+
+    pub fn assert_counts(&self, charges: u64, reversals: u64) {
+        assert_eq!(self.charges.load(Ordering::SeqCst), charges);
+        assert_eq!(self.reversals.load(Ordering::SeqCst), reversals);
+    }
+}
+
+impl Admission for Ledger {
+    fn admit(&self, _: &str, _: &str, _: &str) -> bool {
+        if self.charges.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.recorded.notify_one();
+            if let Some(resume) = &self.resume {
+                resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+        }
+        true
+    }
+
+    fn prepare(
+        self: Arc<Self>,
+        market: &'static str,
+        account: Box<str>,
+        endpoint: &'static str,
+    ) -> Option<Reservation> {
+        self.admit(market, &account, endpoint).then(|| {
+            Reservation::reversible(move || {
+                self.reversals.fetch_add(1, Ordering::SeqCst);
+                true
+            })
+        })
+    }
 }
