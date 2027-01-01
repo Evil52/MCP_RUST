@@ -24,8 +24,13 @@ internal static class Program
     {
         static string Encode(object obj) => Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(obj))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        return Encode(new { alg = "HS256", typ = "JWT" }) + "." +
-            Encode(new { acc, exp, sid = "123e4567-e89b-42d3-a456-426614174000" }) + ".YWJjZA";
+        // Match the offline WB Personal profile in src/config/wb.rs.
+        const int readOnly = 1 << 30;
+        var claims = new {
+            acc, exp, sid = "123e4567-e89b-42d3-a456-426614174000",
+            @for = "self", t = false, s = readOnly | 4
+        };
+        return Encode(new { alg = "HS256", typ = "JWT" }) + "." + Encode(claims) + ".YWJjZA";
     }
 
     private static Profile Both(string[] clients) => new()
