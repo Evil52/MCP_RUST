@@ -518,21 +518,11 @@ permissions to group/other because startup deliberately rejects those modes.
 Add distinct random `CONTROL_WRITER_DB_PASSWORD`,
 `OZON_CONTROL_PLANNER_DB_PASSWORD`, and
 `OZON_CONTROL_EXECUTOR_DB_PASSWORD` values to the ignored `.position.env`.
-For a new database volume, migrations `020_wb_control_plans.sql`,
-`024_ozon_control_campaign_plans.sql`, and
-`025_ozon_durable_launch_workflow.sql` run during normal initialization.
-Existing volumes do not rerun init scripts. After a
-verified backup, rebuild the database image and use the ledger-backed
-migrator. The one-time baseline is accepted only when the complete structural
-healthcheck of the existing schema succeeds:
-
-```bash
-docker compose --env-file .position.env -f compose.position.yaml up -d position-db
-docker compose --env-file .position.env -f compose.position.yaml \
-  exec -T position-db migrate-position-db --baseline-current
-docker compose --env-file .position.env -f compose.position.yaml \
-  exec -T position-db migrate-position-db
-```
+A new database volume runs all migrations during initialization. For an
+existing volume, follow the [coordinated migration 060 procedure](marketplace-shared-quotas.md#upgrade-and-rollback)
+before starting the planner or executor. Use the same verified release for
+the database, Control and the other clients. The planner needs all four
+shared quota functions even while marketplace writes remain disabled.
 
 Use the repository bootstrap script when creating a fresh position environment:
 

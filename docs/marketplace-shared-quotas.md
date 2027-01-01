@@ -128,10 +128,53 @@ restricted ACLs and post-permit contention without real marketplace calls.
 
 ### Upgrade and rollback
 
-Pause marketplace scheduling, drain in-flight work and verify the backup
-before applying migrations. Deploy matching readers, collectors and control
-workers together. Check quota preflight, WB control startup and readiness
-before resuming traffic.
+The `scripts/test-position-schema.sh` CI fixture exercises the transition on
+disposable PostgreSQL. It runs the WB Control query as `control_writer`,
+verifies that a pre-060 schema fails both that check and the baseline, applies
+060 with the normal migration runner and verifies that the deadline survives.
+A simulated older image manifest must refuse rollback.
+
+For an existing database with a migration ledger, use this order during a
+reviewed maintenance window. For a database without a ledger, first follow
+the [one-time baseline procedure](../position-monitor/README.md#existing-volume-daily-reporting-migration).
+
+1. Pause scheduling, drain requests and stop all quota clients, including
+   readers, collectors, WB automation and Control. Verify the backup and
+   the matching application recovery point. Keep live writes disabled.
+2. From the release checkout, set `MCP_RELEASE_EVIDENCE` and
+   `MCP_RELEASE_IMAGE_LOCK` to the verified release files. In Bash, verify
+   the paired images and start only PostgreSQL. Wait for PostgreSQL to
+   accept connections. Container health remains pending until migration.
+
+   ```bash
+   set -euo pipefail
+   release_record="$(./scripts/verify-release-images.sh position-db control)"
+   MCP_RELEASE_GIT_SHA="$(jq -er '.git_sha' <<<"$release_record")"
+   MCP_POSITION_DB_IMAGE="$(jq -er '.images["position-db"]' <<<"$release_record")"
+   MCP_CONTROL_IMAGE="$(jq -er '.images.control' <<<"$release_record")"
+   export MCP_RELEASE_GIT_SHA MCP_POSITION_DB_IMAGE MCP_CONTROL_IMAGE
+   db=(docker compose --env-file .position.env -f compose.position.yaml)
+   "${db[@]}" up -d --no-build --no-deps position-db
+   ```
+
+3. In the same shell apply the outstanding migrations, verify the ledger
+   and run the compiled-in WB Control contract query under its restricted
+   database login. Stop on any error or a result other than `t`.
+
+   ```bash
+   "${db[@]}" exec -T position-db migrate-position-db
+   "${db[@]}" exec -T position-db position-db-healthcheck
+   contract="$("${db[@]}" exec -T position-db sh -ec '
+     PGPASSWORD="$CONTROL_WRITER_DB_PASSWORD" exec psql -XAtq -v ON_ERROR_STOP=1 \
+       -h 127.0.0.1 -U control_writer -d "$POSTGRES_DB"
+   ' < src/control/plan/verify_runtime_contract.sql)"
+   test "$contract" = t
+   ```
+
+4. Start matching clients from the same release, beginning with
+   [planning-only Control](ads-control-mcp.md#postgresql-activation).
+   Confirm quota preflight, WB Control startup and runtime readiness before
+   resuming traffic. Keep write activation a separate operator decision.
 
 - Migration 032 raises the `wb_automation_writer` connection limit from 2 to 4
   so overlapping runtimes can each hold a state session and a quota session.

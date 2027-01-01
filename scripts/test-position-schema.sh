@@ -784,6 +784,69 @@ if [[ ! "$remaining" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
+# Exercise the exact query embedded in WB Control under its real login.
+wb_contract="$(cat "$project_root/src/control/plan/verify_runtime_contract.sql")"
+assert_wb_control_contract() {
+  local expected="$1" phase="$2" actual
+  actual="$("${control_writer_psql[@]}" -Atq -c "$wb_contract")"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "unexpected WB Control runtime contract result during $phase" >&2
+    exit 1
+  fi
+}
+assert_wb_control_contract t "fresh startup"
+deadline_query="SELECT next_allowed_at FROM marketplace_quota.departures WHERE key=repeat('e',64)"
+old_deadline="$("${admin_psql[@]}" -Atq -c "$deadline_query")"
+[[ -n "$old_deadline" ]]
+
+# A complete migration ledger cannot substitute for usable hold functions.
+"${admin_psql[@]}" -c "REVOKE EXECUTE ON FUNCTION marketplace_quota.try_hold(text) FROM control_writer" >/dev/null
+assert_wb_control_contract f "missing hold permission"
+expect_exact_validation_failure \
+  "healthcheck rejects missing control_writer hold permission" "" \
+  docker exec "$container" /usr/local/bin/position-db-healthcheck
+"${admin_psql[@]}" -c "GRANT EXECUTE ON FUNCTION marketplace_quota.try_hold(text) TO control_writer" >/dev/null
+
+# Reproduce the schema just before 060 on this disposable database only.
+"${admin_psql[@]}" --command "
+  DROP FUNCTION marketplace_quota.try_hold(text), marketplace_quota.release_hold(text,text);
+  ALTER TABLE marketplace_quota.departures DROP COLUMN hold_id, DROP COLUMN hold_until;
+  DELETE FROM mcp_runtime.schema_migrations
+  WHERE migration_id = '060_marketplace_quota_holds.sql';
+" >/dev/null
+assert_wb_control_contract f "pre-060 startup"
+expect_failure_containing \
+  "baseline of a pre-060 quota schema" \
+  "database schema does not match this image" \
+  docker exec "$container" /usr/local/bin/migrate-position-db --baseline-current
+baseline_skipped="$("${admin_psql[@]}" -Atq -c "
+  SELECT NOT EXISTS (SELECT FROM mcp_runtime.schema_migrations
+                     WHERE migration_id = '060_marketplace_quota_holds.sql')
+")"
+if [[ "$baseline_skipped" != t ]]; then
+  echo "refused baseline still recorded migration 060" >&2
+  exit 1
+fi
+docker exec "$container" /usr/local/bin/migrate-position-db >/dev/null
+docker exec "$container" /usr/local/bin/position-db-healthcheck
+assert_wb_control_contract t "post-060 startup"
+docker exec "$container" /usr/local/bin/migrate-position-db --baseline-current >/dev/null
+
+# Simulate the old image manifest. The runner must refuse this database
+# without changing its existing deadlines or its migration ledger.
+hold_migration=/opt/mcp-ozon/migrations/060_marketplace_quota_holds.sql
+docker exec --user root "$container" mv "$hold_migration" "$hold_migration.saved"
+expect_failure_containing \
+  "pre-060 image rollback" "database contains migrations unknown to this binary" \
+  docker exec "$container" /usr/local/bin/migrate-position-db
+docker exec --user root "$container" mv "$hold_migration.saved" "$hold_migration"
+docker exec "$container" /usr/local/bin/position-db-healthcheck
+if [[ "$("${admin_psql[@]}" -Atq -c "$deadline_query")" != "$old_deadline" ]]; then
+  echo "upgrade or rollback refusal changed an existing quota deadline" >&2
+  exit 1
+fi
+echo "Migration 060 verified with WB Control, including baseline and rollback refusal"
+
 # Durable oversized-response recovery must not lose coverage or bypass leases.
 "${admin_psql[@]}" --command "$(cat "$project_root/tests/wb_history_oversized.sql")" >/dev/null
 

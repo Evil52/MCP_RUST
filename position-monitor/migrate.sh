@@ -142,8 +142,10 @@ if [ "$mode" = "--baseline-current" ]; then
   fi
   create_ledger
   refuse_unknown_migrations
-  POSITION_DB_REQUIRE_MIGRATION_LEDGER=false \
-    /usr/local/bin/position-db-healthcheck
+  if ! POSITION_DB_REQUIRE_MIGRATION_LEDGER=false /usr/local/bin/position-db-healthcheck; then
+    echo "database schema does not match this image, refusing migration baseline" >&2
+    exit 1
+  fi
   for file in $migrations; do
     path="$migration_dir/$file"
     if [ ! -f "$path" ] || [ -L "$path" ]; then
