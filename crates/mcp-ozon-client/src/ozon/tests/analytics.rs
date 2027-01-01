@@ -217,7 +217,7 @@ async fn losing_the_claim_race_releases_both_network_permits() {
         let limiter = Arc::clone(&limiter);
         async move {
             let permits = client
-                .acquire_request_permits(&limiter, "/v1/rating/summary", true)
+                .acquire_request_permits(&limiter, "/v1/rating/summary", true, RetryOwner::Client)
                 .await
                 .unwrap();
             drop(permits);
@@ -293,8 +293,12 @@ async fn pacing_wait_does_not_reserve_the_last_network_permits() {
         .await
         .unwrap();
 
-    let mut paced_acquisition =
-        Box::pin(client.acquire_request_permits(&paced, "/v1/rating/summary", true));
+    let mut paced_acquisition = Box::pin(client.acquire_request_permits(
+        &paced,
+        "/v1/rating/summary",
+        true,
+        RetryOwner::Client,
+    ));
     std::future::poll_fn(|context| {
         assert!(matches!(
             paced_acquisition.as_mut().poll(context),

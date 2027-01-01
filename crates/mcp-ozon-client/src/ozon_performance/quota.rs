@@ -4,7 +4,10 @@ use reqwest::{Response, StatusCode};
 use tokio::sync::Mutex;
 
 use super::{AccountState, PerformanceClient, PerformanceError, TOKEN_FAILURE_COOLDOWN};
-use mcp_transport::marketplace_quota::{QuotaKey, SharedQuota};
+use mcp_transport::{
+    marketplace_quota::{QuotaKey, SharedQuota},
+    meter::Reservation,
+};
 
 // Match the shared-quota ceiling so malformed headers cannot disable a
 // credential indefinitely. The original response error retains the full delay.
@@ -69,16 +72,16 @@ impl PerformanceClient {
         self
     }
 
-    pub(super) async fn admit_api_request(
+    pub(super) async fn prepare_api_request(
         &self,
         state: &AccountState,
         route: &'static str,
-    ) -> Result<(), PerformanceError> {
+    ) -> Result<Reservation, PerformanceError> {
         state.api_cooldown.check().await?;
         let charge = self
             .budget
             .charge("performance", state.store.0.as_str(), route);
-        let receipt = if self.shared_quota.is_enabled() {
+        if self.shared_quota.is_enabled() {
             let key = QuotaKey::ozon_performance(&state.credentials.client_id, "api")?;
             match self
                 .shared_quota
@@ -95,16 +98,7 @@ impl PerformanceClient {
         } else {
             charge.prepare().await
         }
-        .ok_or(PerformanceError::BudgetDenied)?;
-        // A sibling may have been throttled while the charge was being saved.
-        if let Err(veto) = state.api_cooldown.check().await {
-            if !receipt.cancel_before_send().await {
-                return Err(PerformanceError::BudgetDenied);
-            }
-            return Err(veto);
-        }
-        drop(receipt);
-        Ok(())
+        .ok_or(PerformanceError::BudgetDenied)
     }
 
     pub(super) async fn admit_shared_request(

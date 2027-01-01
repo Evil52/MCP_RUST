@@ -836,7 +836,18 @@ impl PerformanceClient {
                 drop(permits);
                 continue;
             };
-            self.admit_api_request(state, route.label).await?;
+            let receipt = self.prepare_api_request(state, route.label).await?;
+            // A sibling may have been throttled while the charge was being
+            // saved. A confirmed local veto no longer needs network capacity.
+            if let Err(veto) = state.api_cooldown.check().await {
+                drop(slot);
+                drop(permits);
+                if !receipt.cancel_before_send().await {
+                    return Err(PerformanceError::BudgetDenied);
+                }
+                return Err(veto);
+            }
+            drop(receipt);
             *slot = Instant::now() + self.interval;
             drop(slot);
             let response = request

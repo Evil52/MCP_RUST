@@ -139,7 +139,6 @@ mod tests {
         .await
         .expect("durable retry owner must receive the cooldown immediately")
         .unwrap_err();
-        // The limiter uses std::time::Instant even while the Tokio clock is paused.
         let after = limiter.ready_in_for(ANALYTICS_DATA_PATH).await;
         assert!(matches!(error, OzonError::LocalRateLimited { retry_after }
             if (after..=before).contains(&retry_after)));

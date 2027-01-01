@@ -6,6 +6,8 @@ use thiserror::Error;
 pub enum OzonReportSourceError {
     #[error("collection quota requires a pause")]
     RetryAfter { seconds: u64 },
+    #[error("Ozon daily-report source request failed")]
+    ServerRetryAfter { seconds: u64 },
     #[error(transparent)]
     Checkpoint(#[from] CheckpointError),
     #[error("Ozon daily-report source request failed")]
@@ -36,7 +38,7 @@ impl OzonReportSourceError {
         crate::reporting::SourceFailure {
             code: self.code(),
             retry_after: match self {
-                Self::RetryAfter { seconds } => Some(*seconds),
+                Self::RetryAfter { seconds } | Self::ServerRetryAfter { seconds } => Some(*seconds),
                 _ => None,
             },
         }
@@ -46,6 +48,7 @@ impl OzonReportSourceError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::RetryAfter { .. } => "rate_limited",
+            Self::ServerRetryAfter { .. } => OzonErrorKind::Server.code(),
             Self::Checkpoint(error) => error.code(),
             Self::Upstream(kind) => kind.code(),
             Self::Transport => "transport_error",
@@ -74,6 +77,13 @@ impl OzonReportSourceError {
 
 pub(super) fn source_failure(error: &OzonError) -> OzonReportSourceError {
     match error {
+        OzonError::Server {
+            status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            retry_after: Some(delay),
+            ..
+        } => OzonReportSourceError::ServerRetryAfter {
+            seconds: crate::reporting::checkpoint::delay_seconds(*delay),
+        },
         OzonError::RateLimited {
             retry_after,
             local_cooldown,

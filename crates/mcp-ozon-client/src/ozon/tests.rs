@@ -2,6 +2,7 @@ mod analytics;
 mod concurrency;
 mod contracts;
 mod diagnostics;
+mod finance;
 mod quota;
 mod retries;
 use std::fmt::Write as _;

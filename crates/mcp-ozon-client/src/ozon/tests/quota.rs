@@ -16,7 +16,7 @@ async fn analytics_followers_keep_their_own_deadlines() {
         (AnalyticsPacingMode::Queue, ANALYTICS_QUEUED_RETRY_BUDGET),
     ] {
         let budget = client.request_deadline + allowance;
-        let started = TokioInstant::now();
+        let started = Instant::now();
         let result = tokio::time::timeout(
             budget + Duration::from_secs(1),
             client.post_with_analytics_pacing(&store, ANALYTICS_DATA_PATH, &payload, mode),
@@ -44,7 +44,7 @@ async fn analytics_leader_failure_does_not_restart_the_followers_budget() {
         .lock()
         .await;
     let budget = client.request_deadline + ANALYTICS_QUEUED_RETRY_BUDGET;
-    let started = TokioInstant::now();
+    let started = Instant::now();
     let (result, ()) = tokio::join!(
         client.post_queued(&store, ANALYTICS_DATA_PATH, payload),
         async {

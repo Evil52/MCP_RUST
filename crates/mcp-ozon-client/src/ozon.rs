@@ -13,11 +13,7 @@ mod checkpoint;
 mod quota;
 use analytics_cache::AnalyticsCache;
 
-use std::{
-    collections::BTreeMap,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
 use reqwest::{
@@ -27,7 +23,7 @@ use reqwest::{
 use serde_json::Value;
 use tokio::{
     sync::{Mutex, Semaphore, SemaphorePermit},
-    time::{Instant as TokioInstant, sleep, timeout_at},
+    time::{Instant, sleep, timeout_at},
 };
 
 use mcp_marketplace_types::{StoreCredentials, StoreId};
@@ -64,9 +60,8 @@ const FINANCE_ACCRUAL_RETRY_ALLOWANCE: Duration = Duration::from_secs(60);
 const BASE_RETRY_DELAY: Duration = Duration::from_millis(100);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_TOTAL_RETRY_OVERHEAD: Duration = Duration::from_secs(5);
-// Ozon retries inside a five-second total overhead budget, so its ceiling is
-// far below the Wildberries one. The shared policy keeps that difference
-// explicit instead of implying it through module constants.
+// Five seconds is the ordinary ceiling. Only the two accrual reads with
+// extra deadline allowance accept a longer vendor-directed delay.
 const RETRY_POLICY: RetryPolicy = RetryPolicy::new(MAX_ATTEMPTS, BASE_RETRY_DELAY, MAX_RETRY_DELAY);
 const MAX_REQUEST_ID_BYTES: usize = 128;
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
@@ -446,12 +441,9 @@ impl OzonClient {
         let pacing_allowance = match (path, pacing_mode) {
             (ANALYTICS_DATA_PATH, AnalyticsPacingMode::FailFast) => ANALYTICS_REQUEST_INTERVAL,
             (ANALYTICS_DATA_PATH, AnalyticsPacingMode::Queue) => ANALYTICS_QUEUED_RETRY_BUDGET,
-            ("/v1/finance/accrual/types" | "/v1/finance/accrual/by-day", _) => {
-                FINANCE_ACCRUAL_RETRY_ALLOWANCE
-            }
-            _ => Duration::ZERO,
+            _ => accrual_retry_allowance(path).unwrap_or_default(),
         };
-        let deadline = TokioInstant::now() + self.request_deadline.saturating_add(pacing_allowance);
+        let deadline = Instant::now() + self.request_deadline.saturating_add(pacing_allowance);
         let pending = if path == ANALYTICS_DATA_PATH && !self.grants.contains_key(store) {
             let key = analytics_cache::key(store, payload);
             let lookup = timeout_at(deadline, self.analytics_cache.lookup(&key))
@@ -479,7 +471,7 @@ impl OzonClient {
         store: &StoreId,
         path: &'static str,
         payload: Option<&Value>,
-        deadline: TokioInstant,
+        deadline: Instant,
         pacing_mode: AnalyticsPacingMode,
     ) -> Result<Value, OzonError> {
         let credentials = self
@@ -554,6 +546,7 @@ impl OzonClient {
         limiter: &'a RateLimiter,
         path: &str,
         queue_analytics: bool,
+        retry_owner: RetryOwner,
     ) -> Result<
         (
             (SemaphorePermit<'a>, SemaphorePermit<'a>),
@@ -564,7 +557,11 @@ impl OzonClient {
         loop {
             let wait = limiter.ready_in_for(path).await;
             if !wait.is_zero() {
-                if (path == ANALYTICS_DATA_PATH || policy::is_search_path(path)) && !queue_analytics
+                // Durable jobs can defer a page without occupying its lease.
+                // Keep the ordinary 20 ms inter-request spacing in the client.
+                if (retry_owner == RetryOwner::Checkpoint && wait > MIN_REQUEST_INTERVAL)
+                    || ((path == ANALYTICS_DATA_PATH || policy::is_search_path(path))
+                        && !queue_analytics)
                 {
                     return Err(OzonError::LocalRateLimited { retry_after: wait });
                 }
@@ -596,6 +593,14 @@ impl OzonClient {
     }
 }
 
+fn accrual_retry_allowance(path: &str) -> Option<Duration> {
+    matches!(
+        path,
+        "/v1/finance/accrual/types" | "/v1/finance/accrual/by-day"
+    )
+    .then_some(FINANCE_ACCRUAL_RETRY_ALLOWANCE)
+}
+
 fn retry_plan(
     path: &str,
     status: StatusCode,
@@ -613,9 +618,10 @@ fn retry_plan(
         return None;
     }
 
+    let ceiling = accrual_retry_allowance(path).unwrap_or(RETRY_POLICY.max_delay());
     let retry_after = match retry_after {
         ParsedRetryAfter::Absent => None,
-        ParsedRetryAfter::Valid(delay) if delay <= RETRY_POLICY.max_delay() => Some(delay),
+        ParsedRetryAfter::Valid(delay) if delay <= ceiling => Some(delay),
         ParsedRetryAfter::Valid(_) | ParsedRetryAfter::Invalid => return None,
     };
     let kind = if status == StatusCode::TOO_MANY_REQUESTS {
@@ -643,20 +649,6 @@ fn analytics_queued_retry_plan(
     retry_after
         .filter(|delay| *delay <= ANALYTICS_QUEUED_RETRY_BUDGET)
         .map(|delay| (delay, OzonErrorKind::RateLimited))
-}
-
-/// A valid bounded Retry-After is a shared Client-Id quota signal even when
-/// the current operation has exhausted its own retry budget. Missing, invalid,
-/// and deliberately over-limit values keep the existing local retry policy.
-fn shared_retry_cooldown(status: StatusCode, retry_after: ParsedRetryAfter) -> Option<Duration> {
-    match retry_after {
-        ParsedRetryAfter::Valid(delay)
-            if is_retriable(status) && delay <= RETRY_POLICY.max_delay() =>
-        {
-            Some(delay)
-        }
-        ParsedRetryAfter::Absent | ParsedRetryAfter::Valid(_) | ParsedRetryAfter::Invalid => None,
-    }
 }
 
 async fn decode_response(
@@ -762,6 +754,7 @@ fn classify_http_error(
         status if status.is_server_error() => OzonError::Server {
             status,
             request_id,
+            retry_after,
             body,
         },
         status => OzonError::Api {

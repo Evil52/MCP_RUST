@@ -75,7 +75,7 @@ struct Binding {
     key: String,
     storage: Arc<dyn TokenStore>,
     pending: Mutex<Option<(Zeroizing<String>, Instant)>>,
-    rotation: tokio::sync::Mutex<()>,
+    rotation: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// One tenant's authorization for one seller. Clones serialize code exchange,
@@ -186,7 +186,7 @@ impl OAuthApp {
             key,
             storage,
             pending: Mutex::new(None),
-            rotation: tokio::sync::Mutex::new(()),
+            rotation: Arc::default(),
         })))
     }
 }
@@ -239,18 +239,20 @@ impl SellerGrant {
     }
 
     pub async fn exchange(&self, state: &str, code: &str) -> Result<(), OAuthError> {
-        let _rotation = self.0.rotation.lock().await;
+        let rotation = self.lock_rotation().await;
         self.consume_state(state)?;
         if !valid_value(code) {
             return Err(OAuthError::Exchange);
         }
-        self.issue(token::Exchange::Code(code)).await.map(|_| ())
+        self.issue(rotation, token::Exchange::Code(code))
+            .await
+            .map(drop)
     }
 
     /// Local disconnect. The seller also revokes the app in Ozon Seller.
     pub async fn revoke(&self) -> Result<(), OAuthError> {
-        let _rotation = self.0.rotation.lock().await;
+        let rotation = self.lock_rotation().await;
         *self.0.pending.lock().map_err(|_| OAuthError::State)? = None;
-        self.0.storage.save(&self.0.key, None)
+        self.persist(rotation, None).await.map(drop)
     }
 }
