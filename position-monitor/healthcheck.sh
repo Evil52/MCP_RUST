@@ -1811,23 +1811,25 @@ SELECT
         FROM pg_roles
         WHERE rolname = 'position_reader'
     )
+-- An SQL OR still resolves relations during parsing. Exclude the ledger
+-- reference in psql only for the explicit pre-ledger schema check.
+\if :require_migration_ledger
     AND (
-        :'require_migration_ledger' = 'false'
-        OR (
-            to_regclass('mcp_runtime.schema_migrations') IS NOT NULL
-            AND NOT EXISTS (
-                SELECT 1
-                FROM (VALUES :expected_migrations) AS expected(migration_id, sha256)
-                FULL OUTER JOIN mcp_runtime.schema_migrations AS recorded
-                    USING (migration_id)
-                WHERE expected.migration_id IS NULL
-                    OR recorded.migration_id IS NULL
-                    OR recorded.sha256::text IS DISTINCT FROM expected.sha256
-                    OR recorded.state IS DISTINCT FROM 'applied'
-                    OR recorded.applied_at IS NULL
-            )
+        to_regclass('mcp_runtime.schema_migrations') IS NOT NULL
+        AND NOT EXISTS (
+            SELECT 1
+            FROM (VALUES :expected_migrations) AS expected(migration_id, sha256)
+            FULL OUTER JOIN mcp_runtime.schema_migrations AS recorded
+                USING (migration_id)
+            WHERE expected.migration_id IS NULL
+                OR recorded.migration_id IS NULL
+                OR recorded.sha256::text IS DISTINCT FROM expected.sha256
+                OR recorded.state IS DISTINCT FROM 'applied'
+                OR recorded.applied_at IS NULL
         )
-    );
+    )
+\endif
+;
 SQL
 } 2>/dev/null)"
 

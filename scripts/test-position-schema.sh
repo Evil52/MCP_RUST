@@ -827,10 +827,31 @@ if [[ "$baseline_skipped" != t ]]; then
   echo "refused baseline still recorded migration 060" >&2
   exit 1
 fi
+# A rejected first-time baseline must leave a legacy database ledgerless.
+# Otherwise the next normal run could replay migrations on a populated schema.
+"${admin_psql[@]}" -c "ALTER TABLE mcp_runtime.schema_migrations RENAME TO saved_ledger" >/dev/null
+expect_failure_containing \
+  "first baseline of a pre-060 quota schema" \
+  "database schema does not match this image" \
+  docker exec "$container" /usr/local/bin/migrate-position-db --baseline-current
+if [[ "$("${admin_psql[@]}" -Atq -c "SELECT to_regclass('mcp_runtime.schema_migrations') IS NULL")" != t ]]; then
+  echo "refused first baseline created a migration ledger" >&2
+  exit 1
+fi
+expect_failure_containing \
+  "normal migration after failed first baseline" \
+  "existing schema has no migration ledger" \
+  docker exec "$container" /usr/local/bin/migrate-position-db
+"${admin_psql[@]}" -c "ALTER TABLE mcp_runtime.saved_ledger RENAME TO schema_migrations" >/dev/null
+
 docker exec "$container" /usr/local/bin/migrate-position-db >/dev/null
 docker exec "$container" /usr/local/bin/position-db-healthcheck
 assert_wb_control_contract t "post-060 startup"
+
+# A matching pre-ledger deployment can still initialize the full ledger.
+"${admin_psql[@]}" -c "ALTER TABLE mcp_runtime.schema_migrations RENAME TO applied_ledger" >/dev/null
 docker exec "$container" /usr/local/bin/migrate-position-db --baseline-current >/dev/null
+docker exec "$container" /usr/local/bin/position-db-healthcheck
 
 # Simulate the old image manifest. The runner must refuse this database
 # without changing its existing deadlines or its migration ledger.

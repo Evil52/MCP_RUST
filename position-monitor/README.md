@@ -341,8 +341,9 @@ for migration 060. Keep all clients paused until both checks pass.
 For an installation that predates the ledger, first confirm the recovery
 point and identify the exact schema revision. Only a matching ledger-capable
 image may run `migrate-position-db --baseline-current` once. The command records
-the image's migration checksums without applying any SQL. If the deployed
-schema cannot be matched, stop and review the recovery plan. Do not mark
+the image's migration checksums without replaying migration SQL files and
+then runs `003_roles.sh` to reconcile roles. If the deployed schema cannot be
+matched, stop and review the recovery plan. Do not mark
 pending migrations applied or edit the ledger by hand.
 
 The authenticated database healthcheck compares the exact migration ids and
@@ -376,18 +377,10 @@ migrations create no scheduler and send no email. The reconciliation migration
 does not infer a provider outcome: it only gives the restricted report worker
 an append-only, exact-attempt path after an operator has checked Gmail.
 
-After all migrations commit, rebuild and recreate only `position-db` to install
-the matching authenticated healthcheck, while retaining the named volume. The
-explicit healthcheck invocation must succeed before the MCP reporting reader is
-enabled:
-
-```bash
-docker compose --env-file .position.env -f compose.position.yaml build position-db
-docker compose --env-file .position.env -f compose.position.yaml up -d \
-  --no-deps --force-recreate --wait position-db
-docker compose --env-file .position.env -f compose.position.yaml exec -T position-db \
-  /usr/local/bin/position-db-healthcheck
-```
+Keep the verified database image and existing named volume in place. The
+[coordinated upgrade](../docs/marketplace-shared-quotas.md#upgrade-and-rollback)
+runs the authenticated healthcheck from that image and the WB Control
+contract check before any client restarts.
 
 Only after this database-first gate succeeds may the deployment secrets
 `MCP_REPORTING_DATABASE_URL` for `position_reader` and

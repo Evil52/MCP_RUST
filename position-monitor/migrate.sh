@@ -140,12 +140,14 @@ if [ "$mode" = "--baseline-current" ]; then
     echo "cannot baseline an empty database; run the normal migrator" >&2
     exit 1
   fi
-  create_ledger
-  refuse_unknown_migrations
+  # The normal migrator uses ledger presence to distinguish legacy schemas.
+  # Preserve that signal when the installed schema fails validation.
   if ! POSITION_DB_REQUIRE_MIGRATION_LEDGER=false /usr/local/bin/position-db-healthcheck; then
     echo "database schema does not match this image, refusing migration baseline" >&2
     exit 1
   fi
+  create_ledger
+  refuse_unknown_migrations
   for file in $migrations; do
     path="$migration_dir/$file"
     if [ ! -f "$path" ] || [ -L "$path" ]; then
