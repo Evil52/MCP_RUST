@@ -41,17 +41,23 @@ fn all_tools_have_truthful_annotations_and_descriptions() {
     assert!(tools.len() >= 10);
     for tool in tools {
         assert!(!tool.description.as_deref().unwrap_or_default().is_empty());
+        let creates_wb_export = tool.name == "wb_stock_history_create";
         assert_eq!(
             tool.annotations
                 .as_ref()
                 .and_then(|annotations| annotations.read_only_hint),
-            Some(!REPORT_REFRESH_WRITE_TOOLS.contains(&tool.name.as_ref())),
+            Some(!creates_wb_export && !REPORT_REFRESH_WRITE_TOOLS.contains(&tool.name.as_ref())),
             "{} has an incorrect read-only annotation",
             tool.name
         );
         let annotations = tool.annotations.as_ref().unwrap();
         assert_eq!(annotations.destructive_hint, Some(false), "{}", tool.name);
-        assert_eq!(annotations.idempotent_hint, Some(true), "{}", tool.name);
+        assert_eq!(
+            annotations.idempotent_hint,
+            Some(!creates_wb_export),
+            "{}",
+            tool.name
+        );
         assert_eq!(
             annotations.open_world_hint,
             Some(!INTERNAL_REPORTING_TOOLS.contains(&tool.name.as_ref())),

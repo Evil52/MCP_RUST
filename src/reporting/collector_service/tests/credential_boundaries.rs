@@ -19,7 +19,8 @@ fn recording_secret_lookup<'a>(
 
 #[test]
 fn explicit_ozon_dry_run_resolves_only_the_policy_scoped_read_bindings() {
-    let disabled = config(&entries()).unwrap();
+    let (_root, disabled_entries) = entries();
+    let disabled = config(&disabled_entries).unwrap();
     let rejected_keys = std::cell::RefCell::new(Vec::new());
     let mut no_secrets = recording_secret_lookup(&rejected_keys, &[]);
     let ozon_claim = claim("ozon", crate::reporting::snapshot::Marketplace::Ozon);
@@ -29,7 +30,7 @@ fn explicit_ozon_dry_run_resolves_only_the_policy_scoped_read_bindings() {
             .is_err()
     );
 
-    let mut values = entries();
+    let (root, mut values) = entries();
     values.push((MODE_ENV, "ozon_dry_run".to_owned()));
     let mut startup_keys = Vec::new();
     let dry_run = ReportCollectorConfig::from_lookup(&mut |key| {
@@ -78,6 +79,7 @@ fn explicit_ozon_dry_run_resolves_only_the_policy_scoped_read_bindings() {
     );
 
     let mixed_policy = file(
+        &root,
         "mixed-policy",
         r#"{"version":1,"enabled":false,"timezone":"Asia/Yekaterinburg","sender_email_env":"SENDER","audiences":[{"id":"owner","email_env":"OWNER","managers":[{"actor_id":"diana","account_ids":["ozon"]},{"actor_id":"wb","account_ids":["wb"]}]}]}"#,
     );
@@ -129,7 +131,7 @@ fn explicit_ozon_dry_run_resolves_only_the_policy_scoped_read_bindings() {
 
 #[test]
 fn report_collector_rejects_the_dedicated_control_performance_identity() {
-    let mut values = entries();
+    let (_root, mut values) = entries();
     let registry_path = PathBuf::from(&values[1].1);
     let mut registry: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
@@ -163,7 +165,7 @@ fn report_collector_rejects_the_dedicated_control_performance_identity() {
 
 #[test]
 fn report_collector_rejects_another_accounts_control_performance_identity() {
-    let mut values = entries();
+    let (_root, mut values) = entries();
     let registry_path = PathBuf::from(&values[1].1);
     let mut registry: serde_json::Value =
         serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
@@ -221,11 +223,12 @@ fn report_collector_rejects_another_accounts_control_performance_identity() {
 fn explicit_wb_dry_run_resolves_only_policy_scoped_personal_token() {
     let rejected_keys = std::cell::RefCell::new(Vec::new());
     let mut no_secrets = recording_secret_lookup(&rejected_keys, &[]);
+    let (root, mut values) = entries();
     let mixed_policy = file(
+        &root,
         "wb-policy",
         r#"{"version":1,"enabled":false,"timezone":"Asia/Yekaterinburg","sender_email_env":"SENDER","audiences":[{"id":"owner","email_env":"OWNER","managers":[{"actor_id":"diana","account_ids":["ozon"]},{"actor_id":"wb","account_ids":["wb"]}]}]}"#,
     );
-    let mut values = entries();
     values[2] = (POLICY_PATH_ENV, mixed_policy.display().to_string());
     values.push((MODE_ENV, "wb_dry_run".to_owned()));
     let dry_run = config(&values).unwrap();
@@ -266,7 +269,8 @@ fn explicit_wb_dry_run_resolves_only_policy_scoped_personal_token() {
             .is_err()
     );
 
-    let disabled = config(&entries()).unwrap();
+    let (_root, disabled_entries) = entries();
+    let disabled = config(&disabled_entries).unwrap();
     assert!(
         disabled
             .resolve_wb_dry_run(&wb_claim, &mut no_secrets)
@@ -282,22 +286,23 @@ fn explicit_wb_dry_run_resolves_only_policy_scoped_personal_token() {
 fn dry_runs_can_resolve_only_the_claimed_account_from_a_credential_directory() {
     let rejected_keys = std::cell::RefCell::new(Vec::new());
     let mut no_secrets = recording_secret_lookup(&rejected_keys, &[]);
+    let (root, mut values) = entries();
     let mixed_policy = file(
+        &root,
         "directory-canary-policy",
         r#"{"version":1,"enabled":false,"timezone":"Asia/Yekaterinburg","sender_email_env":"SENDER","audiences":[{"id":"owner","email_env":"OWNER","managers":[{"actor_id":"diana","account_ids":["ozon"]},{"actor_id":"wb","account_ids":["wb"]}]}]}"#,
     );
-    let credential_directory = directory("canary-credentials");
+    let credential_directory = directory(&root, "canary-credentials");
     for (name, value) in [
-        ("ID", "client-id".to_owned()),
-        ("KEY", "api-key".to_owned()),
-        ("PERF_ID", "performance-client-id".to_owned()),
-        ("PERF_SECRET", "performance-client-secret".to_owned()),
-        ("WB_TOKEN", personal_wb_token()),
+        ("ID", "client-id"),
+        ("KEY", "api-key"),
+        ("PERF_ID", "performance-client-id"),
+        ("PERF_SECRET", "performance-client-secret"),
     ] {
-        fs::write(credential_directory.join(name), value).unwrap();
+        file(&credential_directory, name, value);
     }
+    file(&credential_directory, "WB_TOKEN", &personal_wb_token());
 
-    let mut values = entries();
     values[2] = (POLICY_PATH_ENV, mixed_policy.display().to_string());
     values.extend([
         (MODE_ENV, "ozon_dry_run".to_owned()),

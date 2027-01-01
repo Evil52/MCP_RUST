@@ -10,9 +10,13 @@ use super::{
     read_quota_error, transport_failure_outcome,
 };
 
+use reqwest::RequestBuilder;
 use tokio::sync::SemaphorePermit;
 use tokio::time::sleep;
 
+const BUDGET_DENIED: WbError = WbError::InvalidArguments {
+    field: "wb_budget_denied",
+};
 const SHORT_SHARED_QUOTA_WAIT: Duration = Duration::from_millis(500);
 const SHARED_QUOTA_WAIT_MARGIN: Duration = Duration::from_millis(5);
 const MAX_SHORT_SHARED_QUOTA_RETRIES: usize = 3;
@@ -85,12 +89,13 @@ impl WbClient {
         .await
     }
 
-    async fn acquire_request_permits<'a>(
+    async fn prepare_attempt<'a>(
         &'a self,
         context: AttemptContext<'a>,
         retry: bool,
         quota_key: Option<&QuotaKey>,
-    ) -> Result<(SemaphorePermit<'a>, SemaphorePermit<'a>), WbError> {
+        request: RequestBuilder,
+    ) -> Result<(RequestBuilder, SemaphorePermit<'a>, SemaphorePermit<'a>), WbError> {
         let limiter = context.limiter;
         let request_class = context.request_class;
         let token = &self
@@ -128,13 +133,18 @@ impl WbClient {
                 .try_acquire()
                 .map_err(|_| WbError::Overloaded)?;
 
-            if let Some(key) = quota_key {
+            let charge = self.budget.charge("wb", context.account, context.endpoint);
+            let receipt = if let Some(key) = quota_key {
                 let shared_interval = ClientPolicy::production(self.logical_timeout)
                     .recent_interval(request_class, token);
                 let shared_interval =
                     self.access_interval(context.account, request_class, shared_interval);
-                match self.shared_quota.admit(key, shared_interval).await {
-                    Ok(()) => {}
+                match self
+                    .shared_quota
+                    .prepare_metered(&[(key, shared_interval)], charge)
+                    .await
+                {
+                    Ok(receipt) => receipt,
                     Err(QuotaError::Limited { retry_after })
                         if retry_after <= SHORT_SHARED_QUOTA_WAIT
                             && short_quota_retries < MAX_SHORT_SHARED_QUOTA_RETRIES =>
@@ -150,13 +160,27 @@ impl WbClient {
                     }
                     Err(error) => return Err(read_quota_error(error)),
                 }
+            } else {
+                charge.prepare().await
             }
-
-            // No await between successful shared admission and the local
-            // commit. A denied attempt never spends the local interval.
+            .ok_or(BUDGET_DENIED)?;
+            // Access may expire during the durable write or pacing wait. A
+            // confirmed veto frees the local gate and reverses only this charge.
+            let request = match self.authorize_attempt(context.account, request) {
+                Ok(request) => request,
+                Err(error) => {
+                    drop((next, token_permit, global_permit));
+                    return Err(if receipt.cancel_before_send().await {
+                        error
+                    } else {
+                        BUDGET_DENIED
+                    });
+                }
+            };
+            drop(receipt);
             *next = Instant::now() + interval;
             drop(next);
-            return Ok((global_permit, token_permit));
+            return Ok((request, global_permit, token_permit));
         }
     }
 
@@ -167,9 +191,6 @@ impl WbClient {
         retry: bool,
     ) -> Result<AttemptOutcome, WbError> {
         let quota_key = self.shared_quota_key(context)?;
-        let (_global_permit, _token_permit) = self
-            .acquire_request_permits(context, retry, quota_key.as_ref())
-            .await?;
         let mut request = self
             .http
             .request(context.method.clone(), context.url)
@@ -178,16 +199,9 @@ impl WbClient {
             request = request.json(payload);
         }
 
-        if !self
-            .budget
-            .reserve("wb", context.account, context.endpoint)
-            .await
-        {
-            return Err(WbError::InvalidArguments {
-                field: "wb_budget_denied",
-            });
-        }
-        let request = self.authorize_attempt(context.account, request)?;
+        let (request, _global_permit, _token_permit) = self
+            .prepare_attempt(context, retry, quota_key.as_ref(), request)
+            .await?;
         let started = Instant::now();
         match request.send().await {
             Ok(response) => {

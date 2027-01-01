@@ -25,7 +25,7 @@ cargo deny check
 trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --skip-dirs target .
 ```
 
-Для проверки перед выпуском используйте [полный набор CI](.github/workflows/ci.yml). В нём отдельно проверяются [секреты и зависимости](.github/actions/security/action.yml), исходный код и [собранные контейнеры](.github/actions/docker/action.yml). Сохраняйте отчёты Semgrep, CodeQL и SonarQube для ревью.
+Для проверки перед выпуском используйте [полный набор CI](.github/workflows/ci.yml). Задание `Dependency security` проверяет секреты и зависимости. Задание `Hardened container` проверяет [собранные образы](scripts/ci-images.sh) и [работу контейнера](scripts/test-hardened-container.sh). Сохраняйте отчёты Semgrep, CodeQL и SonarQube для ревью.
 
 Для инфраструктурных изменений запустите `actionlint` и ShellCheck. Для Redis запустите `bash scripts/test-private-redis.sh`, для MCP используйте [изолированный стенд нагрузки](docs/performance.md).
 

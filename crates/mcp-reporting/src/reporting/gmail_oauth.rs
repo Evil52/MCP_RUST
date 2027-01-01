@@ -298,7 +298,6 @@ async fn parse_token_response(
 mod tests {
     use std::{
         future::IntoFuture,
-        sync::atomic::{AtomicU64, Ordering},
         sync::{Arc, Mutex},
     };
 
@@ -314,27 +313,16 @@ mod tests {
 
     use super::*;
 
-    static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+    use crate::test_support::{gmail_directory, private_tempdir};
+
     type SeenRequests = Arc<Mutex<Vec<(HeaderMap, Vec<u8>)>>>;
 
-    fn credential_directory() -> PathBuf {
-        let directory = std::env::temp_dir().join(format!(
-            "mcp-ozon-gmail-oauth-{}-{}",
-            std::process::id(),
-            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&directory).unwrap();
-        set_mode(&directory, 0o700);
-        for (name, value) in [
+    fn credential_directory() -> tempfile::TempDir {
+        gmail_directory([
             (CLIENT_ID_FILE, "client+id.apps.googleusercontent.com\n"),
             (CLIENT_SECRET_FILE, "client/secret\r\n"),
             (REFRESH_TOKEN_FILE, "refresh_token-value\n"),
-        ] {
-            let path = directory.join(name);
-            fs::write(&path, value).unwrap();
-            set_mode(&path, 0o600);
-        }
-        directory
+        ])
     }
 
     #[cfg(unix)]
@@ -343,9 +331,6 @@ mod tests {
 
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
-
-    #[cfg(not(unix))]
-    fn set_mode(_path: &Path, _mode: u32) {}
 
     #[derive(Clone)]
     struct MockState {
@@ -395,7 +380,6 @@ mod tests {
         for secret in ["client+id", "client/secret", "refresh_token-value"] {
             assert!(!debug.contains(secret));
         }
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -407,11 +391,10 @@ mod tests {
             Whitespace,
             NonUtf8,
             Oversized,
-            PublicDirectory,
-            PublicFile,
         }
 
-        let missing = std::env::temp_dir().join("mcp-ozon-gmail-oauth-missing");
+        let dir = private_tempdir();
+        let missing = dir.path().join("missing");
         assert_eq!(
             GmailOAuthCredentials::load(missing),
             Err(GmailCredentialError::InvalidDirectory)
@@ -423,10 +406,9 @@ mod tests {
             Mutation::Whitespace,
             Mutation::NonUtf8,
             Mutation::Oversized,
-            Mutation::PublicDirectory,
-            Mutation::PublicFile,
         ] {
-            let directory = credential_directory();
+            let dir = credential_directory();
+            let directory = dir.path();
             match mutation {
                 Mutation::ExtraFile => fs::write(directory.join("extra"), "x").unwrap(),
                 Mutation::MissingFile => fs::remove_file(directory.join(CLIENT_ID_FILE)).unwrap(),
@@ -440,16 +422,26 @@ mod tests {
                     "x".repeat(MAX_CLIENT_SECRET_BYTES + 1),
                 )
                 .unwrap(),
-                Mutation::PublicDirectory => {
-                    set_mode(&directory, 0o755);
-                }
-                Mutation::PublicFile => {
-                    set_mode(&directory.join(REFRESH_TOKEN_FILE), 0o644);
-                }
             }
-            assert!(GmailOAuthCredentials::load(&directory).is_err());
-            fs::remove_dir_all(directory).unwrap();
+            assert!(GmailOAuthCredentials::load(directory).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn credentials_reject_public_directory_and_token_file() {
+        let directory = credential_directory();
+        set_mode(directory.path(), 0o755);
+        assert_eq!(
+            GmailOAuthCredentials::load(directory),
+            Err(GmailCredentialError::InvalidDirectory)
+        );
+        let directory = credential_directory();
+        set_mode(&directory.path().join(REFRESH_TOKEN_FILE), 0o644);
+        assert_eq!(
+            GmailOAuthCredentials::load(directory),
+            Err(GmailCredentialError::InvalidFile)
+        );
     }
 
     #[tokio::test]
@@ -501,7 +493,6 @@ mod tests {
             "token-without-scope"
         );
         task.abort();
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
@@ -534,7 +525,6 @@ mod tests {
                 .await,
             Err(GmailOAuthError::Unavailable)
         );
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
@@ -560,7 +550,6 @@ mod tests {
             );
             task.abort();
         }
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

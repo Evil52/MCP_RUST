@@ -196,12 +196,10 @@ const fn map_send_error(error: GmailSendError) -> GmailDeliveryError {
 mod tests {
     use std::{
         collections::VecDeque,
-        fs,
         future::IntoFuture,
-        path::{Path, PathBuf},
         sync::{
             Mutex,
-            atomic::{AtomicU64, AtomicUsize, Ordering},
+            atomic::{AtomicUsize, Ordering},
         },
     };
 
@@ -211,12 +209,10 @@ mod tests {
 
     use crate::{
         reporting::{ReportKey, ReportKind, outbox::ArtifactIdentity, policy::DailyReportPolicy},
-        test_support::MailRegistry,
+        test_support::{MailRegistry, gmail_directory},
     };
 
     use super::*;
-
-    static NEXT_CREDENTIAL_DIRECTORY: AtomicU64 = AtomicU64::new(1);
 
     struct FakeOAuth {
         results: Mutex<VecDeque<Result<GmailAccessToken, GmailOAuthError>>>,
@@ -284,36 +280,14 @@ mod tests {
         .unwrap()
     }
 
-    fn credentials() -> (PathBuf, GmailOAuthCredentials) {
-        let directory = std::env::temp_dir().join(format!(
-            "mcp-ozon-delivery-oauth-{}-{}",
-            std::process::id(),
-            NEXT_CREDENTIAL_DIRECTORY.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&directory).unwrap();
-        set_mode(&directory, 0o700);
-        for (name, value) in [
+    fn credentials() -> GmailOAuthCredentials {
+        let directory = gmail_directory([
             ("client_id", "client-id"),
             ("client_secret", "client-secret"),
             ("refresh_token", "refresh-token"),
-        ] {
-            let path = directory.join(name);
-            fs::write(&path, value).unwrap();
-            set_mode(&path, 0o600);
-        }
-        let credentials = GmailOAuthCredentials::load(&directory).unwrap();
-        (directory, credentials)
+        ]);
+        GmailOAuthCredentials::load(directory).unwrap()
     }
-
-    #[cfg(unix)]
-    fn set_mode(path: &Path, mode: u32) {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    #[cfg(not(unix))]
-    fn set_mode(_path: &Path, _mode: u32) {}
 
     fn claim(recipient_id: &str) -> ClaimedDelivery {
         ClaimedDelivery {
@@ -361,7 +335,7 @@ mod tests {
             provider_message_id: "message-1".to_owned(),
         }));
         let service = GmailDeliveryService::for_test(oauth.clone(), messages.clone());
-        let (directory, credentials) = credentials();
+        let credentials = credentials();
         let token = service.authorize(&credentials).await.unwrap();
         assert_eq!(messages.calls.load(Ordering::Relaxed), 0);
         let receipt = service
@@ -382,7 +356,6 @@ mod tests {
             format!("{service:?}"),
             "GmailDeliveryService { transport: \"fixed-mail-egress\" }"
         );
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
@@ -401,7 +374,7 @@ mod tests {
             oauth: Arc::new(GmailOAuthClient::for_test(&token_url)),
             messages: Arc::new(GmailClient::for_test(&send_url)),
         };
-        let (directory, credentials) = credentials();
+        let credentials = credentials();
         let token = service.authorize(&credentials).await.unwrap();
         let receipt = service
             .send(&routing(), &claim("owner"), bundle(), &token)
@@ -410,7 +383,6 @@ mod tests {
         assert_eq!(receipt.provider_message_id, "local-message-1");
         token_task.abort();
         send_task.abort();
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
@@ -470,13 +442,12 @@ mod tests {
                 provider_message_id: "unused".to_owned(),
             }));
             let service = GmailDeliveryService::for_test(oauth, messages.clone());
-            let (directory, credentials) = credentials();
+            let credentials = credentials();
             let error = service.authorize(&credentials).await.unwrap_err();
             assert_eq!(error, expected);
             assert_eq!(error.retry_safe(), retry_safe);
             assert!(!error.is_ambiguous());
             assert_eq!(messages.calls.load(Ordering::Relaxed), 0);
-            fs::remove_dir_all(directory).unwrap();
         }
     }
 
@@ -517,7 +488,7 @@ mod tests {
             let oauth = oauth(Ok(GmailAccessToken::for_test("access-token")));
             let messages = messages(Err(source));
             let service = GmailDeliveryService::for_test(oauth, messages.clone());
-            let (directory, credentials) = credentials();
+            let credentials = credentials();
             let token = service.authorize(&credentials).await.unwrap();
             let error = service
                 .send(&routing(), &claim("owner"), bundle(), &token)
@@ -527,7 +498,6 @@ mod tests {
             assert_eq!(error.retry_safe(), retry_safe);
             assert_eq!(error.is_ambiguous(), ambiguous);
             assert_eq!(messages.calls.load(Ordering::Relaxed), 1);
-            fs::remove_dir_all(directory).unwrap();
         }
     }
 

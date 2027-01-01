@@ -13,8 +13,8 @@ use mcp_ozon::{
     http::build_router_for_server_with_cancellation_and_session_idle_timeout,
     runtime::{
         HTTP_CANCELLED_DRAIN_TIMEOUT, HTTP_HEADER_READ_TIMEOUT, HTTP_MAX_CONNECTIONS,
-        HTTP_NATURAL_DRAIN_TIMEOUT, print_runtime_version_if_requested,
-        run_http_until_bounded_shutdown, serve_hardened_http,
+        HTTP_NATURAL_DRAIN_TIMEOUT, run_http_until_bounded_shutdown, runtime_arguments,
+        serve_hardened_http,
     },
     wb::{WbClient, WbCredentials},
 };
@@ -25,10 +25,9 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    if print_runtime_version_if_requested("mcp-ozon-control", &arguments)? {
+    let Some(_) = runtime_arguments(env!("CARGO_BIN_NAME"))? else {
         return Ok(());
-    }
+    };
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()

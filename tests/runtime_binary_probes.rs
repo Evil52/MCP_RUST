@@ -18,6 +18,11 @@ const RUNTIME_BINARY_NAMES: [&str; 11] = [
 
 fn assert_version_probe(path: &str, binary_name: &str) {
     let mut command = Command::new(path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.arg0("unrelated-application");
+    }
     command.arg("--version").env_clear();
     // Instrumented child processes must retain the one path used by LLVM's
     // profiling runtime. No application configuration or credentials are
@@ -38,6 +43,38 @@ fn assert_version_probe(path: &str, binary_name: &str) {
         format!("{binary_name} {}\n", env!("CARGO_PKG_VERSION"))
     );
     assert!(output.stderr.is_empty());
+
+    let mixed = command.arg("PRIVATE_ARGUMENT").output().unwrap();
+    assert!(!mixed.status.success());
+    assert!(mixed.stdout.is_empty());
+    let diagnostic = String::from_utf8_lossy(&mixed.stderr);
+    assert!(
+        diagnostic.contains("--version must be used alone"),
+        "{binary_name}"
+    );
+    assert!(!diagnostic.contains("PRIVATE_ARGUMENT"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let mut malformed = Command::new(path);
+        malformed
+            .env_clear()
+            .arg(std::ffi::OsStr::from_bytes(b"PRIVATE_ARGUMENT_\xff"));
+        if let Some(profile_file) = std::env::var_os("LLVM_PROFILE_FILE") {
+            malformed.env("LLVM_PROFILE_FILE", profile_file);
+        }
+        let output = malformed.output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            diagnostic.contains("arguments must be valid Unicode"),
+            "{binary_name}"
+        );
+        assert!(!diagnostic.contains("PRIVATE_ARGUMENT_"));
+        assert!(!diagnostic.contains("panicked"));
+    }
 }
 
 macro_rules! runtime_probe {

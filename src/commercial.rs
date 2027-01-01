@@ -199,8 +199,15 @@ impl Profile {
         cfg.registry.tenant_stop = Some(self.state_dir.join("DISABLED"));
         Ok((cfg, registry))
     }
+    fn location(&self) -> vault::Location<'_> {
+        vault::Location {
+            tenant: &self.tenant,
+            dir: &self.state_dir,
+            key_file: &self.key_file,
+        }
+    }
     fn vault(&self) -> Result<Arc<Vault>> {
-        Vault::open(&self.tenant, &self.state_dir, &self.key_file).map(Arc::new)
+        Vault::open(self.location()).map(Arc::new)
     }
     fn grants(
         &self,
@@ -282,7 +289,40 @@ fn allowed_accounts(registry: &AccessRegistry) -> Accounts {
 /// Assemble only live read-only tools. No shared reports, write runtime or
 /// reporting database can be selected by environment variables in this mode.
 pub async fn start() -> Result<(AppConfig, OzonMcp)> {
-    let profile = read_profile()?;
+    start_worker(read_profile()?, None).await
+}
+
+/// A standby shares the active worker's local state and listener address.
+/// It opens no sockets and reads no credentials until it owns the writer lease.
+pub async fn start_standby() -> Result<(AppConfig, OzonMcp)> {
+    let target = read_profile()?;
+    target.validate()?;
+    target.require_live()?;
+    let mut announced = false;
+    loop {
+        if let Some(vault) = Vault::try_open(target.location())? {
+            // Read the latest policy and registry after handover. Never switch
+            // tenants, sockets or state underneath an already waiting process.
+            let profile = read_profile()?;
+            ensure!(
+                profile.location() == target.location() && profile.bind == target.bind,
+                "standby target changed; restart with the new profile"
+            );
+            return start_worker(profile, Some(Arc::new(vault))).await;
+        }
+        if !announced {
+            tracing::warn!("waiting for tenant lease");
+            announced = true;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        target.require_live()?;
+    }
+}
+
+async fn start_worker(
+    profile: Profile,
+    acquired: Option<Arc<Vault>>,
+) -> Result<(AppConfig, OzonMcp)> {
     let (cfg, registry) = profile.runtime()?;
     profile.require_live()?;
     ensure!(
@@ -306,7 +346,10 @@ pub async fn start() -> Result<(AppConfig, OzonMcp)> {
         "registered WB service requires shared quota storage"
     );
     quota.preflight().await?;
-    let vault = profile.vault()?;
+    let vault = match acquired {
+        Some(vault) => vault,
+        None => profile.vault()?,
+    };
     let grants = profile.grants(&registry, &vault)?;
     let access = profile.wb_access(&registry, &vault)?;
     let accounts = allowed_accounts(&registry);

@@ -1,6 +1,6 @@
 //! Cross-process marketplace departure and cooldown coordination.
 //!
-//! The database contains only opaque quota keys and deadlines. A reservation is
+//! The database contains only opaque keys, expiring tickets and deadlines. A reservation is
 //! spent immediately before a wire attempt and is never refunded on cancellation.
 //! This module schedules traffic; it never authorizes a marketplace operation.
 
@@ -14,6 +14,9 @@ use std::{
     time::Duration,
 };
 
+mod metered;
+
+use crate::meter::{Charge, Reservation};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use mcp_storage::SupervisedClient;
 use serde::Deserialize;
@@ -23,11 +26,11 @@ use tokio::{
     sync::{Mutex, OnceCell},
     time::{Instant, timeout},
 };
-use tokio_postgres::Config;
+use tokio_postgres::{Config, GenericClient};
 
 const DATABASE_ENV: &str = "MCP_MARKETPLACE_QUOTA_DATABASE_URL";
 const REQUIRED_ENV: &str = "MCP_MARKETPLACE_QUOTA_REQUIRED";
-const OPERATION_TIMEOUT: Duration = Duration::from_secs(6);
+pub(crate) const OPERATION_TIMEOUT: Duration = Duration::from_secs(6);
 const CONNECT_COOLDOWN: Duration = Duration::from_secs(5);
 const MAX_DELAY_MILLIS: u128 = 86_400_000;
 /// Longest vendor-directed cooldown written to the shared departure table.
@@ -253,15 +256,37 @@ impl SharedQuota {
 
     /// A read-only schema/privilege probe; consumes no vendor allowance.
     pub async fn preflight(&self) -> Result<(), QuotaError> {
+        const CHECK_PRIVILEGES: &str = "
+            SELECT has_function_privilege(current_user, 'marketplace_quota.try_acquire(text,bigint)', 'EXECUTE')
+               AND has_function_privilege(current_user, 'marketplace_quota.extend_cooldown(text,bigint)', 'EXECUTE')
+               AND has_function_privilege(current_user, 'marketplace_quota.try_hold(text)', 'EXECUTE')
+               AND has_function_privilege(current_user, 'marketplace_quota.release_hold(text,text)', 'EXECUTE')";
         let Some(database) = self.database()? else {
             return Ok(());
         };
-        timeout(OPERATION_TIMEOUT, Box::pin(async {
-            let client = database.connection().await?.acquire().await.map_err(|_| QuotaError::Unavailable)?;
-            let row = client.query_one("SELECT has_function_privilege(current_user, 'marketplace_quota.try_acquire(text,bigint)', 'EXECUTE') AND has_function_privilege(current_user, 'marketplace_quota.extend_cooldown(text,bigint)', 'EXECUTE')", &[]).await.map_err(|_| QuotaError::Unavailable)?;
-            drop(client);
-            if row.get::<_, bool>(0) { Ok(()) } else { Err(QuotaError::Unavailable) }
-        })).await.map_err(|_| QuotaError::Unavailable)?
+        timeout(
+            OPERATION_TIMEOUT,
+            Box::pin(async {
+                let client = database
+                    .connection()
+                    .await?
+                    .acquire()
+                    .await
+                    .map_err(|_| QuotaError::Unavailable)?;
+                let row = client
+                    .query_one(CHECK_PRIVILEGES, &[])
+                    .await
+                    .map_err(|_| QuotaError::Unavailable)?;
+                drop(client);
+                if row.try_get(0).map_err(|_| QuotaError::Unavailable)? {
+                    Ok(())
+                } else {
+                    Err(QuotaError::Unavailable)
+                }
+            }),
+        )
+        .await
+        .map_err(|_| QuotaError::Unavailable)?
     }
 
     pub async fn admit(&self, key: &QuotaKey, interval: Duration) -> Result<(), QuotaError> {
@@ -278,28 +303,45 @@ impl SharedQuota {
                     .acquire()
                     .await
                     .map_err(|_| QuotaError::Unavailable)?;
-                let row = client
-                    .query_one(
-                        "SELECT marketplace_quota.try_acquire($1, $2)",
-                        &[&key.0, &millis],
-                    )
-                    .await
-                    .map_err(|_| QuotaError::Unavailable)?;
-                drop(client);
-                match row
-                    .try_get::<_, i64>(0)
-                    .map_err(|_| QuotaError::Unavailable)?
-                {
-                    0 => Ok(()),
-                    wait if wait > 0 => Err(QuotaError::Limited {
-                        retry_after: Duration::from_millis(wait.unsigned_abs()),
-                    }),
-                    _ => Err(QuotaError::Unavailable),
-                }
+                acquire_slot(&*client, key, millis).await
             }),
         )
         .await
         .map_err(|_| QuotaError::Unavailable)?
+    }
+
+    /// False means the budget refused the attempt. Shared limits and backend
+    /// failures remain distinct errors. Acquire narrower buckets before the
+    /// seller-wide one, in the same order across all workers.
+    pub async fn admit_metered(
+        &self,
+        slots: &[(&QuotaKey, Duration)],
+        charge: Charge<'_>,
+    ) -> Result<bool, QuotaError> {
+        Ok(self.prepare_metered(slots, charge).await?.is_some())
+    }
+
+    /// Keep a one-shot reversal until the last local pre-dispatch gate.
+    pub async fn prepare_metered(
+        &self,
+        slots: &[(&QuotaKey, Duration)],
+        charge: Charge<'_>,
+    ) -> Result<Option<Reservation>, QuotaError> {
+        let Some(database) = self.database()? else {
+            return Ok(charge.prepare().await);
+        };
+        if slots.is_empty() {
+            return Err(QuotaError::Unavailable);
+        }
+        if let [(key, interval)] = slots
+            && !charge.is_metered()
+        {
+            self.admit(key, *interval).await?;
+            return Ok(Some(Reservation::unmetered()));
+        }
+        timeout(OPERATION_TIMEOUT, Box::pin(database.reserve(slots, charge)))
+            .await
+            .map_err(|_| QuotaError::Unavailable)?
     }
 
     /// Extends the shared deadline after a vendor throttle response. It cannot
@@ -326,15 +368,7 @@ impl SharedQuota {
                     .acquire()
                     .await
                     .map_err(|_| QuotaError::Unavailable)?;
-                client
-                    .query_one(
-                        "SELECT marketplace_quota.extend_cooldown($1, $2)",
-                        &[&key.0, &millis],
-                    )
-                    .await
-                    .map_err(|_| QuotaError::Unavailable)?;
-                drop(client);
-                Ok(())
+                extend_slot(&*client, key, millis).await
             }),
         )
         .await
@@ -348,6 +382,45 @@ impl SharedQuota {
             Backend::Postgres(database) => Ok(Some(database)),
         }
     }
+}
+
+async fn acquire_slot(
+    db: &(impl GenericClient + Sync),
+    key: &QuotaKey,
+    millis: i64,
+) -> Result<(), QuotaError> {
+    let row = db
+        .query_one(
+            "SELECT marketplace_quota.try_acquire($1, $2)",
+            &[&key.0, &millis],
+        )
+        .await
+        .map_err(|_| QuotaError::Unavailable)?;
+    check_wait(row.try_get(0).map_err(|_| QuotaError::Unavailable)?)
+}
+
+const fn check_wait(wait: i64) -> Result<(), QuotaError> {
+    match wait {
+        0 => Ok(()),
+        wait if wait > 0 => Err(QuotaError::Limited {
+            retry_after: Duration::from_millis(wait.unsigned_abs()),
+        }),
+        _ => Err(QuotaError::Unavailable),
+    }
+}
+
+async fn extend_slot(
+    db: &(impl GenericClient + Sync),
+    key: &QuotaKey,
+    millis: i64,
+) -> Result<(), QuotaError> {
+    db.query_one(
+        "SELECT marketplace_quota.extend_cooldown($1, $2)",
+        &[&key.0, &millis],
+    )
+    .await
+    .map_err(|_| QuotaError::Unavailable)?;
+    Ok(())
 }
 
 impl DatabaseQuota {
@@ -378,6 +451,7 @@ fn bounded_millis(duration: Duration) -> Result<i64, QuotaError> {
 }
 
 fn cooldown_millis(duration: Duration) -> i64 {
+    // extend_cooldown requires at least one millisecond, even for Retry-After 0.
     let millis = duration
         .min(MAX_SHARED_COOLDOWN)
         .as_nanos()

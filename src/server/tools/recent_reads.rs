@@ -1,5 +1,8 @@
 //! Reviewed October 2026 marketplace reads and asynchronous inventory exports.
-use super::super::{Json, OzonMcp, Parameters, RequestIdentity, WbResult, tool};
+use super::super::{
+    Json, OzonMcp, Parameters, RequestIdentity, WbResult, contracts::WbReportResult, tool,
+};
+use crate::wb::recent_policy::{REPORT_CREATE_LABEL, REPORT_STATUS_LABEL};
 use crate::wb::recent_queries::{ItemReturnsQuery, OrderFeedQuery, StockHistoryQuery};
 use rmcp::{schemars::JsonSchema, tool_router};
 use serde::Deserialize;
@@ -58,6 +61,28 @@ pub struct WbReportDownloadInput {
         description = "UUID из wb_stock_history_create; отчёт доступен для скачивания 48 часов"
     )]
     pub download_id: String,
+}
+
+impl OzonMcp {
+    fn wb_report_result(
+        &self,
+        account: String,
+        operation_id: &'static str,
+        result: Result<serde_json::Value, crate::wb::WbError>,
+    ) -> Result<Json<WbReportResult>, String> {
+        const ENDPOINT: &str = "analytics:/api/v2/nm-report/downloads";
+        let data = result.map_err(|error| {
+            self.wb_error(
+                &account,
+                format_args!("{ENDPOINT}; operation_id={operation_id}"),
+                &error,
+            )
+        })?;
+        Ok(Json(WbReportResult {
+            source: Self::wb_result(account, ENDPOINT, data).0,
+            operation_id,
+        }))
+    }
 }
 
 #[tool_router(router = order_feed_router, vis = "pub(in crate::server)")]
@@ -169,21 +194,27 @@ impl OzonMcp {
     /// уникальный `download_id` UUID; затем `wb_analytics_report_status` и
     /// `wb_analytics_report_download`. Данные обновляются раз в 2 часа;
     /// `fetched_at` не является датой остатков.
-    /// Генерация аналитического отчёта не меняет товары, заказы или остатки.
-    #[tool(name = "wb_stock_history_create", annotations(read_only_hint = true))]
+    /// Создаёт задание в WB. Товары, заказы и остатки не меняются.
+    /// Если ответ потерян, проверьте статус по тому же UUID перед повтором.
+    #[tool(
+        name = "wb_stock_history_create",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
     pub(in crate::server) async fn wb_stock_history_create(
         &self,
         identity: RequestIdentity,
         Parameters(input): Parameters<WbStockHistoryInput>,
-    ) -> Result<Json<WbResult>, String> {
+    ) -> Result<Json<WbReportResult>, String> {
         let account = self.resolve_wb_account(&identity, input.account.as_deref())?;
-        let endpoint = "analytics:/api/v2/nm-report/downloads";
-        let data = self
+        let result = self
             .wb_client
             .stock_history_create(&account, &input.query)
-            .await
-            .map_err(|e| self.wb_error(&account, endpoint, &e))?;
-        Ok(Self::wb_result(account, endpoint, data))
+            .await;
+        self.wb_report_result(account, REPORT_CREATE_LABEL, result)
     }
 
     /// Проверяет статус аналитического CSV-отчёта WB по UUID. Один запрос без
@@ -197,15 +228,13 @@ impl OzonMcp {
         &self,
         identity: RequestIdentity,
         Parameters(input): Parameters<WbReportDownloadInput>,
-    ) -> Result<Json<WbResult>, String> {
+    ) -> Result<Json<WbReportResult>, String> {
         let account = self.resolve_wb_account(&identity, input.account.as_deref())?;
-        let endpoint = "analytics:/api/v2/nm-report/downloads";
-        let data = self
+        let result = self
             .wb_client
             .analytics_report_status(&account, &input.download_id)
-            .await
-            .map_err(|e| self.wb_error(&account, endpoint, &e))?;
-        Ok(Self::wb_result(account, endpoint, data))
+            .await;
+        self.wb_report_result(account, REPORT_STATUS_LABEL, result)
     }
 
     /// Читает готовый аналитический отчёт WB по UUID, доступный 48 часов.

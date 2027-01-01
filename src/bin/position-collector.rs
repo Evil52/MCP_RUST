@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, FixedOffset, Utc};
 use mcp_ozon::{
     position_collector::{CollectorRuntimeConfig, CollectorRuntimeMode},
-    runtime::print_runtime_version_if_requested,
+    runtime::runtime_arguments,
 };
 use tokio::signal;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -17,10 +17,9 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    if print_runtime_version_if_requested("position-collector", &arguments)? {
+    let Some(arguments) = runtime_arguments(env!("CARGO_BIN_NAME"))? else {
         return Ok(());
-    }
+    };
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()

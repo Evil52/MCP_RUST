@@ -12,8 +12,8 @@ use mcp_ozon::{
     reporting::{mcp_read::ReportingReader, refresh_queue::RefreshRequestService},
     runtime::{
         HTTP_CANCELLED_DRAIN_TIMEOUT, HTTP_HEADER_READ_TIMEOUT, HTTP_MAX_CONNECTIONS,
-        HTTP_NATURAL_DRAIN_TIMEOUT, print_runtime_version_if_requested,
-        run_http_until_bounded_shutdown, serve_hardened_http,
+        HTTP_NATURAL_DRAIN_TIMEOUT, ShutdownFuture, run_http_until_bounded_shutdown,
+        runtime_arguments, serve_hardened_http,
     },
     server::{OzonMcp, ToolTextContent},
     tool_groups::McpToolGroups,
@@ -27,17 +27,21 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    if print_runtime_version_if_requested("mcp-ozon", &arguments)? {
+    let Some(arguments) = runtime_arguments(env!("CARGO_BIN_NAME"))? else {
         return Ok(());
-    }
+    };
     let maintenance = arguments.first().is_some_and(|s| s == "tenant");
+    let standby = arguments.iter().any(|arg| arg == "--standby");
+    anyhow::ensure!(
+        !standby || arguments.len() == 1,
+        "unexpected tenant worker arguments"
+    );
     let commercial = match std::env::var("MCP_DEPLOYMENT_MODE").as_deref() {
         Ok("saas") => true,
         Ok("on_premise") | Err(std::env::VarError::NotPresent) => false,
         _ => anyhow::bail!("MCP_DEPLOYMENT_MODE must be on_premise or saas"),
     };
-    if maintenance || commercial || std::env::var_os("MCP_TENANT_CONFIG").is_some() {
+    if standby || maintenance || commercial || std::env::var_os("MCP_TENANT_CONFIG").is_some() {
         anyhow::ensure!(
             commercial,
             "tenant configuration requires MCP_DEPLOYMENT_MODE=saas"
@@ -53,14 +57,37 @@ async fn main() -> Result<()> {
                 std::env::var_os("MCP_DATA_POLICY").is_none(),
                 "set data_policy in the tenant profile only"
             );
-            anyhow::ensure!(arguments.is_empty(), "unexpected tenant worker arguments");
+            anyhow::ensure!(
+                arguments.is_empty() || standby,
+                "unexpected tenant worker arguments"
+            );
             tracing_subscriber::fmt()
                 .with_target(false)
                 .with_max_level(tracing::Level::WARN)
                 .with_writer(std::io::stderr)
                 .init();
-            let (cfg, server) = mcp_ozon::commercial::start().await?;
-            return serve_http(cfg.bind, cfg.max_sessions, cfg.session_idle_timeout, server).await;
+            // PID 1 must install its handlers before waiting for a lease. Keep
+            // the same signal streams across preflight, bind and HTTP drain.
+            let mut shutdown = shutdown_signal()?;
+            let (cfg, server) = tokio::select! {
+                biased;
+                () = &mut shutdown => return Ok(()),
+                result = async {
+                    if standby {
+                        mcp_ozon::commercial::start_standby().await
+                    } else {
+                        mcp_ozon::commercial::start().await
+                    }
+                } => result?,
+            };
+            return serve_http(
+                cfg.bind,
+                cfg.max_sessions,
+                cfg.session_idle_timeout,
+                server,
+                shutdown,
+            )
+            .await;
         }
     }
     tracing_subscriber::registry()
@@ -173,6 +200,7 @@ async fn main() -> Result<()> {
                 config.max_sessions,
                 config.session_idle_timeout,
                 server,
+                shutdown_signal()?,
             )
             .await
         }
@@ -190,6 +218,7 @@ async fn serve_http(
     max_sessions: NonZeroUsize,
     session_idle_timeout: Duration,
     server: OzonMcp,
+    mut shutdown: ShutdownFuture,
 ) -> Result<()> {
     let cancellation_token = CancellationToken::new();
     let router = build_router_with_cancellation_and_session_idle_timeout(
@@ -198,7 +227,11 @@ async fn serve_http(
         session_idle_timeout,
         cancellation_token.clone(),
     );
-    let listener = tokio::net::TcpListener::bind(bind).await?;
+    let listener = tokio::select! {
+        biased;
+        () = &mut shutdown => return Ok(()),
+        result = tokio::net::TcpListener::bind(bind) => result?,
+    };
     tracing::info!(%bind, endpoint = %format!("http://{bind}/mcp"), "MCP Ozon запущен");
     let (graceful_tx, graceful_rx) = tokio::sync::oneshot::channel();
     let serve = serve_hardened_http(
@@ -210,7 +243,7 @@ async fn serve_http(
     );
     let result = run_http_until_bounded_shutdown(
         Box::pin(serve),
-        Box::pin(shutdown_signal()),
+        shutdown,
         graceful_tx,
         cancellation_token,
         HTTP_NATURAL_DRAIN_TIMEOUT,
@@ -232,32 +265,26 @@ async fn serve_stdio(server: OzonMcp) -> Result<()> {
     Ok(())
 }
 
-async fn shutdown_signal() {
+fn shutdown_signal() -> Result<ShutdownFuture> {
     #[cfg(unix)]
-    {
-        let ctrl_c = async {
-            if signal::ctrl_c().await.is_err() {
-                std::future::pending::<()>().await;
+    let wait = {
+        use signal::unix::{SignalKind, signal};
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        async move {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
             }
-        };
-        let terminate = async {
-            match signal::unix::signal(signal::unix::SignalKind::terminate()) {
-                Ok(mut stream) => {
-                    let _ = stream.recv().await;
-                }
-                Err(_) => std::future::pending::<()>().await,
-            }
-        };
-        tokio::select! {
-            () = ctrl_c => {}
-            () = terminate => {}
         }
-    }
-
+    };
     #[cfg(not(unix))]
-    if signal::ctrl_c().await.is_err() {
-        std::future::pending::<()>().await;
-    }
+    let wait = async {
+        if signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    Ok(Box::pin(wait))
 }
 
 #[cfg(test)]

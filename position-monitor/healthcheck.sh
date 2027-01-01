@@ -1425,6 +1425,30 @@ SELECT
               )
           )
     )
+    -- This must hold even when --baseline-current skips the ledger check.
+    -- The pre-060 schema cannot run the WB Control binary in this release.
+    AND (
+        SELECT count(*) = 2
+        FROM pg_catalog.pg_attribute
+        WHERE attrelid = to_regclass('marketplace_quota.departures')
+          AND NOT attisdropped AND NOT attnotnull
+          AND (attname, atttypid) IN (
+              ('hold_id', 'uuid'::regtype),
+              ('hold_until', 'timestamptz'::regtype)
+          )
+    )
+    AND has_schema_privilege('control_writer', 'marketplace_quota', 'USAGE')
+    AND NOT EXISTS (
+        SELECT 1 FROM unnest(ARRAY[
+            'marketplace_quota.try_acquire(text,bigint)',
+            'marketplace_quota.extend_cooldown(text,bigint)',
+            'marketplace_quota.try_hold(text)',
+            'marketplace_quota.release_hold(text,text)'
+        ]) AS required(signature)
+        WHERE has_function_privilege(
+            'control_writer', to_regprocedure(signature), 'EXECUTE'
+        ) IS NOT TRUE
+    )
     AND has_schema_privilege('control_writer', 'control', 'USAGE')
     AND NOT has_schema_privilege('control_writer', 'control', 'CREATE')
     AND NOT has_schema_privilege('control_writer', 'daily_reporting', 'USAGE')
@@ -1787,23 +1811,25 @@ SELECT
         FROM pg_roles
         WHERE rolname = 'position_reader'
     )
+-- An SQL OR still resolves relations during parsing. Exclude the ledger
+-- reference in psql only for the explicit pre-ledger schema check.
+\if :require_migration_ledger
     AND (
-        :'require_migration_ledger' = 'false'
-        OR (
-            to_regclass('mcp_runtime.schema_migrations') IS NOT NULL
-            AND NOT EXISTS (
-                SELECT 1
-                FROM (VALUES :expected_migrations) AS expected(migration_id, sha256)
-                FULL OUTER JOIN mcp_runtime.schema_migrations AS recorded
-                    USING (migration_id)
-                WHERE expected.migration_id IS NULL
-                    OR recorded.migration_id IS NULL
-                    OR recorded.sha256::text IS DISTINCT FROM expected.sha256
-                    OR recorded.state IS DISTINCT FROM 'applied'
-                    OR recorded.applied_at IS NULL
-            )
+        to_regclass('mcp_runtime.schema_migrations') IS NOT NULL
+        AND NOT EXISTS (
+            SELECT 1
+            FROM (VALUES :expected_migrations) AS expected(migration_id, sha256)
+            FULL OUTER JOIN mcp_runtime.schema_migrations AS recorded
+                USING (migration_id)
+            WHERE expected.migration_id IS NULL
+                OR recorded.migration_id IS NULL
+                OR recorded.sha256::text IS DISTINCT FROM expected.sha256
+                OR recorded.state IS DISTINCT FROM 'applied'
+                OR recorded.applied_at IS NULL
         )
-    );
+    )
+\endif
+;
 SQL
 } 2>/dev/null)"
 

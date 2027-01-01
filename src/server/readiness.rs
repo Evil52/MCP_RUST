@@ -4,6 +4,14 @@ impl OzonMcp {
     /// Verifies only deployment-owned dependencies used by the request path.
     /// Marketplace APIs are intentionally excluded from readiness.
     pub(crate) async fn readiness(&self) -> Result<(), ()> {
+        // All three marketplace clients in a tenant worker share these
+        // dependencies, even when the tenant has only WB stores.
+        if !self.reporting_only
+            && let Err(error) = self.client.check_departure_dependencies().await
+        {
+            tracing::warn!(%error, "MCP readiness failed: marketplace admission unavailable");
+            return Err(());
+        }
         if let Err(error) = self.registry.load_async().await {
             tracing::warn!(%error, "MCP readiness failed: access registry is invalid");
             return Err(());

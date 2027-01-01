@@ -597,34 +597,23 @@ fn sync_directory(path: &Path) -> Result<(), OzonStaticGuardStateError> {
 
 #[cfg(test)]
 mod tests {
-    use std::{os::unix::fs::symlink, sync::atomic::AtomicU64};
+    use std::os::unix::fs::symlink;
 
     use super::*;
 
-    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-    struct TestDirectory(PathBuf);
+    struct TestDirectory(tempfile::TempDir);
 
     impl TestDirectory {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "mcp-ozon-static-state-{}-{}",
-                std::process::id(),
-                TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&path).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-            Self(path)
+            Self(crate::test_support::private_tempdir())
+        }
+
+        fn path(&self) -> &std::path::Path {
+            self.0.path()
         }
 
         fn state(&self) -> PathBuf {
-            self.0.join("state.json")
-        }
-    }
-
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
+            self.0.path().join("state.json")
         }
     }
 
@@ -708,7 +697,7 @@ mod tests {
             Err(OzonStaticGuardStateError::LeaseBusy)
         ));
         drop(lease);
-        assert!(directory.0.join(".state.json.lease").is_file());
+        assert!(directory.path().join(".state.json.lease").is_file());
         drop(OzonStaticGuardStateLease::acquire(&path).unwrap());
     }
 
@@ -720,7 +709,7 @@ mod tests {
         ));
 
         let broad = TestDirectory::new();
-        fs::set_permissions(&broad.0, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(broad.path(), fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(
             OzonStaticGuardStateLease::acquire(&broad.state()),
             Err(OzonStaticGuardStateError::UnsafeDirectory)
@@ -756,27 +745,31 @@ mod tests {
         ));
 
         fs::remove_file(&path).unwrap();
-        symlink(&directory.0, &path).unwrap();
+        symlink(directory.path(), &path).unwrap();
         assert!(matches!(
             load_ozon_static_guard_state(&path),
             Err(OzonStaticGuardStateError::UnsafeFile)
         ));
 
         let lease_directory = TestDirectory::new();
-        let lease_target = lease_directory.0.join("lease-target");
+        let lease_target = lease_directory.path().join("lease-target");
         fs::write(&lease_target, b"pid=1\n").unwrap();
         fs::set_permissions(&lease_target, fs::Permissions::from_mode(0o600)).unwrap();
-        symlink(&lease_target, lease_directory.0.join(".state.json.lease")).unwrap();
+        symlink(
+            &lease_target,
+            lease_directory.path().join(".state.json.lease"),
+        )
+        .unwrap();
         assert!(matches!(
             OzonStaticGuardStateLease::acquire(&lease_directory.state()),
             Err(OzonStaticGuardStateError::UnsafeFile)
         ));
 
         let parent_root = TestDirectory::new();
-        let real_parent = parent_root.0.join("real-parent");
+        let real_parent = parent_root.path().join("real-parent");
         fs::create_dir(&real_parent).unwrap();
         fs::set_permissions(&real_parent, fs::Permissions::from_mode(0o700)).unwrap();
-        let linked_parent = parent_root.0.join("linked-parent");
+        let linked_parent = parent_root.path().join("linked-parent");
         symlink(&real_parent, &linked_parent).unwrap();
         assert!(matches!(
             OzonStaticGuardStateLease::acquire(&linked_parent.join("state.json")),
@@ -957,7 +950,7 @@ mod tests {
     #[test]
     fn missing_private_parent_is_created_and_non_files_are_rejected() {
         let root = TestDirectory::new();
-        let nested = root.0.join("nested");
+        let nested = root.path().join("nested");
         let state_path = nested.join("state.json");
         persist_ozon_static_guard_state(&state_path, &OzonStaticGuardState::default()).unwrap();
         assert_eq!(
@@ -965,7 +958,7 @@ mod tests {
             0
         );
 
-        let directory_path = root.0.join("directory-state");
+        let directory_path = root.path().join("directory-state");
         fs::create_dir(&directory_path).unwrap();
         assert!(matches!(
             persist_ozon_static_guard_state(&directory_path, &OzonStaticGuardState::default()),

@@ -31,49 +31,147 @@ mkdir -p "$MCP_DEPLOY_ROOT/releases"
 exec 9>"$MCP_DEPLOY_ROOT/deployment.lock"
 flock -w 30 9
 
-gh api "repos/$repo/actions/runs/$run_id" | jq -e --arg sha "$sha" '
-  .head_sha == $sha and .head_branch == "master"
-  and .path == ".github/workflows/release.yml"
-  and .status == "completed" and .conclusion == "success"
-' >/dev/null
+current="$MCP_DEPLOY_ROOT/current"
+previous_sha=''
+previous_run=''
+if [[ -e "$current" || -L "$current" ]]; then
+  if [[ ! -f "$current" || -L "$current" ]]; then
+    echo 'Expected a regular deployment marker.' >&2
+    exit 1
+  fi
+  marker="$(cat "$current")"
+  if [[ ! "$marker" =~ ^([0-9a-f]{40})\ ([1-9][0-9]*)$ ]]; then
+    echo 'Refusing to replace a deployment with an invalid current marker.' >&2
+    exit 1
+  fi
+  previous_sha="${BASH_REMATCH[1]}"
+  previous_run="${BASH_REMATCH[2]}"
+fi
 
 mirror="$MCP_DEPLOY_ROOT/source.git"
 if [[ ! -d "$mirror" ]]; then
   git init --bare "$mirror"
 fi
 git --git-dir="$mirror" fetch --no-tags "https://github.com/$repo.git" refs/heads/master:refs/heads/master
-git --git-dir="$mirror" merge-base --is-ancestor "$sha" refs/heads/master
-checkout="$MCP_DEPLOY_ROOT/releases/$sha"
-if [[ ! -d "$checkout" ]]; then
-  git --git-dir="$mirror" worktree add --detach "$checkout" "$sha"
-fi
 
-evidence="$(mktemp -d "$MCP_DEPLOY_ROOT/.evidence.XXXXXXXX")"
-trap 'rm -rf -- "$evidence"' EXIT
-archive="$MCP_DEPLOY_ROOT/archive/$run_id"
-if [[ -f "$archive/release.json" && -f "$archive/release-images.json" ]]; then
-  cp -- "$archive/release.json" "$archive/release-images.json" "$evidence/"
+compose_release() {
+  local checkout="$MCP_DEPLOY_ROOT/releases/$1" image="$2"
+  shift 2
+  MCP_SERVER_IMAGE="$image" docker compose --env-file /dev/null \
+    --project-name "$MCP_DEPLOY_PROJECT" --project-directory "$checkout" \
+    --file "$checkout/compose.production.yaml" "$@"
+}
+
+# Both the candidate and the recovery image must pass the same checks before
+# the first change to the running project. Keep the resolved digests in memory.
+prepare_release() {
+  local revision="$1" run="$2" checkout archive evidence record downloaded=false
+  gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$revision" '
+    .head_sha == $sha and .head_branch == "master"
+    and .path == ".github/workflows/release.yml"
+    and .status == "completed" and .conclusion == "success"
+  ' >/dev/null
+  git --git-dir="$mirror" merge-base --is-ancestor "$revision" refs/heads/master
+  checkout="$MCP_DEPLOY_ROOT/releases/$revision"
+  if [[ ! -d "$checkout" ]]; then
+    git --git-dir="$mirror" worktree add --detach "$checkout" "$revision"
+  fi
+  evidence="$(mktemp -d "$work/evidence.XXXXXXXX")"
+  archive="$MCP_DEPLOY_ROOT/archive/$run"
+  if [[ -f "$archive/release.json" && -f "$archive/release-images.json" ]]; then
+    cp -- "$archive/release.json" "$archive/release-images.json" "$evidence/"
+  else
+    gh run download "$run" --repo "$repo" --name "mcp-ozon-release-$revision" --dir "$evidence"
+    downloaded=true
+  fi
+  test "$(jq -er .run_id "$evidence/release.json")" = "$run"
+  record="$(MCP_RELEASE_EVIDENCE="$evidence/release.json" \
+    MCP_RELEASE_IMAGE_LOCK="$evidence/release-images.json" \
+    bash "$checkout/scripts/verify-release-images.sh" server)"
+  verified_image="$(jq -er --arg sha "$revision" 'select(.git_sha == $sha) | .images.server' <<<"$record")"
+  # Git honours umask 077. The edge runs as UID 10002 and only sees this
+  # public, tracked file as a read-only mount, not the private release tree.
+  local edge_config="$checkout/deploy/Caddyfile"
+  if [[ -L "$checkout" || -L "$checkout/deploy" || -L "$edge_config" || ! -f "$edge_config" ]]; then
+    echo 'Expected a regular release Caddyfile.' >&2
+    exit 1
+  fi
+  chmod 0644 "$edge_config"
+  # verify-release-images has pulled and inspected the server. Check that
+  # Compose uses it and prepare the edge from this specific Git checkout.
+  local edge_image
+  if ! edge_image="$(compose_release "$revision" "$verified_image" config --format json \
+    | jq -er --arg server "$verified_image" 'select(.services.server.image == $server) | .services.edge.image')"; then
+    echo "Expected the verified server digest and an edge image in Compose for $revision." >&2
+    exit 1
+  fi
+  if [[ ! "$edge_image" =~ ^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}$ ]]; then
+    echo "Expected an edge image pinned by digest for $revision." >&2
+    exit 1
+  fi
+  if ! docker image inspect "$edge_image" >/dev/null 2>&1; then
+    docker pull "$edge_image" >&2
+    docker image inspect "$edge_image" >/dev/null
+  fi
+  if [[ "$downloaded" == true ]]; then
+    mkdir -p "$archive"
+    install -m 0600 "$evidence/release.json" "$evidence/release-images.json" "$archive/"
+  fi
+}
+
+activate_release() {
+  compose_release "$1" "$2" up --detach --no-build --pull never --wait --wait-timeout 120 || return 1
+  curl --fail --silent --show-error --max-time 10 --retry 5 --retry-all-errors \
+    "https://$MCP_PUBLIC_HOST/.well-known/oauth-protected-resource" \
+    | jq -se --arg resource "https://$MCP_PUBLIC_HOST/mcp" \
+      'length == 1 and .[0].resource == $resource' >/dev/null
+}
+
+recover_release() {
+  if [[ -z "$previous_sha" ]]; then
+    echo 'First deployment failed, no previous release. Stopping the new project.' >&2
+    # A bare return in an EXIT trap can inherit the original failure on Bash 5.2.
+    compose_release "$sha" "$candidate_image" stop || return 1
+    return 0
+  fi
+  echo "Deployment failed, restoring $previous_sha from run $previous_run." >&2
+  activate_release "$previous_sha" "$previous_image" || return 1
+  echo "Server rollback verified for $previous_sha." >&2
+}
+
+finish_deployment() {
+  local status="$1"
+  if [[ -f "$work/current" ]]; then
+    if recover_release; then
+      status=1
+    else
+      echo "Server rollback failed. Verify the running project manually." >&2
+      status=2
+    fi
+  fi
+  rm -rf -- "$work"
+  exit "$status"
+}
+
+work="$(mktemp -d "$MCP_DEPLOY_ROOT/.deployment.XXXXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+prepare_release "$sha" "$run_id"
+candidate_image="$verified_image"
+if [[ -n "$previous_sha" ]]; then
+  prepare_release "$previous_sha" "$previous_run"
+  previous_image="$verified_image"
 else
-  gh run download "$run_id" --repo "$repo" --name "mcp-ozon-release-$sha" --dir "$evidence"
+  existing="$(compose_release "$sha" "$candidate_image" ps --all --quiet)"
+  if [[ -n "$existing" ]]; then
+    echo 'Project exists without a current marker. Reconcile the host before deploying.' >&2
+    exit 1
+  fi
 fi
-export MCP_RELEASE_EVIDENCE="$evidence/release.json"
-export MCP_RELEASE_IMAGE_LOCK="$evidence/release-images.json"
-test "$(jq -er .run_id "$MCP_RELEASE_EVIDENCE")" = "$run_id"
-record="$(bash "$checkout/scripts/verify-release-images.sh" server)"
-MCP_SERVER_IMAGE="$(jq -er .images.server <<<"$record")"
-export MCP_SERVER_IMAGE
-mkdir -p "$archive"
-install -m 0600 "$MCP_RELEASE_EVIDENCE" "$MCP_RELEASE_IMAGE_LOCK" "$archive/"
 
-compose=(docker compose --env-file /dev/null --project-name "$MCP_DEPLOY_PROJECT"
-  --project-directory "$checkout" --file "$checkout/compose.production.yaml")
-"${compose[@]}" up --detach --no-build --wait --wait-timeout 120
-
-# The origin readiness check comes from the Docker image. Validate the public
-# certificate and protected resource route before recording the new revision.
-resource="https://$MCP_PUBLIC_HOST/mcp"
-curl --fail --silent --show-error --max-time 10 --retry 5 --retry-all-errors \
-  "https://$MCP_PUBLIC_HOST/.well-known/oauth-protected-resource" \
-  | jq -e --arg resource "$resource" '.resource == $resource' >/dev/null
-printf '%s %s\n' "$sha" "$run_id" > "$MCP_DEPLOY_ROOT/current.tmp"
-mv -f "$MCP_DEPLOY_ROOT/current.tmp" "$MCP_DEPLOY_ROOT/current"
+# The marker rename is the commit point. Until then every failure, including
+# interruption or a failed rename, must recover under the same exclusive lock.
+printf '%s %s\n' "$sha" "$run_id" > "$work/current"
+trap 'exit 1' HUP INT TERM
+trap 'finish_deployment "$?"' EXIT
+activate_release "$sha" "$candidate_image"
+mv -f "$work/current" "$current"

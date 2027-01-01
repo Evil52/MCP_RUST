@@ -12,12 +12,16 @@ use serde_json::{Value, json};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn command() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mcp-marketplace-demo"));
+fn isolate(command: &mut Command) {
     command.env_clear();
     if let Some(profile_file) = std::env::var_os("LLVM_PROFILE_FILE") {
         command.env("LLVM_PROFILE_FILE", profile_file);
     }
+}
+
+fn command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mcp-marketplace-demo"));
+    isolate(&mut command);
     command
 }
 
@@ -43,11 +47,28 @@ impl Drop for Session {
 
 impl Session {
     fn open(tenant: &str) -> Self {
-        let mut child = command()
-            .args(["--tenant", tenant])
-            .env("OZON_API_KEY", "never-disclose-me")
-            .env("MCP_REPORTING_DATABASE_URL", "not-a-url")
-            .env("MCP_TRANSPORT", "http")
+        let (session, start) = Self::initialize(
+            command()
+                .args(["--tenant", tenant])
+                .env("OZON_API_KEY", "never-disclose-me")
+                .env("MCP_REPORTING_DATABASE_URL", "not-a-url")
+                .env("MCP_TRANSPORT", "http"),
+        );
+        assert_eq!(
+            start["result"]["serverInfo"]["name"],
+            "mcp-marketplace-demo"
+        );
+        assert!(
+            start["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("SYNTHETIC_DEMO")
+        );
+        session
+    }
+
+    fn initialize(command: &mut Command) -> (Self, Value) {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -73,16 +94,6 @@ impl Session {
                 "clientInfo":{"name":"offline-demo-test","version":"1"}
             }),
         );
-        assert_eq!(
-            start["result"]["serverInfo"]["name"],
-            "mcp-marketplace-demo"
-        );
-        assert!(
-            start["result"]["instructions"]
-                .as_str()
-                .unwrap()
-                .contains("SYNTHETIC_DEMO")
-        );
         writeln!(
             session.child.stdin.as_mut().unwrap(),
             "{}",
@@ -91,7 +102,7 @@ impl Session {
             })
         )
         .unwrap();
-        session
+        (session, start)
     }
 
     fn send(&mut self, method: &str, params: &Value) -> Value {
@@ -125,6 +136,49 @@ impl Session {
             serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(text, *object);
         object.clone()
+    }
+}
+
+#[test]
+fn reporting_only_reads_process_config_and_ignores_adjacent_dotenv() {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir().unwrap();
+    let path = dir.path().join("synthetic-registry.json");
+    let mut registry: Value =
+        serde_json::from_str(include_str!("../config/access.commercial.example.json")).unwrap();
+    registry["actors"].as_array_mut().unwrap().push(json!({
+        "id": "admin", "name": "Environment admin", "role": "admin"
+    }));
+    std::fs::write(&path, serde_json::to_vec(&registry).unwrap()).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mcp-ozon"));
+    isolate(&mut command);
+    command
+        .current_dir(dir.path())
+        .env("MCP_TRANSPORT", "stdio")
+        .env("MCP_ACCESS_CONFIG", &path)
+        .env("MCP_ACTOR_ID", "admin");
+
+    // Prove this .env would break startup if reporting-only mode imported it.
+    std::fs::write(dir.path().join(".env"), "MCP_AUTH_MODE=invalid\n").unwrap();
+    let live = command.output().unwrap();
+    assert!(!live.status.success());
+    assert!(String::from_utf8_lossy(&live.stderr).contains("MCP_AUTH_MODE"));
+
+    command.env("MCP_DATA_MODE", "reporting_only");
+    for actor in registry["actors"].as_array().unwrap() {
+        let id = actor["id"].as_str().unwrap();
+        let (mut session, _) = Session::initialize(command.env("MCP_ACTOR_ID", id));
+        let reply = session.call("marketplace_accounts", &json!({}));
+        let identity = &reply["result"]["structuredContent"]["actor"];
+        assert_eq!(identity["id"], id, "{reply}");
+        assert_eq!(identity["name"], actor["name"]);
+        assert_eq!(identity["role"], actor["role"]);
     }
 }
 

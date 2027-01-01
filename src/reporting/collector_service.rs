@@ -462,11 +462,11 @@ fn read_bounded_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        path::PathBuf,
-        sync::atomic::{AtomicU64, Ordering},
+    use crate::{
+        reporting::test_files::{Inputs, directory, file},
+        test_support::private_tempdir,
     };
+    use std::{fs, path::PathBuf};
 
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
@@ -474,45 +474,27 @@ mod tests {
 
     mod credential_boundaries;
 
-    static NEXT_FILE: AtomicU64 = AtomicU64::new(1);
-
-    fn file(label: &str, body: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "mcp-ozon-report-collector-{label}-{}-{}",
-            std::process::id(),
-            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::write(&path, body).unwrap();
-        path
-    }
-
-    fn directory(label: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "mcp-ozon-report-collector-{label}-{}-{}",
-            std::process::id(),
-            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        path
-    }
-
-    fn entries() -> Vec<(&'static str, String)> {
+    fn entries() -> Inputs {
+        let root = private_tempdir();
         let registry = file(
+            &root,
             "registry",
             r#"{"version":1,"actors":[{"id":"diana","name":"Diana","role":"manager","oidc":{"username":"diana"}},{"id":"wb","name":"WB","role":"manager","oidc":{"username":"wb"}}],"accounts":[{"id":"ozon","organization":"Ozon","marketplace":"ozon","seller_client_id":"1","manager_id":"diana","ozon":{"store_id":"1","client_id_env":"ID","api_key_env":"KEY","performance":{"client_id_env":"PERF_ID","client_secret_env":"PERF_SECRET"}}},{"id":"wb","organization":"WB","marketplace":"wildberries","seller_client_id":"2","manager_id":"wb","wildberries":{"api_token_env":"WB_TOKEN"}}]}"#,
         );
         let policy = file(
+            &root,
             "policy",
             r#"{"version":1,"enabled":false,"timezone":"Asia/Yekaterinburg","sender_email_env":"SENDER","audiences":[{"id":"owner","email_env":"OWNER","managers":[{"actor_id":"diana","account_ids":["ozon"]}]}]}"#,
         );
-        vec![
+        let values = vec![
             (
                 DATABASE_URL_ENV,
                 "postgresql://report_collector:password@position-db/ozon_positions".to_owned(),
             ),
             (ACCESS_CONFIG_ENV, registry.display().to_string()),
             (POLICY_PATH_ENV, policy.display().to_string()),
-        ]
+        ];
+        (root, values)
     }
 
     fn config(entries: &[(&str, String)]) -> Result<ReportCollectorConfig> {
@@ -525,16 +507,17 @@ mod tests {
 
     #[test]
     fn standalone_collection_config_never_reads_mail_or_marketplace_secrets() {
+        let (root, mut values) = entries();
         let path = file(
+            &root,
             "collection-policy",
             r#"{"version":1,"enabled":true,"timezone":"Asia/Yekaterinburg","account_ids":["ozon","wb"]}"#,
         );
-        let mut values = entries();
         values[2] = (COLLECTION_POLICY_PATH_ENV, path.display().to_string());
         values.push((MODE_ENV, "scheduled".to_owned()));
         values.push((
             CREDENTIAL_DIRECTORY_ENV,
-            directory("empty-credentials").display().to_string(),
+            directory(&root, "empty-credentials").display().to_string(),
         ));
         let mut looked_up = Vec::new();
         let config = ReportCollectorConfig::from_lookup(&mut |name| {
@@ -581,7 +564,8 @@ mod tests {
 
     #[test]
     fn disabled_config_has_exact_pilot_plan_and_restricted_database() {
-        let config = config(&entries()).unwrap();
+        let (_root, values) = entries();
+        let config = config(&values).unwrap();
         assert_eq!(config.mode(), ReportCollectorMode::Disabled);
         assert!(!config.policy().enabled);
         assert_eq!(config.collection_plan().len(), 1);
@@ -593,13 +577,14 @@ mod tests {
 
     #[test]
     fn replenishment_collection_is_explicitly_opt_in() {
-        assert!(!config(&entries()).unwrap().replenishment_enabled());
+        let (_root, values) = entries();
+        assert!(!config(&values).unwrap().replenishment_enabled());
         for (value, expected) in [("true", true), ("false", false)] {
-            let mut values = entries();
+            let (_root, mut values) = entries();
             values.push(("REPORT_COLLECTION_REPLENISHMENT_ENABLED", value.to_owned()));
             assert_eq!(config(&values).unwrap().replenishment_enabled(), expected);
         }
-        let mut values = entries();
+        let (_root, mut values) = entries();
         values.push(("REPORT_COLLECTION_REPLENISHMENT_ENABLED", "yes".to_owned()));
         assert!(config(&values).is_err());
     }
@@ -614,14 +599,14 @@ mod tests {
             "postgresql://report_collector:password@/ozon_positions",
             "postgresql://report_collector:password@position-db/ozon_positions?options=-csearch_path%3Dpublic",
         ] {
-            let mut values = entries();
+            let (_root, mut values) = entries();
             values[0] = (DATABASE_URL_ENV, url.to_owned());
             assert!(config(&values).is_err());
         }
-        let mut values = entries();
+        let (_root, mut values) = entries();
         values.push((MODE_ENV, "live".to_owned()));
         assert!(config(&values).is_err());
-        let mut values = entries();
+        let (_root, mut values) = entries();
         values[2] = (POLICY_PATH_ENV, values[1].1.clone());
         assert!(config(&values).is_err());
     }
@@ -633,21 +618,22 @@ mod tests {
             snapshot::{Marketplace, SnapshotSource},
         };
 
+        let (root, mut values) = entries();
         let enabled_policy = file(
+            &root,
             "scheduled-policy",
             r#"{"version":1,"enabled":true,"timezone":"Asia/Yekaterinburg","sender_email_env":"SENDER","audiences":[{"id":"owner","email_env":"OWNER","managers":[{"actor_id":"diana","account_ids":["ozon"]},{"actor_id":"wb","account_ids":["wb"]}]}]}"#,
         );
-        let mut values = entries();
         values[2] = (POLICY_PATH_ENV, enabled_policy.display().to_string());
         values.push((MODE_ENV, "scheduled".to_owned()));
-        let credential_directory = directory("scheduled-credentials");
+        let credential_directory = directory(&root, "scheduled-credentials");
         for (name, value) in [
             ("ID", "client-id"),
             ("KEY", "api-key"),
             ("PERF_ID", "performance-client-id"),
             ("PERF_SECRET", "performance-client-secret"),
         ] {
-            fs::write(credential_directory.join(name), format!("{value}\n")).unwrap();
+            file(&credential_directory, name, &format!("{value}\n"));
         }
         values.push((
             CREDENTIAL_DIRECTORY_ENV,
@@ -675,7 +661,7 @@ mod tests {
                 .is_ok()
         );
 
-        fs::write(credential_directory.join("WB_TOKEN"), personal_wb_token()).unwrap();
+        file(&credential_directory, "WB_TOKEN", &personal_wb_token());
         assert!(
             scheduled
                 .resolve_wb_scheduled(&claim(
@@ -742,7 +728,7 @@ mod tests {
             }
         }
 
-        let mut disabled_policy_values = entries();
+        let (_root, mut disabled_policy_values) = entries();
         disabled_policy_values.push((MODE_ENV, "scheduled".to_owned()));
         assert!(config(&disabled_policy_values).is_err());
 
@@ -750,7 +736,7 @@ mod tests {
         missing_directory.retain(|(key, _)| *key != CREDENTIAL_DIRECTORY_ENV);
         assert!(config(&missing_directory).is_err());
 
-        let mut unexpected_directory = entries();
+        let (_root, mut unexpected_directory) = entries();
         unexpected_directory.push((
             CREDENTIAL_DIRECTORY_ENV,
             credential_directory.display().to_string(),
@@ -760,9 +746,10 @@ mod tests {
 
     #[test]
     fn credential_directory_is_bounded_exact_and_never_follows_symlinks() {
-        let root = directory("credential-boundaries");
+        let dir = private_tempdir();
+        let root = directory(&dir, "credential-boundaries");
         let directory = CredentialDirectory::open(&root).unwrap();
-        fs::write(root.join("TOKEN"), "secret\r\n").unwrap();
+        file(&root, "TOKEN", "secret\r\n");
         assert_eq!(directory.read("TOKEN").as_deref(), Some("secret"));
         for invalid in [
             "",

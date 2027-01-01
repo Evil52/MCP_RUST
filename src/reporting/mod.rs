@@ -14,3 +14,5 @@ pub mod source_collection;
 
 #[cfg(test)]
 mod readiness_tests;
+#[cfg(test)]
+mod test_files;

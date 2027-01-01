@@ -288,11 +288,7 @@ mod tests {
         net::{TcpListener, TcpStream},
         num::NonZeroUsize,
         process::{Command, Stdio},
-        sync::{
-            OnceLock,
-            atomic::{AtomicU64, Ordering},
-            mpsc,
-        },
+        sync::{OnceLock, mpsc},
         time::Duration,
     };
 
@@ -316,7 +312,6 @@ mod tests {
 
     const KID: &str = "test-key";
 
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     static TEST_KEY: OnceLock<TestKey> = OnceLock::new();
 
     struct TestKey {
@@ -400,20 +395,11 @@ mod tests {
     }
 
     fn registry_with_actors(actors: &serde_json::Value) -> RegistrySource {
-        let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("mcp-ozon-auth-{}-{id}.json", std::process::id()));
-        fs::write(
-            &path,
-            serde_json::to_vec_pretty(&json!({
-                "version": 1,
-                "actors": actors,
-                "accounts": [],
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        RegistrySource::new(path).unwrap()
+        RegistrySource::fixture(&json!({
+            "version": 1,
+            "actors": actors,
+            "accounts": [],
+        }))
     }
 
     fn jwks() -> String {

@@ -169,35 +169,48 @@ AND has_sequence_privilege(
 AND NOT has_sequence_privilege(
     current_user, 'control.wb_audit_events_id_seq', 'UPDATE'
 )
-AND NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_proc accessible_function
+AND NOT has_table_privilege(current_user, 'marketplace_quota.departures',
+    'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+AND NOT has_any_column_privilege(current_user, 'marketplace_quota.departures',
+    'SELECT,INSERT,UPDATE,REFERENCES')
+AND (
+    -- Require every coordinator routine and no other user-defined entry points.
+    -- A missing catalog attribute must fail closed even inside bool_and.
+    SELECT count(*) = 4 AND bool_and((
+        function_schema.nspname = 'marketplace_quota'
+        AND f.prokind = 'f'
+        AND f.prosecdef
+        AND f.proconfig = ARRAY['search_path=pg_catalog']
+        AND f.proargtypes[0] = 'pg_catalog.text'::regtype
+        AND (
+          (f.proname = 'try_hold'
+            AND f.pronargs = 1
+            AND f.proretset
+            AND f.prorettype = 'pg_catalog.record'::regtype
+            AND f.proargmodes = ARRAY['i','t','t']::"char"[]
+            AND f.proargnames[2:3] = ARRAY['ticket','wait_ms']
+            AND f.proallargtypes[2] = 'pg_catalog.text'::regtype
+            AND f.proallargtypes[3] = 'pg_catalog.int8'::regtype)
+          OR (f.pronargs = 2 AND NOT f.proretset AND f.proargmodes IS NULL AND (
+            (f.proname = 'try_acquire'
+              AND f.proargtypes[1] = 'pg_catalog.int8'::regtype
+              AND f.prorettype = 'pg_catalog.int8'::regtype)
+            OR (f.proname = 'extend_cooldown'
+              AND f.proargtypes[1] = 'pg_catalog.int8'::regtype
+              AND f.prorettype = 'pg_catalog.void'::regtype)
+            OR (f.proname = 'release_hold'
+              AND f.proargtypes[1] = 'pg_catalog.text'::regtype
+              AND f.prorettype = 'pg_catalog.bool'::regtype)
+          ))
+        )
+    ) IS TRUE)
+    FROM pg_catalog.pg_proc f
     JOIN pg_catalog.pg_namespace function_schema
-      ON function_schema.oid=accessible_function.pronamespace
+      ON function_schema.oid=f.pronamespace
     WHERE function_schema.nspname <> 'information_schema'
       AND function_schema.nspname !~ '^pg_'
-      AND has_schema_privilege(
-        current_user, function_schema.oid, 'USAGE'
-      )
-      AND has_function_privilege(
-        current_user, accessible_function.oid, 'EXECUTE'
-      )
-      -- The shared coordinator grants exactly two scalar operations. Match
-      -- catalog fields rather than nullable to_regprocedure lookups: an absent
-      -- migration must never hide another executable user function.
-      AND NOT (
-        function_schema.nspname = 'marketplace_quota'
-        AND accessible_function.prokind = 'f'
-        AND NOT accessible_function.proretset
-        AND accessible_function.pronargs = 2
-        AND accessible_function.proargtypes[0] = 'pg_catalog.text'::regtype
-        AND accessible_function.proargtypes[1] = 'pg_catalog.int8'::regtype
-        AND (
-          (accessible_function.proname = 'try_acquire'
-            AND accessible_function.prorettype = 'pg_catalog.int8'::regtype)
-          OR (accessible_function.proname = 'extend_cooldown'
-            AND accessible_function.prorettype = 'pg_catalog.void'::regtype)
-        )
-      )
+      AND has_schema_privilege(current_user, function_schema.oid, 'USAGE')
+      AND has_function_privilege(current_user, f.oid, 'EXECUTE')
 )
 AND (
     SELECT array_agg(

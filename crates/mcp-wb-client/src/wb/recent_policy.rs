@@ -11,6 +11,8 @@ pub const DAILY_LIMITS: &str = "/api/advert/v0/daily-limits";
 pub const DISCREPANCIES: &str = "/api/supplies/v1/discrepancies/{supplyId}";
 pub const ITEM_RETURNS: &str = "/api/analytics/v1/item-returns";
 pub const DOWNLOADS: &str = "/api/v2/nm-report/downloads";
+pub const REPORT_CREATE_LABEL: &str = "analytics:POST:/api/v2/nm-report/downloads";
+pub const REPORT_STATUS_LABEL: &str = "analytics:GET:/api/v2/nm-report/downloads";
 pub const DOWNLOAD_FILE: &str = "/api/v2/nm-report/downloads/file/{downloadId}";
 pub const DOWNLOAD_LABEL: &str = "analytics:/api/v2/nm-report/downloads/file/{downloadId}";
 
@@ -46,14 +48,14 @@ pub(super) const ENDPOINTS: &[EndpointPolicy] = &[
     EndpointPolicy {
         method: Method::POST,
         path: DOWNLOADS,
-        label: "analytics:/api/v2/nm-report/downloads",
+        label: REPORT_CREATE_LABEL,
         host: ApiHost::Analytics,
         request_class: RequestClass::AnalyticsDownloads,
     },
     EndpointPolicy {
         method: Method::GET,
         path: DOWNLOADS,
-        label: "analytics:/api/v2/nm-report/downloads",
+        label: REPORT_STATUS_LABEL,
         host: ApiHost::Analytics,
         request_class: RequestClass::AnalyticsDownloadStatus,
     },

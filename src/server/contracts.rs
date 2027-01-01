@@ -207,6 +207,14 @@ pub struct WbResult {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
+pub struct WbReportResult {
+    #[serde(flatten)]
+    pub source: WbResult,
+    /// Method-specific policy label. The legacy endpoint is shared by POST and GET.
+    pub operation_id: &'static str,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct WbSellerWarehouseStocksResult {
     #[serde(flatten)]
     pub source: WbResult,

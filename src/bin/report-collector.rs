@@ -23,7 +23,7 @@ use mcp_ozon::reporting::{
     snapshot::Marketplace,
     wb_source::{WbClientReportTransport, WbReportSource},
 };
-use mcp_ozon::runtime::print_runtime_version_if_requested;
+use mcp_ozon::runtime::runtime_arguments;
 use std::{path::PathBuf, sync::Arc};
 use tokio::time::{Duration, MissedTickBehavior, timeout};
 use tokio_util::sync::CancellationToken;
@@ -43,10 +43,9 @@ const MAX_CONSECUTIVE_SCHEDULER_FAILURES: u32 = 5;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    if print_runtime_version_if_requested("report-collector", &arguments)? {
+    let Some(arguments) = runtime_arguments(env!("CARGO_BIN_NAME"))? else {
         return Ok(());
-    }
+    };
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()

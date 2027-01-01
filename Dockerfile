@@ -30,17 +30,19 @@ LABEL org.opencontainers.image.revision="${MCP_RELEASE_GIT_SHA}"
 RUN apk upgrade --no-cache \
     && apk add --no-cache ca-certificates \
     && addgroup -S -g 10001 mcp \
-    && adduser -S -D -H -u 10001 -G mcp mcp
+    && adduser -S -D -H -u 10001 -G mcp mcp \
+    && mkdir -p /run/mcp-tenant /var/lib/mcp-state \
+    && chown mcp:mcp /run/mcp-tenant /var/lib/mcp-state \
+    && chmod 0700 /run/mcp-tenant /var/lib/mcp-state
 
 COPY --from=builder /build/runtime-bin/mcp-ozon /usr/local/bin/mcp-ozon
 COPY config/access.example.json /etc/mcp-ozon/access.json
 
-ENV MCP_TRANSPORT=http \
-    MCP_BIND=0.0.0.0:8787 \
-    OZON_API_BASE_URL=https://api-seller.ozon.ru \
-    OZON_REQUEST_TIMEOUT_SECONDS=30 \
+# The on-premise defaults already select HTTP, Ozon's origin and config/access.json.
+# Preserve existing bind mounts without injecting on-premise settings into SaaS.
+RUN ln -s /etc/mcp-ozon /config
+ENV MCP_BIND=0.0.0.0:8787 \
     RUST_LOG=mcp_ozon=info,rmcp=info
-ENV MCP_ACCESS_CONFIG=/etc/mcp-ozon/access.json
 
 EXPOSE 8787
 # mimalloc returns freed pages to the OS at once instead of after its
@@ -50,5 +52,5 @@ USER mcp
 
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=5 \
-    CMD ["wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8787/readyz"]
+    CMD wget -q -T 2 -O /dev/null "http://127.0.0.1:${MCP_HEALTH_PORT:-8787}/readyz"
 ENTRYPOINT ["/usr/local/bin/mcp-ozon"]

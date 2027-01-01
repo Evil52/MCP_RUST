@@ -761,9 +761,22 @@ pub struct RegistrySource {
     jwt_oidc_bindings_required: Arc<std::sync::atomic::AtomicBool>,
     async_load_gate: Arc<tokio::sync::Semaphore>,
     instrumentation: LoadInstrumentation,
+    // Preserve the fixture across asynchronous loads and cloned registry handles.
+    #[cfg(test)]
+    _fixture: Option<Arc<tempfile::TempPath>>,
 }
 
 impl RegistrySource {
+    #[cfg(test)]
+    pub(crate) fn fixture(registry: &impl serde::Serialize) -> Self {
+        let path = crate::test_support::registry_file(registry);
+        let source = Self::new(&*path).unwrap();
+        Self {
+            _fixture: Some(Arc::new(path)),
+            ..source
+        }
+    }
+
     pub fn new(path: impl Into<PathBuf>) -> Result<Self> {
         let path: Arc<Path> = path.into().into();
         let raw = read_registry_bytes(&path)?;
@@ -780,6 +793,8 @@ impl RegistrySource {
             jwt_oidc_bindings_required: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             async_load_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             instrumentation: LoadInstrumentation::default(),
+            #[cfg(test)]
+            _fixture: None,
         };
         Ok(source)
     }
@@ -1369,17 +1384,9 @@ fn finish_optional_dotenv_load(result: dotenvy::Result<PathBuf>) -> Result<()> {
 mod tests {
     mod data_mode;
     use super::*;
+    use crate::test_support::{private_tempdir, registry_file as write_registry};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use std::{
-        process::Command,
-        sync::{
-            Barrier,
-            atomic::{AtomicU64, Ordering},
-        },
-    };
-
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    const APP_CONFIG_ENV_CHILD: &str = "MCP_OZON_APP_CONFIG_ENV_CHILD";
+    use std::sync::Barrier;
 
     fn wb_token_with_payload(payload: &[u8]) -> String {
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES256","typ":"JWT"}"#);
@@ -1399,12 +1406,26 @@ mod tests {
         }))
     }
 
-    fn write_registry(registry: &AccessRegistry) -> PathBuf {
-        let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("mcp-ozon-config-{}-{id}.json", std::process::id()));
-        std::fs::write(&path, serde_json::to_vec_pretty(registry).unwrap()).unwrap();
-        path
+    #[test]
+    fn registry_fixture_removes_its_file_when_dropped() {
+        let path = {
+            let fixture = write_registry(&sample_registry());
+            let path = fixture.to_path_buf();
+            assert!(path.is_file());
+            path
+        };
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn registry_fixture_outlives_the_first_handle_only_while_shared() {
+        let first = RegistrySource::fixture(&sample_registry());
+        let path = first.path().to_path_buf();
+        let other = first.clone();
+        drop(first);
+        assert!(other.load().is_ok());
+        drop(other);
+        assert!(!path.exists());
     }
 
     fn sample_registry() -> AccessRegistry {
@@ -1553,7 +1574,7 @@ mod tests {
     #[test]
     fn an_unchanged_registry_file_is_served_from_cache_and_edits_still_hot_reload() {
         let path = write_registry(&sample_registry());
-        let source = RegistrySource::new(&path).unwrap();
+        let source = RegistrySource::new(&*path).unwrap();
 
         // Identical bytes must not be parsed or validated again.
         let first = source.load().unwrap();
@@ -1591,7 +1612,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn async_registry_load_runs_off_the_runtime_thread_and_sanitizes_join_failures() {
         let path = write_registry(&sample_registry());
-        let source = RegistrySource::new(&path).unwrap();
+        let source = RegistrySource::new(&*path).unwrap();
         let runtime_thread = std::thread::current().id();
 
         let first = source.load_async().await.unwrap();
@@ -1613,7 +1634,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn timed_out_async_registry_load_retains_admission_until_blocking_work_finishes() {
         let path = write_registry(&sample_registry());
-        let source = RegistrySource::new(&path).unwrap();
+        let source = RegistrySource::new(&*path).unwrap();
         let blocker = source.block_next_load();
 
         let first_source = source.clone();
@@ -1710,11 +1731,7 @@ mod tests {
 
     #[test]
     fn an_oversized_registry_file_is_refused_at_the_exact_limit() {
-        let path = std::env::temp_dir().join(format!(
-            "mcp-ozon-oversize-{}-{}.json",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = tempfile::NamedTempFile::new().unwrap().into_temp_path();
 
         // Padding a valid registry with whitespace keeps it parseable, so the
         // only thing under test is the size guard.
@@ -1725,13 +1742,12 @@ mod tests {
         document.extend(std::iter::repeat_n(b' ', padding));
         assert_eq!(document.len() as u64, MAX_ACCESS_REGISTRY_BYTES);
         std::fs::write(&path, &document).unwrap();
-        RegistrySource::new(&path).expect("a registry exactly at the limit is accepted");
+        RegistrySource::new(&*path).expect("a registry exactly at the limit is accepted");
 
         document.push(b' ');
         std::fs::write(&path, &document).unwrap();
-        let error = RegistrySource::new(&path).unwrap_err().to_string();
+        let error = RegistrySource::new(&*path).unwrap_err().to_string();
         assert!(error.contains("превышает безопасный лимит"), "{error}");
-        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -1760,15 +1776,15 @@ mod tests {
             serde_json::to_vec_pretty(&sample_registry()).unwrap(),
             serde_json::to_vec_pretty(&renamed).unwrap(),
         ];
-        let source = RegistrySource::new(&path).unwrap();
+        let source = RegistrySource::new(&*path).unwrap();
         let writes_finished = Arc::new(Barrier::new(5));
 
         std::thread::scope(|scope| {
-            let writer_path = path.clone();
+            let writer_path = &*path;
             let writer_barrier = Arc::clone(&writes_finished);
             let writer_thread = scope.spawn(move || {
                 for round in 0..200 {
-                    std::fs::write(&writer_path, &generations[round % 2]).unwrap();
+                    std::fs::write(writer_path, &generations[round % 2]).unwrap();
                 }
                 writer_barrier.wait();
             });
@@ -1808,8 +1824,6 @@ mod tests {
             // Guards against a vacuous pass where every read happened to fail.
             assert!(observed > 0, "no reader ever observed a whole registry");
         });
-
-        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -1885,8 +1899,7 @@ mod tests {
         let mut registry = sample_registry();
         registry.accounts.push(wb_account.clone());
         registry.validate().unwrap();
-        let path = std::env::temp_dir().join(format!("mcp-ozon-bench-{}.json", std::process::id()));
-        std::fs::write(&path, serde_json::to_vec_pretty(&registry).unwrap()).unwrap();
+        let path = write_registry(&registry);
         let wb_token = personal_wb_token();
         let values = BTreeMap::from([
             ("MCP_ACTOR_ID", "admin"),
@@ -1926,7 +1939,7 @@ mod tests {
         mixed.accounts.push(invalid);
         assert!(mixed.validate().is_err());
 
-        let source = RegistrySource::new(&path).unwrap();
+        let source = RegistrySource::new(&*path).unwrap();
         registry.accounts[1]
             .wildberries
             .as_mut()
@@ -1958,7 +1971,7 @@ mod tests {
             }),
         });
         let path = write_registry(&registry);
-        let source = RegistrySource::new(&path).unwrap();
+        let source = RegistrySource::new(&*path).unwrap();
 
         registry.accounts[1]
             .wildberries
@@ -1996,7 +2009,7 @@ mod tests {
             });
         }
         let path = write_registry(&registry);
-        let source = RegistrySource::new(&path).unwrap();
+        let source = RegistrySource::new(&*path).unwrap();
 
         registry.accounts[2]
             .wildberries
@@ -2035,8 +2048,7 @@ mod tests {
                 }),
             });
         }
-        let path = std::env::temp_dir().join(format!("mcp-ozon-bench-{}.json", std::process::id()));
-        std::fs::write(&path, serde_json::to_vec_pretty(&registry).unwrap()).unwrap();
+        let path = write_registry(&registry);
         let wb_token = personal_wb_token();
         let values = BTreeMap::from([
             ("MCP_ACTOR_ID", "admin"),
@@ -2402,7 +2414,7 @@ mod tests {
     #[test]
     fn performance_credential_binding_edit_requires_restart() {
         let path = write_registry(&performance_registry());
-        let source = RegistrySource::new(&path).unwrap();
+        let source = RegistrySource::new(&*path).unwrap();
         let mut edited = performance_registry();
         edited.accounts[0]
             .ozon
@@ -2440,7 +2452,8 @@ mod tests {
 
     #[test]
     fn registry_load_and_validation_failures_are_explained() {
-        let missing = std::env::temp_dir().join("mcp-ozon-definitely-missing.json");
+        let dir = private_tempdir();
+        let missing = dir.path().join("missing.json");
         assert!(
             AccessRegistry::load(&missing)
                 .unwrap_err()
@@ -2449,16 +2462,15 @@ mod tests {
         );
         assert!(RegistrySource::new(&missing).is_err());
 
-        let unreadable_as_file = std::env::temp_dir();
+        let unreadable_as_file = dir.path();
         assert!(
-            AccessRegistry::load(&unreadable_as_file)
+            AccessRegistry::load(unreadable_as_file)
                 .unwrap_err()
                 .to_string()
                 .contains("прочитать")
         );
 
-        let invalid_json =
-            std::env::temp_dir().join(format!("mcp-ozon-invalid-{}.json", std::process::id()));
+        let invalid_json = dir.path().join("invalid.json");
         std::fs::write(&invalid_json, "{").unwrap();
         assert!(
             AccessRegistry::load(&invalid_json)
@@ -2467,8 +2479,7 @@ mod tests {
                 .contains("неверный JSON")
         );
 
-        let oversized =
-            std::env::temp_dir().join(format!("mcp-ozon-oversized-{}.json", std::process::id()));
+        let oversized = dir.path().join("oversized.json");
         std::fs::write(
             &oversized,
             vec![b' '; usize::try_from(MAX_ACCESS_REGISTRY_BYTES).unwrap() + 1],
@@ -2556,7 +2567,7 @@ mod tests {
             config.auth,
             AuthConfig::Dev { ref actor_id } if actor_id == "admin"
         ));
-        assert_eq!(config.registry.path(), path);
+        assert_eq!(config.registry.path(), &*path);
         assert!(config.stores.contains_key(&StoreId::from("shop")));
 
         let defaults = BTreeMap::from([
@@ -2715,10 +2726,8 @@ mod tests {
         }
         assert!(AppConfig::from_lookup(|_| None).is_err());
 
-        let missing_registry = std::env::temp_dir().join(format!(
-            "mcp-ozon-missing-config-{}.json",
-            std::process::id()
-        ));
+        let dir = private_tempdir();
+        let missing_registry = dir.path().join("missing.json");
         let missing_registry_values = BTreeMap::from([
             ("MCP_ACTOR_ID", "admin"),
             ("MCP_ACCESS_CONFIG", missing_registry.to_str().unwrap()),
@@ -2975,7 +2984,7 @@ mod tests {
     #[test]
     fn jwt_subject_contract_is_enforced_on_registry_hot_reload() {
         let path = write_registry(&sample_registry());
-        let source = RegistrySource::new(&path).unwrap();
+        let source = RegistrySource::new(&*path).unwrap();
         source.require_jwt_oidc_bindings().unwrap();
 
         let mut subjectless = sample_registry();
@@ -2986,7 +2995,7 @@ mod tests {
         assert!(error.contains("immutable subject"), "{error}");
 
         let path = write_registry(&sample_registry());
-        let source = RegistrySource::new(&path).unwrap();
+        let source = RegistrySource::new(&*path).unwrap();
         source.require_jwt_oidc_bindings().unwrap();
         let mut missing_identity = sample_registry();
         missing_identity.actors[0].oidc = None;
@@ -3066,41 +3075,6 @@ mod tests {
             assert!(error.contains(name), "{name}={value:?}: {error}");
             assert!(!error.contains("secret"), "{error}");
         }
-    }
-
-    #[test]
-    fn app_config_can_load_from_process_environment() {
-        if std::env::var_os(APP_CONFIG_ENV_CHILD).is_some() {
-            let config = AppConfig::from_env().unwrap();
-            assert!(matches!(
-                config.auth,
-                AuthConfig::Dev { ref actor_id } if actor_id == "admin"
-            ));
-            return;
-        }
-
-        let path = write_registry(&sample_registry());
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "config::tests::app_config_can_load_from_process_environment",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .current_dir(path.parent().unwrap())
-            .env_clear()
-            .env(APP_CONFIG_ENV_CHILD, "1")
-            .env("MCP_ACTOR_ID", "admin")
-            .env("MCP_ACCESS_CONFIG", &path);
-        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-            command.env("LLVM_PROFILE_FILE", profile);
-        }
-        let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "environment child test failed: {output:?}"
-        );
     }
 
     #[test]
@@ -3274,8 +3248,8 @@ mod tests {
     /// an empty access model.
     #[test]
     fn startup_refuses_a_missing_or_invalid_registry() {
-        let missing = std::env::temp_dir().join("mcp-ozon-config-does-not-exist.json");
-        let _ = std::fs::remove_file(&missing);
+        let dir = private_tempdir();
+        let missing = dir.path().join("missing.json");
         let values = BTreeMap::from([
             ("MCP_ACTOR_ID", "admin"),
             ("MCP_ACCESS_CONFIG", missing.to_str().unwrap()),

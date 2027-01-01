@@ -1,0 +1,26 @@
+# Docker Compose 2.24.4+. Replace host storage with disposable per-project
+# volumes and remove network access, keeping the production entrypoint and probes.
+services:
+  worker:
+    restart: "no"
+    network_mode: none
+    volumes: !override
+      - config:/run/mcp-tenant:ro
+      - state:/var/lib/mcp-state
+  bootstrap:
+    image: ${MCP_SERVER_IMAGE:?use the tested server image}
+    pull_policy: never
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: []
+    environment:
+      MCP_DEPLOYMENT_MODE: saas
+      MCP_TENANT_CONFIG: /run/mcp-tenant/profile.json
+    volumes:
+      - config:/run/mcp-tenant
+      - state:/var/lib/mcp-state
+volumes:
+  config:
+  state:

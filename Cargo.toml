@@ -31,6 +31,9 @@ default-members = [
 exclude = ["vendor/rmcp", "vendor/rust_xlsxwriter"]
 resolver = "3"
 
+[workspace.dependencies]
+tempfile = "3"
+
 [features]
 default = ["runtime-binaries"]
 runtime-binaries = []
@@ -146,6 +149,7 @@ todo = "deny"
 unimplemented = "deny"
 
 [dependencies]
+pico-args = "0.5"
 aws-lc-rs = "1"
 getrandom = "0.4"
 zeroize = "1"
@@ -188,6 +192,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 mcp-wb-client = { version = "=0.2.1", path = "crates/mcp-wb-client", features = ["test-support"] }
 mcp-ozon-client = { version = "=0.2.1", path = "crates/mcp-ozon-client", features = ["test-support"] }
 mcp-transport = { version = "=0.1.0", path = "crates/mcp-transport", features = ["test-support"] }

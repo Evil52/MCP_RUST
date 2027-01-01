@@ -18,13 +18,11 @@ python_coverage_report="$report_dir/python-coverage.xml"
 python_coverage_data="$report_dir/python-coverage"
 shellcheck_report="$report_dir/shellcheck-issues.json"
 zizmor_report="$report_dir/zizmor.sarif"
-semgrep_report="$report_dir/semgrep.sarif"
 test_report_tmp="$test_report.tmp"
 clippy_report_tmp="$clippy_report.tmp"
 coverage_report_tmp="$coverage_report.tmp"
 shellcheck_output_tmp="$report_dir/shellcheck.json1.tmp"
 zizmor_report_tmp="$zizmor_report.tmp"
-semgrep_report_tmp="$semgrep_report.tmp"
 
 cleanup() {
   rm -f \
@@ -32,8 +30,7 @@ cleanup() {
     "$clippy_report_tmp" \
     "$coverage_report_tmp" \
     "$shellcheck_output_tmp" \
-    "$zizmor_report_tmp" \
-    "$semgrep_report_tmp"
+    "$zizmor_report_tmp"
 }
 trap cleanup EXIT
 
@@ -95,7 +92,10 @@ if [[ "$mode" == "--all" || "$mode" == "--rust-ci" ]]; then
 fi
 
 rm -rf "$python_coverage_report" "$python_coverage_data" "$shellcheck_report" \
-  "$zizmor_report" "$semgrep_report"
+  "$zizmor_report"
+if [[ "$mode" == "--all" ]]; then
+  rm -f "$report_dir/semgrep.sarif"
+fi
 echo "==> Sonar analysis tools"
 if [[ ! -x "$tools_dir/bin/python" ]]; then
   python3 -m venv "$tools_dir"
@@ -172,25 +172,8 @@ git ls-files -z -- '.github/workflows/*.yml' '.github/workflows/*.yaml' '.github
   | xargs -0 "$tools_dir/bin/zizmor" --offline --format=sarif > "$zizmor_report_tmp"
 mv "$zizmor_report_tmp" "$zizmor_report"
 
-echo "==> Semgrep SAST"
-semgrep_bin="$(command -v semgrep || true)"
-if [[ -z "$semgrep_bin" && -x "$project_root/target/verification/semgrep-venv/bin/semgrep" ]]; then
-  semgrep_bin="$project_root/target/verification/semgrep-venv/bin/semgrep"
+if [[ "$mode" == "--all" ]]; then
+  PATH="$PATH:$project_root/target/verification/semgrep-venv/bin" sh scripts/sonar-semgrep.sh
 fi
-if [[ -z "$semgrep_bin" ]]; then
-  echo "semgrep is required: brew install semgrep (or install into target/verification/semgrep-venv)" >&2
-  exit 1
-fi
-"$semgrep_bin" scan \
-  --config p/rust \
-  --config p/python \
-  --config p/dockerfile \
-  --config p/secrets \
-  --metrics=off \
-  --quiet \
-  --sarif \
-  --output "$semgrep_report_tmp" \
-  .
-mv "$semgrep_report_tmp" "$semgrep_report"
 
 echo "Sonar reports are ready (executed and skipped test results preserved)."

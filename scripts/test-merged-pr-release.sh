@@ -4,19 +4,16 @@ set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/mcp-tested-pr.XXXXXX")"
-# shellcheck disable=SC2317,SC2329 # Called indirectly by the EXIT trap.
-cleanup() {
-  rm -rf "$work_dir"
-}
-trap cleanup EXIT
+trap 'rm -rf "$work_dir"' EXIT
 
 mkdir -p "$work_dir/repo/scripts" "$work_dir/bin" "$work_dir/fixtures"
-cp "$project_root/scripts/verify-merged-pr-release.sh" "$work_dir/repo/scripts/"
+cp "$project_root/scripts/verify-merged-pr-release.sh" \
+  "$project_root/scripts/verify-codeql-check.sh" "$work_dir/repo/scripts/"
 printf 'release source\n' >"$work_dir/repo/source.txt"
 git -C "$work_dir/repo" init --quiet
 git -C "$work_dir/repo" config user.name test
 git -C "$work_dir/repo" config user.email test@example.invalid
-git -C "$work_dir/repo" add scripts/verify-merged-pr-release.sh source.txt
+git -C "$work_dir/repo" add scripts source.txt
 git -C "$work_dir/repo" commit --quiet -m fixture
 
 release_sha="$(git -C "$work_dir/repo" rev-parse HEAD)"
@@ -52,17 +49,19 @@ required_checks=(
   "Marketplace serialization fuzz smoke"
   "Python and static analysis"
   "Production Readiness Gate"
+  "CodeQL"
 )
 required_checks_json="$(printf '%s\n' "${required_checks[@]}" | jq -R . | jq -s .)"
-jq -n --argjson names "$required_checks_json" '
+jq -n --argjson names "$required_checks_json" --arg sha "$tested_head_sha" '
   {
     check_runs: [
       $names[]
       | {
           name: .,
+          head_sha: $sha,
           status: "completed",
           conclusion: "success",
-          app: {slug: "github-actions"}
+          app: {slug: (if . == "CodeQL" then "github-advanced-security" else "github-actions" end)}
         }
     ]
   }
@@ -77,7 +76,17 @@ case "$endpoint" in
     cat "$MOCK_PULLS_JSON"
     ;;
   */check-runs?filter=latest\&per_page=100)
-    cat "$MOCK_CHECKS_JSON"
+    if [[ -n "${MOCK_SLOW_CHECKS-}" ]]; then
+      : >"$MOCK_SLOW_CHECKS.started"
+      sleep 2
+      : >"$MOCK_SLOW_CHECKS.finished"
+    fi
+    if [[ -n "${MOCK_FIRST_CHECKS-}" && -e "$MOCK_FIRST_CHECKS" ]]; then
+      cat "$MOCK_FIRST_CHECKS"
+      mv "$MOCK_FIRST_CHECKS" "$MOCK_FIRST_CHECKS.used"
+    else
+      cat "$MOCK_CHECKS_JSON"
+    fi
     ;;
   */git/commits/*)
     cat "$MOCK_HEAD_COMMIT_JSON"
@@ -90,6 +99,16 @@ esac
 EOF
 chmod 700 "$work_dir/bin/gh"
 
+# A successful result past the deadline must not reach release evidence.
+if PATH="$work_dir/bin:$PATH" MOCK_SLOW_CHECKS="$work_dir/slow" \
+  MOCK_CHECKS_JSON="$work_dir/fixtures/checks.json" \
+  "$work_dir/repo/scripts/verify-codeql-check.sh" Evil52/MCP_RUST "$tested_head_sha" 1 --json \
+    >"$work_dir/late.json"; then
+  echo "CodeQL verification accepted a late success" >&2
+  exit 1
+fi
+[[ -e "$work_dir/slow.started" && ! -e "$work_dir/slow.finished" && ! -s "$work_dir/late.json" ]] || exit 1
+
 run_verifier() {
   PATH="$work_dir/bin:$PATH" \
     MOCK_PULLS_JSON="$work_dir/fixtures/pulls.json" \
@@ -99,6 +118,46 @@ run_verifier() {
       "$release_sha" Evil52/MCP_RUST master "$1"
 }
 
+cp "$work_dir/fixtures/checks.json" "$work_dir/fixtures/complete.json"
+expect_rejection() {
+  local reason="$1" change="$2"
+  jq "$change" "$work_dir/fixtures/complete.json" >"$work_dir/fixtures/checks.json"
+  if run_verifier "$work_dir/rejected.json" >/dev/null 2>&1 || [[ -e "$work_dir/rejected.json" ]]; then
+    echo "merged PR verification accepted $reason" >&2
+    exit 1
+  fi
+}
+
+# All 13 Actions jobs can pass while the independent CodeQL verdict fails.
+expect_rejection "failed CodeQL" '(.check_runs[] | select(.name == "CodeQL")).conclusion = "failure"'
+expect_rejection "neutral CodeQL" '(.check_runs[] | select(.name == "CodeQL")).conclusion = "neutral"'
+expect_rejection "incomplete CodeQL" '(.check_runs[] | select(.name == "CodeQL")).status = "in_progress"'
+expect_rejection "a CodeQL namesake" '(.check_runs[] | select(.name == "CodeQL")).app.slug = "github-actions"'
+expect_rejection "stale CodeQL" '(.check_runs[] | select(.name == "CodeQL")).head_sha = ("a" * 40)'
+expect_rejection "conflicting CodeQL verdicts" '.check_runs += [(.check_runs[] | select(.name == "CodeQL") | .conclusion = "failure")]'
+expect_rejection "stale Quality" '(.check_runs[] | select(.name == "Quality")).head_sha = ("a" * 40)'
+expect_rejection "failed Quality after success" '.check_runs += [(.check_runs[] | select(.name == "Quality") | .conclusion = "failure")]'
+
+# The PR job may initially see an incomplete neutral result, followed by
+# the independent CodeQL verdict on a later page after Rust finishes.
+jq '(.check_runs[] | select(.name == "CodeQL")).conclusion = "neutral"' \
+  "$work_dir/fixtures/complete.json" >"$work_dir/fixtures/first.json"
+jq '{check_runs:.check_runs[:-1]}, {check_runs:.check_runs[-1:]}' \
+  "$work_dir/fixtures/complete.json" >"$work_dir/fixtures/checks.json"
+cp "$work_dir/fixtures/first.json" "$work_dir/fixtures/once.json"
+if PATH="$work_dir/bin:$PATH" \
+  MOCK_FIRST_CHECKS="$work_dir/fixtures/once.json" \
+  MOCK_CHECKS_JSON="$work_dir/fixtures/checks.json" \
+  "$work_dir/repo/scripts/verify-codeql-check.sh" Evil52/MCP_RUST "$tested_head_sha" 0; then
+  echo "CodeQL verification retried a neutral snapshot without a wait" >&2
+  exit 1
+fi
+test -e "$work_dir/fixtures/once.json.used"
+PATH="$work_dir/bin:$PATH" \
+  MOCK_FIRST_CHECKS="$work_dir/fixtures/first.json" \
+  MOCK_CHECKS_JSON="$work_dir/fixtures/checks.json" \
+  "$work_dir/repo/scripts/verify-codeql-check.sh" Evil52/MCP_RUST "$tested_head_sha" 2
+test -e "$work_dir/fixtures/first.json.used"
 run_verifier "$work_dir/tested-pr.json" >/dev/null
 jq -e \
   --arg release_sha "$release_sha" \
@@ -109,11 +168,10 @@ jq -e \
     and .source_tree == $source_tree
     and .pull_request_number == 59
     and .tested_head_sha == $tested_head_sha
-    and (.required_checks | length == 13)
-    and (.required_checks | contains(["Semgrep Rust", "Sonar Quality Gate"]))
+    and (.required_checks | length == 14)
+    and (.required_checks | contains(["Semgrep Rust", "Sonar Quality Gate", "CodeQL"]))
   ' "$work_dir/tested-pr.json" >/dev/null
 
-cp "$work_dir/fixtures/checks.json" "$work_dir/fixtures/complete.json"
 for missing in "${required_checks[@]}"; do
   jq --arg missing "$missing" 'del(.check_runs[] | select(.name == $missing))' \
     "$work_dir/fixtures/complete.json" >"$work_dir/fixtures/checks.json"
@@ -125,19 +183,7 @@ done
 
 jq -n --arg tree "$(printf 'c%.0s' {1..40})" '{tree: {sha: $tree}}' \
   >"$work_dir/fixtures/head-commit.json"
-jq -n --argjson names "$required_checks_json" '
-  {
-    check_runs: [
-      $names[]
-      | {
-          name: .,
-          status: "completed",
-          conclusion: "success",
-          app: {slug: "github-actions"}
-        }
-    ]
-  }
-' >"$work_dir/fixtures/checks.json"
+cp "$work_dir/fixtures/complete.json" "$work_dir/fixtures/checks.json"
 if run_verifier "$work_dir/wrong-tree.json" >/dev/null 2>&1; then
   echo "merged PR verification accepted a different source tree" >&2
   exit 1

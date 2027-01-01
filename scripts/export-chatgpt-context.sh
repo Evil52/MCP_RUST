@@ -27,8 +27,10 @@ files=(
   compose.sonar.yaml
   .github/dependabot.yml
   .github/workflows/ci.yml
-  .github/actions/docker/action.yml
-  .github/actions/security/action.yml
+  scripts/ci-images.sh
+  scripts/check-vendored-rmcp.sh
+  scripts/test-hardened-container.sh
+  scripts/test-session-bursts.sh
   .github/workflows/release.yml
   ops/macos/com.ofk.mcp-ozon-runtime.plist.in
   scripts/ensure-local-runtime.sh

@@ -13,16 +13,29 @@ use std::{
 };
 use zeroize::{Zeroize as _, Zeroizing};
 
-const MAX_RECORD: usize = 8 * 1024 * 1024;
+pub(super) const MAX_RECORD: usize = 8 * 1024 * 1024;
 const NONCE: usize = 12;
+type RecordBytes = Zeroizing<Vec<u8>>;
 
-pub(super) struct Vault {
+fn sealed_limit() -> usize {
+    NONCE + MAX_RECORD + AES_256_GCM.tag_len()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Location<'a> {
+    pub(super) tenant: &'a str,
+    pub(super) dir: &'a Path,
+    pub(super) key_file: &'a Path,
+}
+
+/// Only a Vault<File> has the exclusive writer lease. A snapshot can only read.
+pub(super) struct Vault<Lease = File> {
     tenant: String,
     dir: PathBuf,
     keys: Vec<LessSafeKey>,
-    _lease: File,
+    _lease: Lease,
 }
-fn private(path: &Path, directory: bool) -> Result<()> {
+fn private(path: &Path, directory: bool) -> Result<fs::Metadata> {
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
         (if directory {
@@ -32,24 +45,32 @@ fn private(path: &Path, directory: bool) -> Result<()> {
         }) && metadata.permissions().mode().trailing_zeros() >= 6,
         "expected private, non-symlink tenant state (0700) or key file (0600)"
     );
-    Ok(())
+    Ok(metadata)
 }
 
-pub(super) fn secret_bytes(path: &Path, max: usize) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) fn secret_bytes(path: &Path, max: usize) -> Result<RecordBytes> {
     private(path, false)?;
-    let mut bytes = Zeroizing::new(Vec::new());
-    File::open(path)?
-        .take((max + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        !bytes.is_empty() && bytes.len() <= max,
-        "invalid secret length"
-    );
+    read_bytes(&File::open(path)?, max)
+}
+
+fn read_bytes(file: &File, max: usize) -> Result<RecordBytes> {
+    let len = usize::try_from(file.metadata()?.len())?;
+    ensure!((1..=max).contains(&len), "invalid secret length");
+    // Reserve the EOF probe too. A concurrent size change must fail without
+    // growing the buffer and leaving an unwiped allocation behind.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(len + 1));
+    file.take((len + 1) as u64).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() == len, "secret length changed during read");
     Ok(bytes)
 }
 
-impl Vault {
-    pub(super) fn open(tenant: &str, dir: &Path, key_file: &Path) -> Result<Self> {
+impl<Lease> Vault<Lease> {
+    fn with_lease(location: Location<'_>, lease: Lease) -> Result<Self> {
+        let Location {
+            tenant,
+            dir,
+            key_file,
+        } = location;
         private(dir, true)?;
         ensure!(
             dir.file_name().and_then(|s| s.to_str()) == Some(tenant),
@@ -72,15 +93,6 @@ impl Vault {
             keys.push(LessSafeKey::new(key));
         }
         ensure!((1..=4).contains(&keys.len()), "expected one to four keys");
-        let lease = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(dir.join("worker.lock"))?;
-        lease
-            .try_lock()
-            .context("tenant is already in use; stop its worker first")?;
         Ok(Self {
             tenant: tenant.to_owned(),
             dir: dir.to_owned(),
@@ -88,26 +100,28 @@ impl Vault {
             _lease: lease,
         })
     }
-    fn name(slot: &str) -> String {
-        let id = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(Sha256::digest(slot.as_bytes()));
-        format!("{id}.sealed")
-    }
     fn aad(&self, name: &str) -> String {
         format!("marketplace-v1/{}/{name}", self.tenant)
     }
     pub(super) fn dir(&self) -> &Path {
         &self.dir
     }
-    fn unseal(&self, name: &str) -> Result<Zeroizing<Vec<u8>>> {
-        let record = secret_bytes(&self.dir.join(name), MAX_RECORD + NONCE + 16)?;
+    fn unseal(&self, name: &str) -> Result<RecordBytes> {
+        let record = secret_bytes(&self.dir.join(name), sealed_limit())?;
+        self.decrypt(name, &record)
+    }
+    fn decrypt(&self, name: &str, record: &[u8]) -> Result<RecordBytes> {
         let (prefix, data) = record.split_at_checked(NONCE).context("truncated record")?;
         let nonce: [u8; NONCE] = prefix.try_into()?;
+        let aad = self.aad(name);
+        let mut plain = Zeroizing::new(vec![0; data.len()]);
         for key in &self.keys {
-            let mut plain = Zeroizing::new(data.to_vec());
+            // A failed in-place open may overwrite the output. Each key must
+            // see the original ciphertext and tag in the same scratch buffer.
+            plain.copy_from_slice(data);
             if let Ok(bytes) = key.open_in_place(
                 Nonce::assume_unique_for_key(nonce),
-                Aad::from(self.aad(name).as_bytes()),
+                Aad::from(aad.as_bytes()),
                 &mut plain,
             ) {
                 let length = bytes.len();
@@ -117,7 +131,89 @@ impl Vault {
         }
         anyhow::bail!("record authentication failed")
     }
-    fn seal(&self, name: &str, value: &[u8]) -> Result<()> {
+    pub(super) fn load_bytes(&self, slot: &str) -> Result<Option<RecordBytes>> {
+        let name = Vault::name(slot);
+        match fs::symlink_metadata(self.dir.join(&name)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+            Ok(_) => self.unseal(&name).map(Some),
+        }
+    }
+}
+
+impl Vault<()> {
+    pub(super) fn snapshot(location: Location<'_>) -> Result<Self> {
+        Self::with_lease(location, ())
+    }
+
+    /// A publication has a fresh inode per worker. Only its publisher ever
+    /// locks it exclusively. Probe the same descriptor around the ledger read:
+    /// if the worker exited, even a fast restart cannot revive that lock.
+    pub(super) fn with_publication<T>(
+        &self,
+        slot: &str,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<(T, Option<RecordBytes>)> {
+        let name = Vault::name(slot);
+        let path = self.dir.join(&name);
+        if !path.try_exists()? {
+            return Ok((read()?, None));
+        }
+        private(&path, false)?;
+        let file = File::open(path)?;
+        let live = || match file.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Err(fs::TryLockError::Error(error)) => Err(error),
+        };
+        if !live()? {
+            drop(file);
+            return Ok((read()?, None));
+        }
+        let bytes = self.decrypt(&name, &read_bytes(&file, sealed_limit())?)?;
+        let data = read()?;
+        Ok((data, live()?.then_some(bytes)))
+    }
+}
+
+impl Vault {
+    fn name(slot: &str) -> String {
+        let id = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(Sha256::digest(slot.as_bytes()));
+        format!("{id}.sealed")
+    }
+    /// Metadata only. A complete authenticated read is still required on open.
+    pub(super) fn record_size(&self, slot: &str) -> Result<usize> {
+        let metadata = private(&self.dir.join(Self::name(slot)), false)?;
+        let len = usize::try_from(metadata.len())?;
+        let overhead = NONCE + AES_256_GCM.tag_len();
+        ensure!(
+            len > overhead && len <= sealed_limit(),
+            "invalid record size"
+        );
+        Ok(len - overhead)
+    }
+
+    pub(super) fn open(location: Location<'_>) -> Result<Self> {
+        Self::try_open(location)?.context("tenant is already in use; stop its worker first")
+    }
+
+    /// Only contention is retryable. Never replace or delete a held lock.
+    pub(super) fn try_open(location: Location<'_>) -> Result<Option<Self>> {
+        private(location.dir, true)?;
+        let lease = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(location.dir.join("worker.lock"))?;
+        match lease.try_lock() {
+            Ok(()) => Self::with_lease(location, lease).map(Some),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(err)) => Err(err.into()),
+        }
+    }
+    fn seal(&self, name: &str, value: &[u8], publish: bool) -> Result<File> {
         ensure!(
             !value.is_empty() && value.len() <= MAX_RECORD,
             "invalid record size"
@@ -126,7 +222,8 @@ impl Vault {
         getrandom::fill(&mut nonce)
             .ok()
             .context("nonce generation failed")?;
-        let mut buf = Zeroizing::new(value.to_vec());
+        let mut buf = Zeroizing::new(Vec::with_capacity(value.len() + AES_256_GCM.tag_len()));
+        buf.extend_from_slice(value);
         self.keys[0]
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce),
@@ -145,6 +242,11 @@ impl Vault {
             .mode(0o600)
             .open(&temp)?;
         let result = (|| -> Result<()> {
+            // Lock the private inode before it becomes visible. A snapshot
+            // reader probing an old publication can never delay startup.
+            if publish {
+                file.try_lock()?;
+            }
             file.write_all(&nonce)?;
             file.write_all(&buf)?;
             file.sync_all()?;
@@ -155,18 +257,14 @@ impl Vault {
         if result.is_err() {
             let _ = fs::remove_file(temp);
         }
-        result
-    }
-    pub(super) fn load_bytes(&self, slot: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
-        let name = Self::name(slot);
-        match fs::symlink_metadata(self.dir.join(&name)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-            Ok(_) => self.unseal(&name).map(Some),
-        }
+        result?;
+        Ok(file)
     }
     pub(super) fn put(&self, slot: &str, value: &[u8]) -> Result<()> {
-        self.seal(&Self::name(slot), value)
+        self.seal(&Self::name(slot), value, false).map(drop)
+    }
+    pub(super) fn publish(&self, slot: &str, value: &[u8]) -> Result<File> {
+        self.seal(&Self::name(slot), value, true)
     }
     pub(super) fn remove(&self, slot: &str) -> Result<()> {
         match fs::remove_file(self.dir.join(Self::name(slot))) {
@@ -179,7 +277,7 @@ impl Vault {
         for entry in fs::read_dir(&self.dir)? {
             let name = entry?.file_name();
             if let Some(record) = name.to_str().filter(|s| s.ends_with(".sealed")) {
-                self.seal(record, &self.unseal(record)?)?;
+                self.seal(record, &self.unseal(record)?, false)?;
             }
         }
         Ok(())

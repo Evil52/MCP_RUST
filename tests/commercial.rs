@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{Read as _, Write as _},
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
@@ -142,6 +142,36 @@ fn profiles_fail_closed_before_network_or_secrets() {
 }
 
 #[test]
+fn check_rejects_ambiguous_wb_report_rates_without_blocking_maintenance() {
+    const LEGACY: &str = "wb:analytics:/api/v2/nm-report/downloads";
+    const STATUS: &str = "wb:analytics:GET:/api/v2/nm-report/downloads";
+    const CREATE: &str = "wb:analytics:POST:/api/v2/nm-report/downloads";
+    let rate = || json!({"units_per_request": 1, "kopecks_per_unit": 0});
+    let mut t = Temp::new();
+    t.cfg["billing"]["rates"][LEGACY] = rate();
+    let output = t.run(&["check"], false);
+    let error = String::from_utf8_lossy(&output.stderr);
+    for key in [LEGACY, STATUS, CREATE] {
+        assert!(error.contains(key), "missing {key} in {error}");
+    }
+
+    t.run(&["init"], true);
+    t.run(&["rewrap"], true);
+    let usage: Value = serde_json::from_slice(&t.run(&["usage"], true).stdout).unwrap();
+    assert_eq!(usage["monthly"]["requests"], 0);
+    t.run(&["disable"], true);
+
+    t.cfg["billing"]["rates"][STATUS] = rate();
+    t.run(&["check"], false);
+    for key in [STATUS, CREATE] {
+        t.cfg["billing"]["rates"] = json!({ (key): rate() });
+        t.run(&["check"], true);
+    }
+    t.cfg["billing"]["rates"] = json!({ (STATUS): rate(), (CREATE): rate() });
+    t.run(&["check"], true);
+}
+
+#[test]
 fn maintenance_preserves_ledger_and_rejects_wrong_token_without_disclosure() {
     let t = Temp::new();
     t.run(&["usage"], false);
@@ -161,6 +191,8 @@ fn maintenance_preserves_ledger_and_rejects_wrong_token_without_disclosure() {
     assert!(!String::from_utf8_lossy(&report.stdout).contains("synthetic-private-value"));
     let parsed: Value = serde_json::from_slice(&report.stdout).unwrap();
     assert_eq!(parsed["monthly"]["requests"], 0);
+    assert_eq!(parsed["active_policy"], Value::Null);
+    assert_eq!(parsed["at_least_80_percent"], Value::Null);
     t.run(&["disable"], true);
     assert!(t.root.join("north/DISABLED").is_file());
 }
@@ -185,8 +217,7 @@ fn mismatched_status_never_prints_the_response() {
     assert!(!diagnostic.contains("synthetic-"));
 }
 
-#[test]
-fn wb_only_worker_refuses_unauthenticated_http_and_respects_stop() {
+fn provision_worker() -> (Temp, SocketAddr, String) {
     let mut t = Temp::new();
     t.access["accounts"].as_array_mut().unwrap().remove(0);
     t.cfg["ozon"] = Value::Null;
@@ -205,16 +236,173 @@ fn wb_only_worker_refuses_unauthenticated_http_and_respects_stop() {
     );
     t.write_secret("wb", &token);
     t.run(&["put", "wb-token", "north_wb", "wb"], true);
-    drop(socket);
-    let mut worker = Worker(t.server().stdin(Stdio::null()).spawn().unwrap());
+    (t, addr, token)
+}
+
+fn wait_for_listener(worker: &mut Worker, addr: SocketAddr) -> TcpStream {
     let start = Instant::now();
-    let conn = loop {
-        if let Ok(stream) = TcpStream::connect(addr) {
-            break stream;
-        }
+    loop {
         assert!(worker.0.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(8));
+        if let Ok(stream) = TcpStream::connect(addr) {
+            return stream;
+        }
         std::thread::sleep(Duration::from_millis(40));
-    };
+    }
+}
+
+#[test]
+fn malformed_standby_never_falls_back_to_on_premise() {
+    let temp = Temp::new();
+    for args in [["--standby", "extra"], ["extra", "--standby"]] {
+        let output = temp
+            .server()
+            .env_remove("MCP_DEPLOYMENT_MODE")
+            .env_remove("MCP_TENANT_CONFIG")
+            .env("MCP_BIND", "invalid")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unexpected tenant worker arguments")
+        );
+    }
+}
+
+fn waiting_standby(t: &Temp) -> Worker {
+    let event = t.root.join("standby.log");
+    let mut standby = Worker(
+        t.server()
+            .arg("--standby")
+            .stderr(fs::File::create(&event).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    while !fs::read_to_string(&event)
+        .unwrap()
+        .contains("waiting for tenant lease")
+    {
+        assert!(
+            standby.0.try_wait().unwrap().is_none(),
+            "standby exited before handover"
+        );
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    standby
+}
+
+fn terminate(worker: &mut Worker) {
+    assert!(
+        Command::new("kill")
+            .arg("-TERM")
+            .arg(worker.0.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let start = Instant::now();
+    loop {
+        if let Some(status) = worker.0.try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "expected clean SIGTERM exit, got {status}"
+            );
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "SIGTERM timeout");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn sigterm_stops_waiting_standby_before_handover() {
+    let (t, addr, _) = provision_worker();
+    let mut active = Worker(t.server().spawn().unwrap());
+    drop(wait_for_listener(&mut active, addr));
+    let mut standby = waiting_standby(&t);
+    terminate(&mut standby);
+    assert!(active.0.try_wait().unwrap().is_none());
+    drop(active);
+    t.run(&["rewrap"], true);
+    assert!(TcpStream::connect(addr).is_err());
+}
+
+#[tokio::test]
+async fn sigterm_cancels_handover_and_releases_the_lease_during_quota_preflight() {
+    let (t, addr, _) = provision_worker();
+    let quota = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let db = quota.local_addr().unwrap();
+    let mut standby = Worker(
+        t.server()
+            .arg("--standby")
+            .env(
+                "MCP_MARKETPLACE_QUOTA_DATABASE_URL",
+                format!("postgresql://report_collector@{db}/test"),
+            )
+            .spawn()
+            .unwrap(),
+    );
+    // Keep the accepted PostgreSQL connection open without answering startup.
+    let (_pending, _) = tokio::time::timeout(Duration::from_secs(5), quota.accept())
+        .await
+        .expect("standby did not reach quota preflight")
+        .unwrap();
+    t.run(&["rewrap"], false);
+    terminate(&mut standby);
+    t.run(&["rewrap"], true);
+    assert!(TcpStream::connect(addr).is_err());
+}
+
+#[test]
+fn standby_takes_over_only_after_the_active_process_exits() {
+    let (mut t, addr, _) = provision_worker();
+    t.cfg["billing"]["max_daily_requests"] = json!(100);
+    let mut active = Worker(t.server().spawn().unwrap());
+    drop(wait_for_listener(&mut active, addr));
+    let mut standby = waiting_standby(&t);
+    assert!(active.0.try_wait().unwrap().is_none());
+    t.cfg["billing"]["max_daily_requests"] = json!(200);
+    let before: Value = serde_json::from_slice(&t.run(&["usage"], true).stdout).unwrap();
+    assert_eq!(before["active_policy"]["max_daily_requests"], 100);
+    assert_eq!(before["policy_matches_profile"], false);
+    drop(active);
+    let mut socket = wait_for_listener(&mut standby, addr);
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        socket,
+        "GET /readyz HTTP/1.1
+Host: north.example.org
+Connection: close
+
+"
+    )
+    .unwrap();
+    let mut response = String::new();
+    socket.read_to_string(&mut response).unwrap();
+    assert_probe_status(&response, StatusCode::OK);
+    let after: Value = serde_json::from_slice(&t.run(&["usage"], true).stdout).unwrap();
+    assert_eq!(after["active_policy"]["max_daily_requests"], 200);
+    assert_eq!(after["policy_matches_profile"], true);
+    t.run(&["rewrap"], false);
+    t.run(&["disable"], true);
+    drop(standby);
+    let stopped: Value = serde_json::from_slice(&t.run(&["usage"], true).stdout).unwrap();
+    assert_eq!(stopped["active_policy"], Value::Null);
+    assert_eq!(stopped["at_least_80_percent"], Value::Null);
+    let result = t.server().arg("--standby").output().unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("tenant disabled"));
+}
+
+#[test]
+fn wb_only_worker_refuses_unauthenticated_http_and_respects_stop() {
+    let (t, addr, token) = provision_worker();
+    let mut worker = Worker(t.server().stdin(Stdio::null()).spawn().unwrap());
+    let conn = wait_for_listener(&mut worker, addr);
     let probe = |mut stream: TcpStream, host: &str, status: StatusCode| {
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -231,7 +419,11 @@ fn wb_only_worker_refuses_unauthenticated_http_and_respects_stop() {
         "north.example.org",
         StatusCode::UNAUTHORIZED,
     );
+    // Read a consistent reservation snapshot without releasing the writer lease.
+    let report: Value = serde_json::from_slice(&t.run(&["usage"], true).stdout).unwrap();
+    assert_eq!(report["monthly"]["requests"], 0);
     t.run(&["rewrap"], false);
+    t.run(&["revoke-wb", "north_wb"], false);
     t.run(&["disable"], true);
     drop(worker);
     let result = t.server().output().unwrap();

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Read effective rules, not a local snapshot or a single named ruleset.
+set -euo pipefail
+
+if (( $# != 0 )); then
+  echo "usage: $0" >&2
+  exit 64
+fi
+read_pages() {
+  gh api --paginate "repos/Evil52/MCP_RUST/$1"
+}
+
+rules="$(read_pages rules/branches/master | jq -ces 'add')"
+writers="$(read_pages 'collaborators?per_page=100' | jq -es '
+  [.[][] | select(.type == "User" and .permissions.push == true)] | length
+')"
+if (( writers == 0 )); then
+  echo "could not confirm a human collaborator with write access" >&2
+  exit 1
+fi
+
+# These are the GitHub App IDs of github-actions and github-advanced-security.
+# Rules from every active ruleset on master apply cumulatively.
+problems="$(jq -r --argjson writers "$writers" '
+  [.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] as $checks |
+  ["Quality", "Core library source lines", "Dependency security", "Hardened container",
+   "Analyze (rust)", "Analyze (actions)", "Dependency review"] as $required |
+  [
+    ((["required_linear_history", "deletion", "non_fast_forward"] - map(.type))[]
+      | "master must enforce the \(.) rule"),
+    if any(.[]; .type == "pull_request" and .parameters.required_review_thread_resolution == true)
+      then empty else "master must require a PR with resolved conversations" end,
+    if $writers < 2 or any(.[]; .type == "pull_request" and .parameters.required_approving_review_count >= 1)
+      then empty else "master must require an independent review" end,
+    if any(.[]; .type == "required_status_checks" and .parameters.strict_required_status_checks_policy == true)
+      then empty else "master must require an up-to-date branch" end,
+    (($required - ($checks | map(.context)))[] | "master must require \(.)"),
+    if any($checks[]; .context == "Production Readiness Gate" and .integration_id == 15368) then empty
+      else "master must require Production Readiness Gate from GitHub Actions" end,
+    if any($checks[]; .context == "CodeQL" and .integration_id == 57789) then empty
+      else "master must require CodeQL from GitHub Code Scanning" end
+  ] | .[]
+' <<<"$rules")"
+
+environments="$(read_pages 'environments?per_page=100' | jq -ces '[.[].environments[]]')"
+status=0
+if [[ -n "$problems" ]]; then
+  printf '%s\n' "$problems" >&2
+  status=1
+fi
+for target in staging production; do
+  if ! jq -e --arg target "$target" 'any(.[]; .name == $target
+      and .deployment_branch_policy.custom_branch_policies == true
+      and .deployment_branch_policy.protected_branches == false)' <<<"$environments" >/dev/null; then
+    echo "$target environment with an explicit branch policy is required" >&2
+    status=1
+    continue
+  fi
+  policies="$(read_pages "environments/$target/deployment-branch-policies?per_page=100" | jq -ces '[.[].branch_policies[]]')"
+  if ! jq -e 'length == 1 and .[0].name == "master" and .[0].type == "branch"' <<<"$policies" >/dev/null; then
+    echo "$target may only deploy from the master branch" >&2
+    status=1
+  fi
+done
+
+if (( writers > 1 )) && ! jq -e '
+  any(.[] | select(.name == "production") | .protection_rules[];
+      .type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length) > 0)
+' <<<"$environments" >/dev/null; then
+  echo "production must require an independent deployment review" >&2
+  status=1
+fi
+
+if (( status == 0 )); then
+  printf 'Effective master and deployment rules passed (%s human writers)\n' "$writers"
+fi
+exit "$status"

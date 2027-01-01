@@ -1,5 +1,40 @@
 pub use mcp_transport::test_support::mock_http;
 
+/// Keep every synthetic account, credential and artifact under a single
+/// test-owned root, even when the process uses a shared temporary directory.
+pub fn private_tempdir() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("mcp-reporting-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().unwrap()
+}
+
+pub fn private_file(dir: &tempfile::TempDir, name: &str, body: &[u8]) -> std::path::PathBuf {
+    use std::io::Write as _;
+    let path = dir.path().join(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(&path).unwrap().write_all(body).unwrap();
+    path
+}
+
+pub fn gmail_directory(values: [(&str, &str); 3]) -> tempfile::TempDir {
+    let directory = private_tempdir();
+    for (name, value) in values {
+        private_file(&directory, name, value.as_bytes());
+    }
+    directory
+}
+
 /// Count allocations only inside the operation, excluding the fixture and logging.
 #[cfg(feature = "allocation-profiling")]
 pub fn profile(name: &str, mut operation: impl FnMut()) -> allocation_counter::AllocationInfo {

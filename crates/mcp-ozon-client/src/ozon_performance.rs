@@ -313,13 +313,17 @@ impl PerformanceRequestPacer {
         }
     }
 
+    async fn try_reserve_request_slot(&self) -> Option<tokio::sync::MutexGuard<'_, Instant>> {
+        let next = self.next_allowed.lock().await;
+        (*next <= Instant::now()).then_some(next)
+    }
+
+    #[cfg(test)]
     async fn try_claim_request_slot(&self, interval: Duration) -> bool {
-        let mut next_allowed = self.next_allowed.lock().await;
-        let now = Instant::now();
-        if *next_allowed > now {
+        let Some(mut slot) = self.try_reserve_request_slot().await else {
             return false;
-        }
-        *next_allowed = now + interval;
+        };
+        *slot = Instant::now() + interval;
         true
     }
 
@@ -407,6 +411,7 @@ impl AccountState {
         self.pacing.wait_until_ready().await;
     }
 
+    #[cfg(test)]
     async fn try_claim_request_slot(&self, interval: Duration) -> bool {
         self.pacing.try_claim_request_slot(interval).await
     }
@@ -818,6 +823,7 @@ impl PerformanceClient {
         body: Option<&Value>,
         token: &str,
     ) -> Result<RequestAttempt, PerformanceError> {
+        let request = self.prepare_request(&route.method, route.path, query, body, token)?;
         loop {
             state.api_cooldown.check().await?;
             state.wait_until_ready().await;
@@ -826,23 +832,17 @@ impl PerformanceClient {
             // Another ready waiter may have claimed the account slot between
             // the non-blocking readiness check and permit acquisition. Never
             // sleep while retaining scarce network capacity: release and retry.
-            if !state.try_claim_request_slot(self.interval).await {
+            let Some(mut slot) = state.pacing.try_reserve_request_slot().await else {
                 drop(permits);
                 continue;
-            }
-
-            self.admit_shared_request(state, "api", MIN_REQUEST_INTERVAL)
-                .await?;
-            if !self
-                .budget
-                .reserve("performance", state.store.0.as_str(), route.label)
+            };
+            self.admit_api_request(state, route.label).await?;
+            *slot = Instant::now() + self.interval;
+            drop(slot);
+            let response = request
+                .send()
                 .await
-            {
-                return Err(PerformanceError::BudgetDenied);
-            }
-            let response = self
-                .send_request(&route.method, route.path, query, body, token)
-                .await?;
+                .map_err(|error| classify_transport(&error))?;
             self.defer_shared_response(state, "api", &response).await?;
             if response.status() == StatusCode::UNAUTHORIZED {
                 let request_id = safe_request_id(response.headers());
@@ -859,14 +859,14 @@ impl PerformanceClient {
         }
     }
 
-    async fn send_request(
+    fn prepare_request(
         &self,
         method: &Method,
         path: &str,
         query: &[(&'static str, String)],
         body: Option<&Value>,
         token: &str,
-    ) -> Result<Response, PerformanceError> {
+    ) -> Result<reqwest::RequestBuilder, PerformanceError> {
         let mut authorization = HeaderValue::from_str(&Zeroizing::new(format!("Bearer {token}")))
             .map_err(|_| PerformanceError::InvalidToken)?;
         authorization.set_sensitive(true);
@@ -880,10 +880,7 @@ impl PerformanceClient {
         if let Some(body) = body {
             request = request.json(body);
         }
-        request
-            .send()
-            .await
-            .map_err(|error| classify_transport(&error))
+        Ok(request)
     }
 }
 

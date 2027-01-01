@@ -69,6 +69,44 @@ impl PerformanceClient {
         self
     }
 
+    pub(super) async fn admit_api_request(
+        &self,
+        state: &AccountState,
+        route: &'static str,
+    ) -> Result<(), PerformanceError> {
+        state.api_cooldown.check().await?;
+        let charge = self
+            .budget
+            .charge("performance", state.store.0.as_str(), route);
+        let receipt = if self.shared_quota.is_enabled() {
+            let key = QuotaKey::ozon_performance(&state.credentials.client_id, "api")?;
+            match self
+                .shared_quota
+                .prepare_metered(&[(&key, super::MIN_REQUEST_INTERVAL)], charge)
+                .await
+            {
+                Err(error @ mcp_transport::marketplace_quota::QuotaError::Limited { .. }) => {
+                    // Prefer the local vendor error when both gates observed it.
+                    state.api_cooldown.check().await?;
+                    return Err(error.into());
+                }
+                result => result?,
+            }
+        } else {
+            charge.prepare().await
+        }
+        .ok_or(PerformanceError::BudgetDenied)?;
+        // A sibling may have been throttled while the charge was being saved.
+        if let Err(veto) = state.api_cooldown.check().await {
+            if !receipt.cancel_before_send().await {
+                return Err(PerformanceError::BudgetDenied);
+            }
+            return Err(veto);
+        }
+        drop(receipt);
+        Ok(())
+    }
+
     pub(super) async fn admit_shared_request(
         &self,
         state: &AccountState,

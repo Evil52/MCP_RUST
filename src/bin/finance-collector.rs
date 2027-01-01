@@ -30,7 +30,7 @@ use mcp_ozon::{
         wb_finance_source::{WbClientFinanceTransport, WbFinanceTransport},
         wb_source::WbReportSourceError,
     },
-    runtime::print_runtime_version_if_requested,
+    runtime::runtime_arguments,
     wb::{WbError, WbErrorKind},
 };
 use serde_json::{Value, json};
@@ -41,10 +41,9 @@ use arguments::{Arguments, Command, Egress, parse_arguments};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    if print_runtime_version_if_requested("finance-collector", &arguments)? {
+    let Some(arguments) = runtime_arguments(env!("CARGO_BIN_NAME"))? else {
         return Ok(());
-    }
+    };
     if arguments == ["--help"] {
         println!(
             "finance-collector probe-wb|collect-wb|list-reports-wb|reconcile-report-wb|publish-report-wb|sync-reports-wb|migrate-personal-quota --registry PATH --actor ID --account ID --credentials-dir PATH --state-dir PATH --from YYYY-MM-DD --to YYYY-MM-DD [--egress collector-proxy|direct]"

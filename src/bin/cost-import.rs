@@ -15,7 +15,7 @@ use mcp_ozon::{
         cost_import::{MAX_COST_IMPORT_BYTES, PostgresCostRepository, ValidatedCostBatch},
         cost_import_service::CostImportPolicy,
     },
-    runtime::print_runtime_version_if_requested,
+    runtime::runtime_arguments,
 };
 use serde_json::json;
 use tokio_postgres::{Config, config::Host};
@@ -99,10 +99,9 @@ fn database() -> Result<Config> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    if print_runtime_version_if_requested("cost-import", &arguments)? {
+    let Some(arguments) = runtime_arguments(env!("CARGO_BIN_NAME"))? else {
         return Ok(());
-    }
+    };
     let (writing, input) = match arguments.as_slice() {
         [command, input] if command == "validate" => (false, input),
         [command, input] if command == "import" => (true, input),

@@ -54,3 +54,37 @@ async fn each_retry_reserves_units_and_a_denial_never_reaches_the_peer() {
         ]
     );
 }
+
+struct ReportStatusOnly;
+
+impl Admission for ReportStatusOnly {
+    fn admit(&self, market: &str, _: &str, endpoint: &str) -> bool {
+        market == "wb" && endpoint == "analytics:GET:/api/v2/nm-report/downloads"
+    }
+}
+
+#[tokio::test]
+async fn status_price_does_not_authorize_creation_of_a_report() {
+    let (base, requests, task) = raw_http(vec![raw_response(200, "", b"{}")]);
+    let client = stats_client(&base, Duration::ZERO, StatsPolicy::SingleAttempt)
+        .with_budget(Budget::new(Arc::new(ReportStatusOnly)));
+    let uuid = "11111111-1111-4111-8111-111111111111";
+    let today = chrono::Utc::now().date_naive();
+    let query = serde_json::from_value(json!({
+        "download_id":uuid,"date_from":today.pred_opt().unwrap().to_string(),"date_to":today.to_string()
+    })).unwrap();
+    assert!(matches!(
+        client.stock_history_create("account", &query).await,
+        Err(WbError::InvalidArguments {
+            field: "wb_budget_denied"
+        })
+    ));
+    client
+        .analytics_report_status("account", uuid)
+        .await
+        .unwrap();
+    task.join().unwrap();
+    let sent: Vec<_> = requests.try_iter().collect();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].starts_with(b"GET /api/v2/nm-report/downloads"));
+}

@@ -107,16 +107,14 @@ pub async fn run(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::DirBuilderExt;
 
     #[test]
     fn fleet_rejects_duplicates_and_cross_account_before_any_execution() {
-        let root = std::env::temp_dir().join(format!(
-            "wb-fleet-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let directory = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let root = directory.path();
         let policy_path = root.join("policy.json");
         let mut policy: serde_json::Value = serde_json::from_str(include_str!(
             "../../../config/wb-automation-oduvanchik.v4.json"
@@ -143,6 +141,5 @@ mod tests {
         policy["account_id"] = serde_json::json!("another_account");
         fs::write(&policy_path, serde_json::to_vec(&policy).unwrap()).unwrap();
         assert!(options(&path).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 }
