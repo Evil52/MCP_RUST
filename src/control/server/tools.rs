@@ -615,7 +615,8 @@ impl ControlMcp {
                 }
                 let latest_registry = self
                     .registry
-                    .load()
+                    .load_async()
+                    .await
                     .map_err(|_| WritePermitFailure::Authorization)?;
                 let latest_actor = latest_registry
                     .actor(&actor.id)

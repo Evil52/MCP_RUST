@@ -32,11 +32,13 @@ exclude = ["vendor/rmcp", "vendor/rust_xlsxwriter"]
 resolver = "3"
 
 [workspace.dependencies]
+allocation-counter = "0.8.1"
 tempfile = "3"
 
 [features]
 default = ["runtime-binaries"]
 runtime-binaries = []
+allocation-profiling = []
 
 [[bin]]
 name = "mcp-ozon"
@@ -190,6 +192,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+allocation-counter.workspace = true
 tempfile.workspace = true
 mcp-wb-client = { version = "=0.2.1", path = "crates/mcp-wb-client", features = ["test-support"] }
 mcp-ozon-client = { version = "=0.2.1", path = "crates/mcp-ozon-client", features = ["test-support"] }

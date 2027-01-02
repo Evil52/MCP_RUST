@@ -466,12 +466,12 @@ impl WbClient {
             );
             return Ok(AttemptOutcome::Retry {
                 delay,
-                error: classify_http_status(
+                error: Box::new(classify_http_status(
                     status,
                     request_id,
                     retry_after.duration(),
                     String::from_utf8_lossy(&diagnostic).into_owned(),
-                ),
+                )),
             });
         }
 
@@ -517,7 +517,7 @@ impl WbClient {
         match result {
             Err(error) if will_retry => Ok(AttemptOutcome::Retry {
                 delay: retry_delay(attempt, None, &self.policy),
-                error,
+                error: Box::new(error),
             }),
             result => result.map(AttemptOutcome::Complete),
         }

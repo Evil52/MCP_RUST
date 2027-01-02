@@ -98,7 +98,7 @@ impl DatabaseQuota {
             let row = tx
                 .query_one(
                     "SELECT ticket, wait_ms FROM marketplace_quota.try_hold($1)",
-                    &[&key.0],
+                    &[&key.as_str()],
                 )
                 .await
                 .map_err(|_| QuotaError::Unavailable)?;
@@ -134,7 +134,7 @@ impl DatabaseQuota {
             let row = tx
                 .query_one(
                     "SELECT marketplace_quota.release_hold($1, $2)",
-                    &[&hold.key.0, &hold.ticket],
+                    &[&hold.key.as_str(), &hold.ticket],
                 )
                 .await
                 .map_err(|_| QuotaError::Unavailable)?;

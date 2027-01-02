@@ -12,11 +12,11 @@ async fn cancelling_a_refresh_releases_the_single_flight_gate() {
             outcome = &mut refresh => panic!("unexpected refresh completion {outcome:?}"),
             connection = server.accept() => {
                 let (_socket, _) = connection.unwrap();
-                assert!(auth.refresh_gate.try_lock().is_err());
+                assert!(auth.0.refresh_gate.try_lock().is_err());
             }
         }
     }
-    assert!(auth.refresh_gate.try_lock().is_ok());
+    assert!(auth.0.refresh_gate.try_lock().is_ok());
 }
 
 #[tokio::test]

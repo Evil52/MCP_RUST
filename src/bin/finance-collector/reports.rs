@@ -56,6 +56,7 @@ pub fn collection_identity(arguments: &Arguments) -> Result<String> {
 
 pub async fn execute(
     arguments: &Arguments,
+    client: &WbClient,
     identity: &access::CredentialIdentity,
     journal: &Arc<LocalJournal>,
 ) -> Result<Value> {
@@ -83,6 +84,7 @@ pub async fn execute(
     let checkpoints: Checkpoints = Some(Arc::<LocalJournal>::clone(journal));
     let transport = AuthorizedOfficialTransport {
         arguments,
+        client,
         identity,
         journal,
     };
@@ -229,28 +231,26 @@ fn source_failure(
     }
 }
 
-fn recheck(
-    arguments: &Arguments,
-    identity: &access::CredentialIdentity,
-) -> Result<access::ScopedClient> {
-    let fresh = access::resolve(arguments)?;
+fn recheck(arguments: &Arguments, identity: &access::CredentialIdentity) -> Result<()> {
+    let fresh_identity = access::verify_identity(arguments)?;
     ensure!(
-        &fresh.identity == identity,
+        &fresh_identity == identity,
         "financial credential binding changed before operation"
     );
-    Ok(fresh)
+    Ok(())
 }
 
 struct AuthorizedOfficialTransport<'a> {
     arguments: &'a Arguments,
+    client: &'a WbClient,
     identity: &'a access::CredentialIdentity,
     journal: &'a LocalJournal,
 }
 
 impl AuthorizedOfficialTransport<'_> {
-    fn authorized(&self) -> Result<WbClient, WbReportSourceError> {
+    fn authorized(&self) -> Result<&WbClient, WbReportSourceError> {
         recheck(self.arguments, self.identity)
-            .map(|fresh| fresh.client)
+            .map(|()| self.client)
             .map_err(|_| WbReportSourceError::Upstream(WbErrorKind::Forbidden))
     }
 }

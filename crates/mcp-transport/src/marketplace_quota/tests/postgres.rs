@@ -27,7 +27,7 @@ async fn definite_pre_commit_error_reverses_the_charge_once_and_releases_the_wri
         .batch_execute(&format!(
             "ALTER TABLE marketplace_quota.departures ADD CONSTRAINT refuse_departure
          CHECK (key <> '{}' OR next_allowed_at = '-infinity') NOT VALID",
-            key.0
+            key.as_str()
         ))
         .await
         .unwrap();
@@ -95,7 +95,7 @@ async fn cancelling_during_release_keeps_the_charge_and_the_connection_recovers(
     admin
         .query_one(
             "SELECT FROM marketplace_quota.departures WHERE key = $1 FOR UPDATE",
-            &[&key.0],
+            &[&key.as_str()],
         )
         .await
         .unwrap();
@@ -142,7 +142,7 @@ async fn lost_commit_acknowledgement_retains_the_charge_and_no_dispatch_permit()
            FOR EACH ROW WHEN (NEW.key = '{}' AND NEW.next_allowed_at > OLD.next_allowed_at)
            EXECUTE FUNCTION marketplace_quota.wait_for_test_commit();
          SELECT pg_advisory_lock(601722);",
-            key.0
+            key.as_str()
         ))
         .await
         .unwrap();

@@ -40,7 +40,7 @@ impl OzonClient {
         )
         .await
         .map_err(|_| OzonError::DeadlineExceeded)?;
-        outcome.map_err(|failure| failure.error)
+        outcome.map_err(|failure| *failure.error)
     }
 }
 

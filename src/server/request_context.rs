@@ -1,8 +1,23 @@
 //! Verified identity and registry attached to an MCP request.
 use super::{
-    AccessRegistry, Actor, Arc, AuthenticatedActor, OzonMcp, RequestContext, RequestIdentity,
-    RequestRegistry, RoleServer, config_error,
+    AccessRegistry, Actor, Arc, AuthenticatedActor, OzonMcp, RegistrySource, RequestContext,
+    RequestIdentity, RoleServer, config_error,
 };
+
+#[derive(Debug, Clone)]
+pub(super) enum RequestRegistry {
+    Loaded(Arc<AccessRegistry>),
+    Failed(Box<str>),
+}
+
+impl RequestRegistry {
+    pub(super) async fn load(source: &RegistrySource) -> Self {
+        match source.load_async().await {
+            Ok(registry) => Self::Loaded(registry),
+            Err(error) => Self::Failed(config_error(&error).into_boxed_str()),
+        }
+    }
+}
 
 pub(super) fn authenticated_actor(
     context: &RequestContext<RoleServer>,
@@ -43,7 +58,7 @@ impl OzonMcp {
     ) -> Result<Arc<AccessRegistry>, String> {
         match identity.registry.as_ref() {
             Some(RequestRegistry::Loaded(registry)) => Ok(Arc::clone(registry)),
-            Some(RequestRegistry::Failed(error)) => Err(error.clone()),
+            Some(RequestRegistry::Failed(error)) => Err(error.to_string()),
             None => self.registry_without_request_snapshot(),
         }
     }

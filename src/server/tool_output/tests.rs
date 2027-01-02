@@ -271,3 +271,88 @@ async fn limits_match_rmcp_json() {
         .await;
     assert_eq!(summary, Ok(()));
 }
+
+#[test]
+fn profile_tool_output_json_serialization() {
+    use std::time::Instant;
+
+    let template = catalog(2_000);
+    let iters = if cfg!(debug_assertions) { 3 } else { 20 };
+    let mut samples = Vec::with_capacity(iters);
+    for _ in 0..iters {
+        let input = ozon(template.clone());
+        let start = Instant::now();
+        let res = Json(input).into_call_tool_result().unwrap();
+        std::hint::black_box(res);
+        samples.push(start.elapsed());
+    }
+    samples.sort_unstable();
+    let p50 = samples[samples.len() / 2].as_secs_f64() * 1_000_000.0;
+    let p95 = samples[(samples.len() - 1) * 95 / 100].as_secs_f64() * 1_000_000.0;
+    #[cfg(feature = "allocation-profiling")]
+    {
+        let input = ozon(template);
+        let stats = allocation_counter::measure(move || {
+            let res = Json(input).into_call_tool_result().unwrap();
+            std::hint::black_box(res);
+        });
+        eprintln!(
+            "PERF tool_output_json_2000_items: p50={p50:.1}us p95={p95:.1}us allocs={} bytes={} peak={}",
+            stats.count_total, stats.bytes_total, stats.bytes_max
+        );
+    }
+    #[cfg(not(feature = "allocation-profiling"))]
+    eprintln!("PERF tool_output_json_2000_items: p50={p50:.1}us p95={p95:.1}us");
+}
+
+#[cfg(feature = "allocation-profiling")]
+#[test]
+fn tool_output_json_avoids_repeated_growth_allocations() {
+    let input = ozon(catalog(2_000));
+    let stats = allocation_counter::measure(move || {
+        let res = Json(input).into_call_tool_result().unwrap();
+        std::hint::black_box(res);
+    });
+    assert!(
+        stats.count_total <= 16,
+        "expected <= 16 allocations for large Json<OzonResult>, got {}",
+        stats.count_total
+    );
+}
+
+#[test]
+fn oversized_typed_struct_is_rejected_before_full_traversal_in_json_mode() {
+    use serde::ser::SerializeSeq;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct OversizedSeq {
+        items: usize,
+        visited: Arc<AtomicUsize>,
+    }
+    impl Serialize for OversizedSeq {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut seq = serializer.serialize_seq(Some(self.items))?;
+            for _ in 0..self.items {
+                self.visited.fetch_add(1, Ordering::Relaxed);
+                seq.serialize_element("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789")?;
+            }
+            seq.end()
+        }
+    }
+
+    let visited = Arc::new(AtomicUsize::new(0));
+    let result = Json(OversizedSeq {
+        items: 100_000,
+        visited: Arc::clone(&visited),
+    })
+    .into_call_tool_result();
+    assert!(result.is_err());
+    let seen = visited.load(Ordering::Relaxed);
+    assert!(
+        seen < 50_000,
+        "oversized typed struct must stop before full traversal, visited {seen} items"
+    );
+}

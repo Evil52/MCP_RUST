@@ -6,8 +6,11 @@
 /// half its two-thread throughput. The images set `MIMALLOC_PURGE_DELAY=0`,
 /// otherwise mimalloc keeps freed pages for a second and a burst of large
 /// responses stays resident near the container memory limit.
+#[cfg(not(feature = "allocation-profiling"))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+#[cfg(feature = "allocation-profiling")]
+use mimalloc as _;
 
 pub mod auth;
 #[cfg(unix)]

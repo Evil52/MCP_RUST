@@ -30,7 +30,7 @@ impl Probe {
             .query_one(
                 "SELECT ticket, wait_ms FROM marketplace_quota.try_probe($1, $2, $3, $4)",
                 &[
-                    &key.0,
+                    &key.as_str(),
                     &&self.fingerprint[..],
                     &provisional_ms,
                     &self.confirmed_ms,
@@ -100,7 +100,7 @@ impl SharedQuota {
                 let row = client
                     .query_one(
                         "SELECT marketplace_quota.confirm_probe($1, $2)",
-                        &[&key.0, &ticket.0],
+                        &[&key.as_str(), &ticket.0],
                     )
                     .await
                     .map_err(|_| QuotaError::Unavailable)?;

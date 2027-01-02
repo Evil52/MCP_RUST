@@ -10,6 +10,7 @@ workspace = true
 
 [features]
 test-support = []
+allocation-profiling = []
 
 [dependencies]
 chrono = "0.4"
@@ -34,6 +35,7 @@ schemars = "1"
 zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+allocation-counter.workspace = true
 mcp-transport = { version = "=0.1.0", path = "../mcp-transport", features = ["test-support"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
 tracing-subscriber = "0.3"

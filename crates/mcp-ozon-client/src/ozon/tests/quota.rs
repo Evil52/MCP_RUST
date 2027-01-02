@@ -9,7 +9,7 @@ async fn analytics_followers_keep_their_own_deadlines() {
     let store = StoreId::from("ofk");
     let payload = serde_json::json!({"limit": 10});
     let key = analytics_cache::key(&store, &payload);
-    let lock = client.analytics_cache.coalescing_lock(&key).await;
+    let lock = client.analytics_cache.coalescing_lock(&key);
     let _leader = lock.lock().await;
     for (mode, allowance) in [
         (AnalyticsPacingMode::FailFast, ANALYTICS_REQUEST_INTERVAL),
@@ -36,7 +36,7 @@ async fn analytics_leader_failure_does_not_restart_the_followers_budget() {
     let store = StoreId::from("ofk");
     let payload = serde_json::json!({"limit": 10});
     let key = analytics_cache::key(&store, &payload);
-    let lock = client.analytics_cache.coalescing_lock(&key).await;
+    let lock = client.analytics_cache.coalescing_lock(&key);
     let leader = lock.lock().await;
     // Hold the pacing gate so the next leader cannot depart.
     let _gate = client.rate_limiters[&store]

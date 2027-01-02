@@ -50,7 +50,7 @@ async fn sales_rejects_dates_outside_the_requested_business_period() {
         assert_eq!(
             source.collect_sales_pages(date, date).await,
             Err(OzonReportSourceError::InvalidSalesResponse {
-                shape: "date_outside_requested_period".to_owned()
+                shape: Box::new("date_outside_requested_period".to_owned()),
             })
         );
     }

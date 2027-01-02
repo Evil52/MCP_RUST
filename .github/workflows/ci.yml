@@ -132,6 +132,21 @@ jobs:
           cargo +1.100.1 check --locked --workspace --all-targets --all-features
           ./scripts/with-position-test-db.sh cargo run --quiet --locked --bin position-collector -- healthcheck
 
+      - name: Enforce deterministic allocation, type-size, and concurrency budgets
+        run: ./scripts/perf-regression-gate.sh --deterministic
+
+      - name: Run scheduled release micro-benchmarks
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: ./scripts/perf-regression-gate.sh --release-bench
+
+      - name: Save performance regression report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-regression-report
+          retention-days: 14
+          if-no-files-found: error
+          path: target/perf-*-report.txt
+
   coverage:
     name: Core library source lines
     runs-on: ubuntu-24.04

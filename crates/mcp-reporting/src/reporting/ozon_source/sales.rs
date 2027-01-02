@@ -22,7 +22,9 @@ impl<T: OzonReportTransport> OzonReportSource<T> {
                 parse_sales_page(&response).map_err(|_| {
                     let shape = sales_response_shape(&response);
                     tracing::warn!(shape, "Ozon Seller analytics response shape was rejected");
-                    OzonReportSourceError::InvalidSalesResponse { shape }
+                    OzonReportSourceError::InvalidSalesResponse {
+                        shape: Box::new(shape),
+                    }
                 })
             },
         )
@@ -50,7 +52,7 @@ impl<T: OzonReportTransport> OzonReportSource<T> {
                 .any(|row| row.business_date < date_from || row.business_date > date_to)
             {
                 return Err(OzonReportSourceError::InvalidSalesResponse {
-                    shape: "date_outside_requested_period".to_owned(),
+                    shape: Box::new("date_outside_requested_period".to_owned()),
                 });
             }
             let complete = rows.len() < 1_000;

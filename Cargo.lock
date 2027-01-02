@@ -1131,6 +1131,7 @@ dependencies = [
 name = "mcp-ozon"
 version = "0.2.1"
 dependencies = [
+ "allocation-counter",
  "anyhow",
  "aws-lc-rs",
  "axum",
@@ -1173,6 +1174,7 @@ dependencies = [
 name = "mcp-ozon-client"
 version = "0.2.1"
 dependencies = [
+ "allocation-counter",
  "axum",
  "base64 0.23.1",
  "chrono",
@@ -1235,6 +1237,7 @@ dependencies = [
 name = "mcp-transport"
 version = "0.1.0"
 dependencies = [
+ "allocation-counter",
  "axum",
  "base64 0.23.1",
  "http-body",
@@ -1253,6 +1256,7 @@ dependencies = [
 name = "mcp-wb-client"
 version = "0.2.1"
 dependencies = [
+ "allocation-counter",
  "base64 0.23.1",
  "chrono",
  "jsonwebtoken",

@@ -1,7 +1,5 @@
 //! Paginated Analytics inventory, independent of the active Content catalogue.
-use super::{
-    BTreeSet, MAX_WB_SIGNED_ID, Method, Value, WbClient, WbError, validate_positive_unique_ids,
-};
+use super::{MAX_WB_SIGNED_ID, Method, Value, WbClient, WbError, validate_positive_unique_ids};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -90,19 +88,106 @@ pub(super) fn validate_items(
     nm_ids: &[u64],
     chrt_ids: &[u64],
 ) -> Result<(), WbError> {
-    let mut seen = BTreeSet::new();
+    use std::collections::HashSet;
+
+    let mut seen = HashSet::with_capacity(items.len());
+    let nm_filter = (nm_ids.len() > 8).then(|| {
+        let mut set = HashSet::with_capacity(nm_ids.len());
+        set.extend(nm_ids.iter().copied());
+        set
+    });
+    let chrt_filter = (chrt_ids.len() > 8).then(|| {
+        let mut set = HashSet::with_capacity(chrt_ids.len());
+        set.extend(chrt_ids.iter().copied());
+        set
+    });
     for item in items {
         let row = StockRow::deserialize(item).map_err(|_| invalid_page())?;
+        let nm_allowed = nm_ids.is_empty()
+            || nm_filter.as_ref().map_or_else(
+                || nm_ids.contains(&row.nm_id),
+                |set| set.contains(&row.nm_id),
+            );
+        let chrt_allowed = chrt_ids.is_empty()
+            || chrt_filter.as_ref().map_or_else(
+                || chrt_ids.contains(&row.chrt_id),
+                |set| set.contains(&row.chrt_id),
+            );
         if [row.nm_id, row.chrt_id, row.warehouse_id]
             .iter()
             .any(|id| *id == 0 || *id > MAX_WB_SIGNED_ID)
             || row.quantity > MAX_WB_SIGNED_ID
             || !seen.insert((row.chrt_id, row.warehouse_id))
-            || (!nm_ids.is_empty() && !nm_ids.contains(&row.nm_id))
-            || (!chrt_ids.is_empty() && !chrt_ids.contains(&row.chrt_id))
+            || !nm_allowed
+            || !chrt_allowed
         {
             return Err(invalid_page());
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn synthetic_stock_fixture() -> (Vec<u64>, Vec<u64>, Vec<Value>) {
+        let nm_ids: Vec<u64> = (1..=1_000).map(|i| 100_000 + i).collect();
+        let chrt_ids: Vec<u64> = (1..=1_000).map(|i| 200_000 + i).collect();
+        let items: Vec<Value> = (0..1_000)
+            .map(|i| {
+                // Reverse order hits worst-case linear scan in slice::contains.
+                let idx = 999 - i;
+                json!({
+                    "nmId": nm_ids[idx],
+                    "chrtId": chrt_ids[idx],
+                    "warehouseId": 500 + (i % 10),
+                    "quantity": i as u64,
+                })
+            })
+            .collect();
+        (nm_ids, chrt_ids, items)
+    }
+
+    #[test]
+    fn profile_validate_items_1000x1000_filters() {
+        let (nm_ids, chrt_ids, items) = synthetic_stock_fixture();
+        let iters = if cfg!(debug_assertions) { 3 } else { 50 };
+        let mut samples = Vec::with_capacity(iters);
+        for _ in 0..iters {
+            let start = Instant::now();
+            validate_items(&items, &nm_ids, &chrt_ids).unwrap();
+            samples.push(start.elapsed());
+        }
+        samples.sort_unstable();
+        let p50 = samples[samples.len() / 2].as_secs_f64() * 1_000_000.0;
+        let p95 = samples[(samples.len() - 1) * 95 / 100].as_secs_f64() * 1_000_000.0;
+        #[cfg(feature = "allocation-profiling")]
+        {
+            let stats = allocation_counter::measure(|| {
+                validate_items(&items, &nm_ids, &chrt_ids).unwrap();
+            });
+            eprintln!(
+                "PERF wb_validate_items_1000x1000: p50={p50:.1}us p95={p95:.1}us allocs={} bytes={} peak={}",
+                stats.count_total, stats.bytes_total, stats.bytes_max
+            );
+        }
+        #[cfg(not(feature = "allocation-profiling"))]
+        eprintln!("PERF wb_validate_items_1000x1000: p50={p50:.1}us p95={p95:.1}us");
+    }
+
+    #[cfg(feature = "allocation-profiling")]
+    #[test]
+    fn validate_items_1000x1000_avoids_btree_node_churn() {
+        let (nm_ids, chrt_ids, items) = synthetic_stock_fixture();
+        let stats = allocation_counter::measure(|| {
+            validate_items(&items, &nm_ids, &chrt_ids).unwrap();
+        });
+        assert!(
+            stats.count_total <= 16,
+            "expected <= 16 allocations for 1,000-row validate_items, got {}",
+            stats.count_total
+        );
+    }
 }

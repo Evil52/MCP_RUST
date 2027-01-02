@@ -9514,7 +9514,7 @@ fn analytics_rate_limit_error_keeps_vendor_and_local_delays_distinct() {
         &StoreId::from("store_a"),
         "/v1/analytics/data",
         &OzonError::RateLimited {
-            request_id: Some("analytics-rate-id".to_owned()),
+            request_id: Some("analytics-rate-id".into()),
             retry_after: None,
             local_cooldown: Some(Duration::from_secs(120)),
         },

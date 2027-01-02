@@ -132,7 +132,7 @@ impl OzonClient {
                 diagnostic,
             );
             return Err(AttemptFailure {
-                error,
+                error: Box::new(error),
                 retry_delay: Some(delay),
             });
         }
@@ -177,7 +177,7 @@ impl OzonClient {
             kind,
         );
         result.map_err(|error| AttemptFailure {
-            error,
+            error: Box::new(error),
             retry_delay: will_retry.then(|| retry_delay(attempt, None)),
         })
     }
@@ -245,7 +245,7 @@ fn transport_attempt_failure(
     let will_retry = is_retriable_transport(kind) && can_retry;
     trace_transport_failure(request_trace, kind, will_retry);
     AttemptFailure {
-        error,
+        error: Box::new(error),
         retry_delay: will_retry.then(|| retry_delay(attempt, None)),
     }
 }

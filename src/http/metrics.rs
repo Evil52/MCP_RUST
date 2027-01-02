@@ -61,6 +61,19 @@ impl Default for Requests {
     }
 }
 
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+fn generate_request_id() -> Option<axum::http::HeaderValue> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    let mut hex = [0_u8; 32];
+    for (index, byte) in bytes.into_iter().enumerate() {
+        hex[index * 2] = HEX[usize::from(byte >> 4)];
+        hex[index * 2 + 1] = HEX[usize::from(byte & 0x0f)];
+    }
+    axum::http::HeaderValue::from_bytes(&hex).ok()
+}
+
 pub(super) async fn observe(
     State(requests): State<Arc<Requests>>,
     mut request: Request,
@@ -71,11 +84,7 @@ pub(super) async fn observe(
         .headers_mut()
         .remove("x-request-id")
         .filter(|value| value.len() == 32 && value.as_bytes().iter().all(u8::is_ascii_hexdigit))
-        .or_else(|| {
-            let mut bytes = [0; 16];
-            getrandom::fill(&mut bytes).ok()?;
-            format!("{:032x}", u128::from_be_bytes(bytes)).parse().ok()
-        });
+        .or_else(generate_request_id);
     let mut response = next.run(request).await;
     let elapsed = start.elapsed();
     let code = usize::from(response.status().as_u16());

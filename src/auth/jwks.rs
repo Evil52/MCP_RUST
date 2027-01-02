@@ -69,6 +69,17 @@ impl CachedJwks {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct JwtAuthenticatorInner {
+    pub(super) config: JwtConfig,
+    pub(super) validation: Validation,
+    pub(super) challenge_base: String,
+    pub(super) registry: crate::config::RegistrySource,
+    pub(super) client: reqwest::Client,
+    pub(super) cache: std::sync::RwLock<JwksCacheState>,
+    pub(super) refresh_gate: tokio::sync::Mutex<()>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct JwksCacheState {
     cache: Option<CachedJwks>,
@@ -118,10 +129,25 @@ pub(super) fn parse_bounded_jwks(
 }
 
 impl JwtAuthenticator {
+    pub(super) fn read_cache(&self) -> std::sync::RwLockReadGuard<'_, JwksCacheState> {
+        self.0
+            .cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn write_cache(&self) -> std::sync::RwLockWriteGuard<'_, JwksCacheState> {
+        self.0
+            .cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(super) async fn fetch_jwks(&self) -> std::result::Result<JwkSet, JwtAuthenticationFailure> {
         let mut response = self
+            .0
             .client
-            .get(&self.config.jwks_url)
+            .get(&self.0.config.jwks_url)
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
@@ -143,7 +169,7 @@ impl JwtAuthenticator {
         let fresh_cache = state
             .cache
             .as_ref()
-            .filter(|cache| cache.fetched_at.elapsed() < self.config.jwks_cache_ttl);
+            .filter(|cache| cache.fetched_at.elapsed() < self.0.config.jwks_cache_ttl);
         if let Some(key) = fresh_cache.and_then(|cache| cache.decoding_key(kid)) {
             return key.map(Some);
         }
@@ -168,7 +194,7 @@ impl JwtAuthenticator {
         kid: &str,
     ) -> std::result::Result<Arc<DecodingKey>, JwtAuthenticationFailure> {
         let cached_key = {
-            let state = self.cache.read().await;
+            let state = self.read_cache();
             self.cached_decoding_key(&state, kid)?
         };
         if let Some(key) = cached_key {
@@ -177,25 +203,22 @@ impl JwtAuthenticator {
 
         // Only one task may fetch JWKS. Every waiter re-checks the cache after
         // acquiring the gate, so concurrent misses are coalesced into one fetch.
-        let _refresh_guard = self.refresh_gate.lock().await;
-        let cached_key = {
-            let state = self.cache.read().await;
-            self.cached_decoding_key(&state, kid)?
-        };
-        if let Some(key) = cached_key {
-            return Ok(key);
-        }
-
-        let refresh_is_for_unknown_kid =
-            self.cache.read().await.cache.as_ref().is_some_and(|cache| {
-                cache.fetched_at.elapsed() < self.config.jwks_cache_ttl
+        let _refresh_guard = self.0.refresh_gate.lock().await;
+        let refresh_is_for_unknown_kid = {
+            let state = self.read_cache();
+            if let Some(key) = self.cached_decoding_key(&state, kid)? {
+                return Ok(key);
+            }
+            state.cache.as_ref().is_some_and(|cache| {
+                cache.fetched_at.elapsed() < self.0.config.jwks_cache_ttl
                     && !cache.decoding_keys.contains_key(kid)
-            });
+            })
+        };
         let keys = match self.fetch_jwks().await {
             Ok(keys) => keys,
             Err(error) => {
                 let failed_at = Instant::now();
-                let mut state = self.cache.write().await;
+                let mut state = self.write_cache();
                 state.last_failed_refresh_at = Some(failed_at);
                 if refresh_is_for_unknown_kid {
                     state.last_unknown_kid_refresh_at = Some(failed_at);
@@ -208,7 +231,7 @@ impl JwtAuthenticator {
         let fetched = CachedJwks::new(fetched_at, keys);
         let key = fetched.decoding_key(kid).transpose();
         let missing_after_refresh = matches!(key, Ok(None));
-        let mut state = self.cache.write().await;
+        let mut state = self.write_cache();
         state.cache = Some(fetched);
         state.last_failed_refresh_at = None;
         state.last_unknown_kid_refresh_at =

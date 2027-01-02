@@ -182,7 +182,7 @@ mod tests {
         assert!(!owners.authorize(&first, "subject-a").await);
         assert!(owners.authorize(&second, "subject-b").await);
         assert!(owners.authorize(&replacement, "subject-c").await);
-        assert_eq!(owners.owners.lock().await.len(), 2);
+        assert_eq!(owners.owners.read().await.len(), 2);
 
         reconcile_session_ownership(
             Some(&owners),
@@ -212,7 +212,7 @@ mod tests {
 
         // Pause a bind immediately before pruning. A stale snapshot would let
         // a second initializer register a new session in this interval.
-        let locked = owners.owners.lock().await;
+        let locked = owners.owners.write().await;
         let mut binding = std::pin::pin!(owners.bind_created(&first, "alice"));
         let mut context = Context::from_waker(Waker::noop());
         assert!(binding.as_mut().poll(&mut context).is_pending());

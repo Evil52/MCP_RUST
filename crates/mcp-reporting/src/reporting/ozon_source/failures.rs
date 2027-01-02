@@ -17,7 +17,7 @@ pub enum OzonReportSourceError {
     #[error("Ozon daily-report source response is invalid")]
     InvalidResponse,
     #[error("Ozon daily-report sales response is invalid")]
-    InvalidSalesResponse { shape: String },
+    InvalidSalesResponse { shape: Box<String> },
     #[error("Ozon sales pages overlap")]
     SalesPageOverlap,
     #[error("Ozon daily-report stocks response is invalid")]
@@ -69,7 +69,7 @@ impl OzonReportSourceError {
     #[must_use]
     pub fn diagnostic(&self) -> Option<&str> {
         match self {
-            Self::InvalidSalesResponse { shape } => Some(shape),
+            Self::InvalidSalesResponse { shape } => Some(shape.as_str()),
             _ => None,
         }
     }

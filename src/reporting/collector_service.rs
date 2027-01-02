@@ -125,7 +125,9 @@ pub struct ReportCollectorConfig {
     collection_plan: Vec<CollectionTarget>,
     replenishment_enabled: bool,
     credential_directory: Option<CredentialDirectory>,
+    seller_source_clients: std::sync::Mutex<BTreeMap<String, (String, OzonClient, StoreId)>>,
     performance_source_clients: std::sync::Mutex<BTreeMap<String, (PerformanceClient, StoreId)>>,
+    wb_clients: std::sync::Mutex<BTreeMap<String, (String, WbClient)>>,
 }
 
 impl ReportCollectorConfig {
@@ -198,7 +200,9 @@ impl ReportCollectorConfig {
             collection_plan,
             replenishment_enabled,
             credential_directory,
+            seller_source_clients: std::sync::Mutex::default(),
             performance_source_clients: std::sync::Mutex::default(),
+            wb_clients: std::sync::Mutex::default(),
         })
     }
 
@@ -415,11 +419,28 @@ impl ReportCollectorConfig {
             .context("WB report binding is unavailable")?;
         let token = required_secret(lookup, &binding.api_token_env, "WB report collection")?;
         validate_wb_token_type(&token, &binding.api_token_env)?;
-        let accounts = BTreeMap::from([(account.id.clone(), WbCredentials { token })]);
+        let client = self.cached_wb_client(&account.id, token)?;
+        Ok((client, account.id.clone()))
+    }
+
+    pub(super) fn cached_wb_client(&self, account_id: &str, token: String) -> Result<WbClient> {
+        let fingerprint = credential_sha256(&token);
+        let mut clients = self
+            .wb_clients
+            .lock()
+            .map_err(|_| anyhow::anyhow!("WB client cache unavailable"))?;
+        if let Some((cached_fp, client)) = clients.get(account_id)
+            && cached_fp == &fingerprint
+        {
+            return Ok(client.clone());
+        }
+        let accounts = BTreeMap::from([(account_id.to_owned(), WbCredentials { token })]);
         let client =
             WbClient::new_with_https_proxy(REPORT_REQUEST_TIMEOUT, accounts, REPORT_EGRESS_PROXY)
                 .context("fixed WB report client configuration is invalid")?;
-        Ok((client, account.id.clone()))
+        clients.insert(account_id.to_owned(), (fingerprint, client.clone()));
+        drop(clients);
+        Ok(client)
     }
 }
 
@@ -706,6 +727,17 @@ mod tests {
             scheduled.source_seller(&sales).is_ok(),
             "Seller data must not require advertising credentials"
         );
+        // Repeat call hits the fingerprint-validated cache.
+        assert!(scheduled.source_seller(&sales).is_ok());
+        // Rotating or deleting the Seller API key on disk must be detected immediately.
+        fs::write(credential_directory.join("KEY"), "rotated-key").unwrap();
+        assert!(scheduled.source_seller(&sales).is_ok());
+        fs::remove_file(credential_directory.join("KEY")).unwrap();
+        assert!(
+            scheduled.source_seller(&sales).is_err(),
+            "deleting Seller API key on disk must fail closed immediately"
+        );
+        file(&credential_directory, "KEY", "key");
         assert!(scheduled.source_performance(&sales).is_err());
 
         let mut optional_values = values.clone();

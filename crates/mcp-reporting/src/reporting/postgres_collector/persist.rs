@@ -315,7 +315,7 @@ async fn insert_finance_facts(
     let skus = collect_optional_i64(facts.iter().map(|fact| fact.sku))?;
     let categories = facts
         .iter()
-        .map(|fact| fact.category.as_str().to_owned())
+        .map(|fact| fact.category.as_str())
         .collect::<Vec<_>>();
     let amounts = facts
         .iter()
