@@ -7,7 +7,7 @@ use crate::wb::{
 };
 use reqwest::RequestBuilder;
 
-const fn category(host: ApiHost) -> u64 {
+pub(super) const fn category(host: ApiHost) -> u64 {
     match host {
         ApiHost::Content => 1 << 1,
         ApiHost::Analytics => 1 << 2,

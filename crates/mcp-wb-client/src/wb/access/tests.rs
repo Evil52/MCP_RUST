@@ -63,6 +63,18 @@ fn client(access: WbAccess) -> WbClient {
 }
 
 #[test]
+fn local_diagnostics_disclose_only_expiration_and_missing_categories() {
+    let mut claims = seller(3);
+    claims["s"] = json!(READ_ONLY | (1 << 1));
+    let client = client(WbAccess::personal(jwt(&claims), SID).unwrap());
+    let (expiry, missing) = client.token_diagnostics("store").unwrap();
+    assert_eq!(expiry.timestamp(), EXP);
+    assert!(missing.contains(&"finance"));
+    assert!(!missing.contains(&"content"));
+    assert!(client.token_diagnostics("other").is_none());
+}
+
+#[test]
 fn no_cross_deployment_downgrades_or_token_confusion() {
     for acc in 1..=5 {
         let token = jwt(&seller(acc));

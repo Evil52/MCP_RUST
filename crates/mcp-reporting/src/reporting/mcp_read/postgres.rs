@@ -22,11 +22,14 @@ use super::{
 };
 
 impl PostgresReportingRepository {
-    pub(super) async fn connect(config: &Config) -> Result<Self, ReportingReadError> {
+    pub(super) async fn connect(
+        config: &Config,
+        rules: super::ReportRules,
+    ) -> Result<Self, ReportingReadError> {
         let client = SupervisedPool::connect(config, READER_COMPONENT, READER_SESSIONS)
             .await
             .map_err(|_| ReportingReadError::Unavailable)?;
-        let repository = Self { client };
+        let repository = Self { client, rules };
         repository.verify_runtime_contract().await?;
         Ok(repository)
     }
@@ -35,6 +38,7 @@ impl PostgresReportingRepository {
     pub(super) fn from_client(client: tokio_postgres::Client) -> Self {
         Self {
             client: SupervisedPool::preconnected(client, READER_COMPONENT),
+            rules: super::ReportRules::default(),
         }
     }
 
@@ -455,6 +459,60 @@ impl PostgresReportingRepository {
         })
     }
 
+    fn actions_for_dataset(
+        &self,
+        dataset: &ReportDataset,
+    ) -> Result<Vec<super::ManagerAction>, ReportingReadError> {
+        let inputs = rule_inputs(dataset, &self.rules)
+            .map_err(|_| ReportingReadError::InvalidPublishedData)?;
+        Ok(priority_problems(&inputs, true)
+            .map_err(|_| ReportingReadError::InvalidPublishedData)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub(super) async fn morning_snapshot_impl(
+        &self,
+        account: &AccountScope,
+        day: NaiveDate,
+        with_actions: bool,
+    ) -> Result<super::MorningSnapshot, ReportingReadError> {
+        use crate::{ReportKey, ReportKind, preview::validate_manifest_period, report_cutoff};
+
+        let key = ReportKey {
+            local_date: day.succ_opt().ok_or(ReportingReadError::InvalidRequest)?,
+            kind: ReportKind::Morning,
+            recipient_id: account.account_id().to_owned(),
+            report_version: 1,
+        };
+        let cutoff = report_cutoff(&key).map_err(|_| ReportingReadError::InvalidRequest)?;
+        let descriptors = self.load_descriptors(account, cutoff).await?;
+        let completeness = completeness_from_descriptors(account, cutoff, &descriptors)?;
+        let mut result = super::MorningSnapshot {
+            completeness,
+            kpis: None,
+            actions: vec![],
+        };
+        if result.completeness.state != DataState::Complete
+            || !result.completeness.recommendations_allowed
+        {
+            return Ok(result);
+        }
+        let manifest = FrozenSnapshotManifest::new(cutoff, vec![account.clone()], descriptors)
+            .map_err(|_| ReportingReadError::InvalidPublishedData)?;
+        validate_manifest_period(&key, cutoff, &manifest)
+            .map_err(|_| ReportingReadError::InvalidPublishedData)?;
+        let facts = self.load_report_facts(&manifest).await?;
+        let dataset = ReportDataset::from_published(&manifest, facts)
+            .map_err(|_| ReportingReadError::InvalidPublishedData)?;
+        if with_actions {
+            result.actions = self.actions_for_dataset(&dataset)?;
+        }
+        result.kpis = Some(dataset.kpis.into());
+        Ok(result)
+    }
+
     pub(super) async fn manager_actions_impl(
         &self,
         account: &AccountScope,
@@ -490,12 +548,7 @@ impl PostgresReportingRepository {
         let facts = self.load_report_facts(&manifest).await?;
         let dataset = ReportDataset::from_published(&manifest, facts)
             .map_err(|_| ReportingReadError::InvalidPublishedData)?;
-        let inputs = rule_inputs(&dataset).map_err(|_| ReportingReadError::InvalidPublishedData)?;
-        let actions = priority_problems(&inputs, true, u64::MAX)
-            .map_err(|_| ReportingReadError::InvalidPublishedData)?
-            .into_iter()
-            .map(Into::into)
-            .collect();
+        let actions = self.actions_for_dataset(&dataset)?;
         Ok(ManagerActionsResult {
             account_id: account.account_id().to_owned(),
             marketplace: account.marketplace().into(),

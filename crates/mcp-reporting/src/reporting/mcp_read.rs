@@ -11,11 +11,18 @@
 //! values are rebuilt from immutable published facts with the same Rust KPI
 //! and rule code used by server-generated reports.
 
+use super::rules::ReportRules;
 mod contract;
 mod postgres;
 use contract::CONTRACT_PROBES;
 mod finance_ledger;
 mod repository;
+/// A single, exact morning publication. KPI and actions share one frozen manifest.
+pub struct MorningSnapshot {
+    pub completeness: DataCompletenessResult,
+    pub kpis: Option<KpiValues>,
+    pub actions: Vec<ManagerAction>,
+}
 pub use repository::ReportingReadRepository;
 use repository::validate_reader_database;
 mod wb_report;
@@ -160,6 +167,13 @@ impl ReportingReader {
     /// An absent URL is the intentional disabled mode. A present but malformed,
     /// over-privileged, unreachable or outdated database fails startup.
     pub async fn connect_optional(database_url: Option<&str>) -> AnyResult<Self> {
+        Self::connect_with_rules(database_url, ReportRules::default()).await
+    }
+
+    pub async fn connect_with_rules(
+        database_url: Option<&str>,
+        rules: ReportRules,
+    ) -> AnyResult<Self> {
         let Some(database_url) = database_url else {
             return Ok(Self::disabled());
         };
@@ -168,7 +182,7 @@ impl ReportingReader {
         validate_reader_database(&config)
             .map_err(|_| anyhow!("reporting reader database configuration is invalid"))?;
         crate::postgres::harden(&mut config, READER_COMPONENT);
-        let repository = PostgresReportingRepository::connect(&config)
+        let repository = PostgresReportingRepository::connect(&config, rules)
             .await
             .map_err(|_| anyhow!("reporting reader database contract is unavailable"))?;
         Ok(Self::from_repository(Arc::new(repository)))
@@ -204,6 +218,17 @@ impl ReportingReader {
         cutoff: Option<DateTime<Utc>>,
     ) -> Result<DataCompletenessResult, ReportingReadError> {
         self.repository.data_completeness(account, cutoff).await
+    }
+
+    pub async fn morning_snapshot(
+        &self,
+        account: &AccountScope,
+        day: NaiveDate,
+        with_actions: bool,
+    ) -> Result<MorningSnapshot, ReportingReadError> {
+        self.repository
+            .morning_snapshot(account, day, with_actions)
+            .await
     }
 
     pub async fn metrics_history(
@@ -463,6 +488,7 @@ fn validate_runtime_contract(valid: bool) -> Result<(), ReportingReadError> {
 
 struct PostgresReportingRepository {
     client: SupervisedPool,
+    rules: ReportRules,
 }
 
 struct SalesSnapshotSelection {

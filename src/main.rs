@@ -9,7 +9,9 @@ use mcp_ozon::{
     http::build_router_with_cancellation_and_session_idle_timeout,
     ozon::OzonClient,
     ozon_performance::PerformanceClient,
-    reporting::{mcp_read::ReportingReader, refresh_queue::RefreshRequestService},
+    reporting::{
+        mcp_read::ReportingReader, refresh_queue::RefreshRequestService, rules::ReportRules,
+    },
     runtime::{
         HTTP_CANCELLED_DRAIN_TIMEOUT, HTTP_HEADER_READ_TIMEOUT, HTTP_MAX_CONNECTIONS,
         HTTP_NATURAL_DRAIN_TIMEOUT, ShutdownFuture, run_http_until_bounded_shutdown,
@@ -114,8 +116,15 @@ async fn main() -> Result<()> {
             anyhow::bail!("MCP_REPORTING_DATABASE_URL содержит недопустимую кодировку")
         }
     };
+    let rules = match std::env::var("MCP_REPORT_RULES") {
+        Ok(value) => ReportRules::parse(&value)?,
+        Err(std::env::VarError::NotPresent) => ReportRules::default(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("MCP_REPORT_RULES содержит недопустимую кодировку")
+        }
+    };
     let reporting_reader =
-        ReportingReader::connect_optional(reporting_database_url.as_deref()).await?;
+        ReportingReader::connect_with_rules(reporting_database_url.as_deref(), rules).await?;
     let refresh_database_url = match std::env::var("MCP_REPORT_REFRESH_DATABASE_URL") {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
