@@ -1,5 +1,98 @@
 # Нагрузочная проверка MCP
 
+## Оптимизация производительности и контроль регрессий (2 января 2027 года)
+
+### Окружение и методика измерений
+
+- **Базовая ревизия**: `d9afc3c2aa4783c594159410bd56d6fe13d93d39` (`feat/production-readiness-v2`, PR #222).
+- **Оптимизированная ветка**: `feat/performance-engineering`.
+- **Платформа**: macOS Darwin 27.3.0 `arm64` (Apple M4, 10 ядер, 16 GiB RAM), локальная ФС APFS с реальным `fsync`.
+- **Компилятор и профиль**: `rustc 1.100.1 (20ddd0171 2026-11-25)`, `--release` (`overflow-checks = true`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`).
+- **Аллокаторы**: `mimalloc 0.1` (`MIMALLOC_PURGE_DELAY=0`) для end-to-end HTTP релизного бинарника `mcp-ozon`; `allocation-counter 0.8.1` (`--features allocation-profiling`) для детерминированного подсчёта heap-аллокаций и выделенных байтов на операцию.
+- **Методика**: прогрев отделён от измерения; HTTP-сценарии выполнены по 3 серии на каждый профиль на незагруженном хосте с проверкой перегрузки (`503 Retry-After: 1`), восстановления и штатного выхода по `SIGTERM` (код `0`). Все микробенчмарки выполнены в `--release` с `std::hint::black_box` и синтетическими данными без обращений к боевым API.
+
+### Сводная таблица измерений (До / После)
+
+| Компонент | Метрика | До (`d9afc3c`) | После (`feat/performance-engineering`) | Изменение | Метод измерения | Ограничения |
+|---|---|---:|---:|---:|---|---|
+| SaaS Billing (`10` бакетов, `1.47 KiB`) | Heap allocs / bytes (peak) | 27 / 7 080 B (4 053 B) | 2 / 249 B (249 B) | **−92,6% allocs / −96,5% B** | `allocation-counter` (`--release`) | Реальный `file.sync_all()` + `dir.sync_all()` сохранён |
+| SaaS Billing (`100` бакетов, `13.4 KiB`) | Heap allocs / bytes (peak) | 30 / 47 722 B (30 359 B) | 2 / 249 B (249 B) | **−93,3% allocs / −99,5% B** | `allocation-counter` (`--release`) | То же; устойчивый steady-state после прогрева scratch |
+| SaaS Billing (`1 000` бакетов, `133 KiB`) | Heap allocs / bytes (peak) | 34 / 658 942 B (395 819 B) | 2 / 249 B (249 B) | **−94,1% allocs / −99,96% B** | `allocation-counter` (`--release`) | p50 ограничен APFS `fsync` (~8,2–8,4 мс) |
+| SaaS Billing (`10 000` бакетов, `1.33 MiB`) | Heap allocs / bytes (peak) | 37 / 5 525 958 B (3 427 827 B) | 2 / 249 B (249 B) | **−94,6% allocs / −99,995% B** | `allocation-counter` (`--release`) | O(1) по памяти и аллокациям независимо от числа бакетов |
+| SaaS Billing (`10 000` бакетов, `1.33 MiB`) | p95 latency / ops/s (с `fsync`) | 12,82 мс / 95,3 ops/s | 10,07 мс / 106,3 ops/s | **−21,4% p95 / +11,5% ops/s** | 20 итераций (`--release`, APFS) | Неустранимая стоимость 2× `fsync` + AES-256-GCM 1.33 MiB |
+| `RegistrySource::load` (100 акторов, неизм.) | Heap allocs / bytes (peak) | 11 / 65 504 B (49 152 B) | **0 / 0 B (0 B)** | **−100%** | `allocation-counter` (`--release`) | При изменении файла выделяется новый снимок |
+| `RegistrySource::load` (100 акторов, неизм.) | p50 / p95 / p99 | 31,58 / 36,92 / 58,33 мкс | 26,67 / 30,12 / 45,54 мкс | **−15,5% / −18,4% / −21,9%** | 200 итераций (`--release`) | Полное чтение байтов сохранено ради мгновенного отзыва прав |
+| `Json<OzonResult>` (`tool_output`, 2 000 SKU) | p50 / p95 | 1 255,4 / 1 774,1 мкс | 852,4 / 1 076,2 мкс | **−32,1% / −39,3%** | 20 итераций (`--release`) | Режим `ToolTextContent::Json` (по умолчанию) |
+| `Json<OzonResult>` (`tool_output`, 2 000 SKU) | Heap allocs / bytes (peak) | 25 / 521 131 B (390 878 B) | 13 / 247 212 B (247 176 B) | **−48,0% / −52,6% (−36,8% peak)** | `allocation-counter` (`--release`) | Точное совпадение лимитов с `rmcp::Json` подтверждено тестом |
+| `QuotaKey::wb` (JWT + SHA-256) | p50 / p95 | 1,08 / 1,17 мкс | 0,46 / 0,46 мкс | **−57,4% / −60,7% (2,3×)** | 500 итераций (`--release`) | Zero-alloc для JWT payload ≤ 2 KiB; свыше — fallback на `Vec` |
+| `QuotaKey::wb` | Heap allocs / bytes | 3 / 163 B | **0 / 0 B** | **−100%** | `allocation-counter` (`--release`) | `[u8; 64]` на стеке (64 B stack, 0 heap) |
+| `QuotaKey::ozon_seller` | p50 / p95 | 0,71 / 0,75 мкс | 0,12 / 0,17 мкс | **−83,1% / −77,3% (5,9×)** | 500 итераций (`--release`) | Zero-alloc, `Copy` |
+| `QuotaKey::ozon_seller` | Heap allocs / bytes | 1 / 64 B | **0 / 0 B** | **−100%** | `allocation-counter` (`--release`) | То же для `ozon_performance` и `wb_service` |
+| `wb::validate_items` (1 000 строк × 1 000 фильтров) | p50 / p95 | 231,9 / 278,2 мкс | 52,8 / 55,2 мкс | **−77,2% / −80,2% (4,4×)** | 50 итераций (`--release`) | `HashSet::with_capacity` вместо `BTreeSet` и O(N×M) `contains` |
+| `wb::validate_items` (1 000 строк × 1 000 фильтров) | Heap allocs | 167 | **3** | **−98,2%** | `allocation-counter` (`--release`) | Выше peak на 37 KiB из-за предвыделения 3 плоских таблиц |
+| `AnalyticsCache` (256 записей) | Hit p50 | 0,12 мкс | 0,08 мкс | **−33,3%** | 200 итераций (`--release`) | Конкурентные читатели через `std::sync::RwLock` |
+| HTTP `steady_8x100` (`mcp-ozon`, loopback) | Peak RSS (рост от старта) | 28 448 KiB (+5 744 KiB) | 19 264 KiB (+720 KiB) | **−32,3% peak (−87,5% рост)** | `mcp-session-load-smoke.py`, 3 серии | p50 0,55 мс / ~11,0k req/s упирается в Python-клиент; FDs 13→13 |
+| HTTP `concurrent_32x30` (`mcp-ozon`, loopback) | Peak RSS (рост от старта) | 31 920 KiB (+7 104 KiB) | 22 608 KiB (+1 104 KiB) | **−29,2% peak (−84,5% рост)** | `mcp-session-load-smoke.py`, 3 серии | p95 5,61→5,54 мс, p99 7,98→7,68 мс, ~11,1k req/s; FDs 13→13 |
+| HTTP `overload_32x3_cap8` (перегрузка + recovery) | Peak RSS / p95 / p99 / req/s | 53 392 KiB / 15,52 мс / 20,98 мс / 1 396 | 26 240 KiB / 14,41 мс / 17,17 мс / 1 465 | **−50,9% RSS / −7,2% p95 / −18,2% p99 / +4,9% rps** | `mcp-session-load-smoke.py --expect-overload`, 3 серии | 8/32 успех, 24/32 контролируемый `503 Retry-After: 1`, 0 ошибок, recovery OK, SIGTERM 0 |
+
+### Устранённые аллокации и глубокие копирования
+
+- **SaaS Billing & Vault (`src/commercial/billing.rs`, `src/commercial/vault.rs`)**:
+  - Устранены 3× O(N) линейных обхода (`totals`, `retain`, `find`) за счёт `BucketIndex`, инкрементального `totals_cache`, `max_day` и `last_pruned_month`.
+  - Устранена повторная `serde_json`-сериализация исторических бакетов (кэш `stable_prefix` с побайтовой эквивалентностью `reservations/v1`), повторное выделение 2-го 8 MiB `Zeroizing<Vec<u8>>` в `Vault::seal` (заменено на `put_spec_in_place` + `seal_in_place_append_tag` в повторно используемый `scratch`), 2× SHA-256/Base64/AAD-аллокации (`SlotSpec`), `format!("{market}:{endpoint}")` (предварительно разбитая таблица `route_charges`) и `File::open(&self.dir)` (кэшированный `dir_fd`).
+  - `Reservation` (`crates/mcp-transport/src/meter.rs`) освобождает `lane.writer` сразу после `persist()` до сетевых транзакций `settle` в PostgreSQL и повторно захватывает его только в редкой ветке `cancel_before_send()`.
+- **AccessRegistry, JWT, OAuth и HTTP (`src/config/registry_source.rs`, `src/auth.rs`, `src/auth/jwks.rs`, `src/http.rs`, `src/http/metrics.rs`, `src/http/discovery.rs`, `src/server.rs`, `src/server/tool_output.rs`, `crates/mcp-ozon-client/src/seller_oauth/`)**:
+  - `RegistrySource` свёрнут в `Arc<RegistrySourceInner>` (1 `Arc::clone` вместо 7), переиспользует `read_buf` (0 аллокаций на неизменившемся файле), кэширует флаг `jwt_oidc_validated` и коалесцирует конкурирующих ожидающих в `load_async()` в одну *следующую* блокирующую загрузку (строгая линеаризуемость, без устаревших прав после отзыва).
+  - `JwtAuthenticator` свёрнут в `Arc<JwtAuthenticatorInner>` с предвычисленным `challenge_base`, а `JwksCacheState` переведён с `tokio::sync::RwLock` на `std::sync::RwLock` (блокировка не пересекает `.await`) с устранением двойного чтения при промахе.
+  - `SellerGrant` получил версионированный in-memory кэш `Arc<SecretToken>` через `TokenStore::version()` (реализовано `AtomicU64`-генерацией в `Vault`): валидный токен отдаётся без `rotation`-мьютекса, `spawn_blocking`, чтения диска, AES-256-GCM и разбора JWT, а любая запись/отзыв немедленно инвалидирует кэш.
+  - `SessionOwners` переведён с `Mutex` на `RwLock` с `Box<str>` ключами/значениями; `x-request-id` кодируется в стековый `[u8; 32]` без `String`; `/.well-known/oauth-protected-resource` отдаёт предсериализованные `Bytes`.
+  - `Json<T>::into_call_tool_result` сокращён с 3 обходов `Value`-дерева до 1 прохода с предвыделенным `BoundedVecWriter` и алгеброй `Value::Null` (4 байта) для проверки верхнего лимита; `take_owned_trees` переведён с `Vec` на стековый `[Option<...>; 2]`.
+  - В `OzonMcp::call_tool` вычисление `tool_telemetry_dimensions` (4 линейных скана и копии `String`) пропускается, когда телеметрия отключена; в `ControlMcp` (`src/control/server/tools.rs`) убран блокирующий `self.registry.load()` на worker-потоке Tokio (заменён на `load_async().await`).
+- **Marketplace API, кэш и коллекторы**:
+  - `QuotaKey` переведён на стековый `[u8; 64]` + декодирование JWT payload ≤ 2 KiB на стеке с заимствованием `sid: &str` (0 heap-аллокаций).
+  - `ReportCollectorConfig` (`source_seller`, `resolve_wb_scheduled`, `resolve_wb_history`) и `finance-collector` (`access::verify_identity`) переиспользуют `OzonClient`/`WbClient` и их HTTP/2 connection pools вместо создания нового `reqwest::Client` на каждую страницу/квант (с сохранением проверок lease, политики и отпечатка ключа с диска).
+  - `wb::seller_stock_report::validate_items` переведён на `HashSet::with_capacity` (вместо `BTreeSet` и квадратичного `slice::contains`); `postgres_collector::collect_i64`/`collect_optional_i64` предвыделяют `Vec::with_capacity`, а `insert_finance_facts` заимствует `&str` категории вместо `.to_owned()`.
+
+### Обоснованные оставшиеся `clone`
+
+- `AnalyticsCache::insert` и `OzonClient` cache hit: `Arc::new(value.clone())` / `value.as_ref().clone()` сохранены, поскольку вызывающий слой MCP мутирует `serde_json::Value` на месте для редактирования PII (`redact_marketplace_pii`) и не может разделять мутабельное дерево между разными вызовами.
+- `RegistrySource::load` при *изменившемся* `access.json`: `buf.clone()` выполняется только при фактическом изменении файла на диске, чтобы сохранить эталонные байты в `CachedRegistry` отдельно от переиспользуемого `read_buf`.
+- `Meter::reserve_at` при создании *нового* бакета (редкий путь): владение строками `account`, `route`, `version` необходимо для сериализуемого `Bucket` в `Ledger.entries`.
+- `JwtAuthenticator::challenge`: возврат `Option<String>` закреплён публичной сигнатурой метода.
+- `Arc::clone(&handle)` для явного разделяемого владения (проверяется `-D clippy::clone_on_ref_ptr`).
+
+### Изменение размеров типов (`std::mem::size_of`, 64-bit `arm64`)
+
+| Тип | До | После | Изменение | Причина |
+|---|---:|---:|---:|---|
+| `OzonError` | 72 B | **56 B** | **−22,2%** | `Box<str>` / `Option<Box<str>>` в `Server` и `RateLimited` |
+| `Result<Value, OzonError>` | 72 B | **56 B** | **−22,2%** | Уменьшение `OzonError` |
+| `OzonReportSourceError` | 24 B | **16 B** | **−33,3%** | `Box<String>` в редком варианте `InvalidSalesResponse` |
+| `Option<ToolCallReceipt>` | 16 B | **8 B** | **−50,0%** | Niche optimization (`NonZeroI64` вместо `i64`) |
+| `AttemptFailure` (внутр. `OzonClient`) | 88 B | **24 B** | **−72,7%** | `Box<OzonError>` в state machine циклов повтора |
+| `AttemptOutcome` (внутр. `WbClient`) | 80 B | **32 B** | **−60,0%** | `Box<WbError>` в ветке `Retry` |
+| `RequestRegistry` (внутр. `OzonMcp`) | 32 B | **24 B** | **−25,0%** | `Failed(Box<str>)` вместо `Failed(String)` |
+| `QuotaKey` | 24 B stack + 64 B heap | **64 B stack + 0 B heap** | **−24 B всего, 0 allocs** | Стековый `[u8; 64]`, `Copy` |
+
+### Отвергнутые оптимизации и причины
+
+- **Зашифрованный append-only WAL для `reservations/v1`**: отвергнут как несовместимый с ADR 0006 (`reservations/v1` — единый зашифрованный JSON-снимок, читаемый `Vault<()>`/`tenant usage`, `rewrap` и проверками `record_size == persisted_bytes`); кэш `stable_prefix` + in-place `scratch` устранил 99,995% аллокаций без смены формата.
+- **Кэширование `access.json` по `(ino, size, mtime)`**: отвергнуто из-за грубой гранулярности `mtime` (1–4 мс) и возможных in-place правок той же длины, что нарушает требование мгновенного отзыва прав.
+- **Отключение `fsync` в биллинге**: категорически запрещено гарантиями durable reservation до отправки.
+- **Замена `SessionOwners` на `std::sync::RwLock`**: отвергнута, т.к. белый-ящик тест `pruning_cannot_race_a_new_session_into_the_owner_map` удерживает блокировку на том же потоке при ручном `poll` — использован `tokio::sync::RwLock`, дающий конкурентные чтения без регрессии тестов.
+- **Добавление сторонних крейтов (`criterion`, `arc-swap`, `smallvec`, `compact_str`)**: отвергнуто; стандартные `RwLock`/`Box<str>`/`[u8; N]` и уже зафиксированный в `Cargo.lock` `allocation-counter 0.8.1` дали измеримый выигрыш без роста графа зависимостей.
+
+### Оставшиеся технические ограничения
+
+- Задержка `Meter::reserve_at` (~8–10 мс на APFS) определяется неустранимой длительностью двух синхронных `fsync` (временный файл + каталог) и шифрованием 1.33 MiB при 10 000 бакетах.
+- `DatabaseQuota` использует один `SupervisedClient` на процесс для сериализации квот; переход на пул требует отдельной оценки конкурентности на уровне строк PostgreSQL.
+- Локальные loopback-замеры `mcp-session-load-smoke.py` на macOS arm64 упираются в накладные расходы Python-клиента (~11k req/s) и не заменяют Linux amd64 staging SLO с TLS, IdP и внешними API.
+
+### Постоянный контроль регрессий в CI
+
+- **Обязательно на каждый PR (детерминированно, без flakiness)**: `./scripts/perf-regression-gate.sh --deterministic` (в job `Rust 1.100.1`, включённом в `Production Readiness Gate`) проверяет жёсткие бюджеты heap-аллокаций (`allocation-counter`), бюджеты `size_of` (`tests/perf_type_sizes.rs`) и инварианты coalescing/кэширования/освобождения writer-слота, публикуя сводку в `$GITHUB_STEP_SUMMARY` и артефакт `perf-regression-report`. Дополнительно `Hardened container` проверяет `--ci-budget` (p95/p99, 503 перегрузки, восстановление) и 90-секундный `soak.sh` (RSS ≤ +64 MiB, FDs ≤ +32).
+- **Планово / вручную (`schedule` и `workflow_dispatch`)**: `./scripts/perf-regression-gate.sh --release-bench` запускает `--release`-серии по всем критическим путям (включая 10..10 000 бакетов биллинга), а `test-session-bursts.sh` прогоняет k6 на 10/100/1000 VU.
+
 ## Пороги регрессии в CI
 
 Два прогона [контейнера](../scripts/test-hardened-container.sh) с восемью
