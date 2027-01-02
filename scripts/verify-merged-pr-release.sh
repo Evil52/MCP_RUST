@@ -2,8 +2,18 @@
 
 set -euo pipefail
 
+visibility="public"
+if [[ "${1:-}" == --visibility ]]; then
+  if (( $# < 2 )) || [[ "$2" != public && "$2" != private ]]; then
+    echo "usage: $0 [--visibility public|private] RELEASE_SHA REPOSITORY BASE_REF OUTPUT" >&2
+    exit 64
+  fi
+  visibility="$2"
+  shift 2
+fi
+
 if [[ $# -ne 4 ]]; then
-  echo "usage: $0 RELEASE_SHA REPOSITORY BASE_REF OUTPUT" >&2
+  echo "usage: $0 [--visibility public|private] RELEASE_SHA REPOSITORY BASE_REF OUTPUT" >&2
   exit 64
 fi
 
@@ -84,22 +94,42 @@ if [[ ! "$tested_head_tree" =~ ^[0-9a-f]{40}$ ]] \
   exit 1
 fi
 
-checks_json="$("$project_root/scripts/verify-codeql-check.sh" "$repository" "$tested_head_sha" 0 --json)"
-required_checks=(
-  "Quality"
-  "Rust 1.100.1"
-  "Core library source lines"
-  "Dependency security"
-  "Hardened container"
-  "Semgrep Rust"
-  "Sonar Quality Gate"
-  "Analyze (actions)"
-  "Analyze (rust)"
-  "Dependency review"
-  "Marketplace serialization fuzz smoke"
-  "Python and static analysis"
-  "Production Readiness Gate"
-)
+if [[ "$visibility" == "public" ]]; then
+  checks_json="$("$project_root/scripts/verify-codeql-check.sh" "$repository" "$tested_head_sha" 0 --json)"
+  required_checks=(
+    "Quality"
+    "Rust 1.100.1"
+    "Core library source lines"
+    "Dependency security"
+    "Hardened container"
+    "Semgrep Rust"
+    "Sonar Quality Gate"
+    "Analyze (actions)"
+    "Analyze (rust)"
+    "Dependency review"
+    "Marketplace serialization fuzz smoke"
+    "Python and static analysis"
+    "Production Readiness Gate"
+  )
+else
+  checks_json="$(
+    gh api --paginate -H 'Accept: application/vnd.github+json' \
+      "repos/$repository/commits/$tested_head_sha/check-runs?filter=latest&per_page=100" \
+      | jq -ces '[.[].check_runs[] | {name, head_sha, status, conclusion, app: {slug: .app.slug}}]'
+  )"
+  required_checks=(
+    "Quality"
+    "Rust 1.100.1"
+    "Core library source lines"
+    "Dependency security"
+    "Hardened container"
+    "Semgrep Rust"
+    "Sonar Quality Gate"
+    "Marketplace serialization fuzz smoke"
+    "Python and static analysis"
+    "Production Readiness Gate"
+  )
+fi
 for check_name in "${required_checks[@]}"; do
   if ! jq -e \
     --arg check_name "$check_name" --arg sha "$tested_head_sha" '
@@ -118,7 +148,11 @@ output_dir="$(dirname "$output")"
 mkdir -p "$output_dir"
 temporary="$(mktemp "$output_dir/.tested-pr.XXXXXX")"
 trap 'rm -f "$temporary"' EXIT
-required_checks_json="$(printf '%s\n' "${required_checks[@]}" CodeQL | jq -R . | jq -s .)"
+if [[ "$visibility" == "public" ]]; then
+  required_checks_json="$(printf '%s\n' "${required_checks[@]}" CodeQL | jq -R . | jq -s .)"
+else
+  required_checks_json="$(printf '%s\n' "${required_checks[@]}" | jq -R . | jq -s .)"
+fi
 jq -n \
   --arg release_sha "$release_sha" \
   --arg source_tree "$source_tree" \

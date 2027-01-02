@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- Workflow `Rust CI`, `Release CD` и скрипты проверки правил/выпуска (`check-production-rules.sh`, `check-release-package.sh`, `verify-merged-pr-release.sh`) поддерживают приватный репозиторий и приватный пакет GHCR: при `private=true` автоматически пропускаются только проверки GHAS (`CodeQL`, `Analyze`, `Dependency review`), а обязательными остаются все 10 остальных проверок CI (включая `Semgrep Rust`, `Sonar Quality Gate`, `Dependency security`, `Hardened container`) и строгая проверка видимости `private`.
 - Оптимизированы горячие пути (Billing/Vault, singleflight `RegistrySource`, кэш токенов `SellerGrant`, `QuotaKey`, `tool_output`, `AnalyticsCache`, переиспользование HTTP-клиентов сборщиков) и добавлен детерминированный контроль регрессий производительности в CI. Для компактного layout ошибок поля `OzonError::RateLimited`/`OzonError::Server` (`request_id`, `detail`) переведены на `Box<str>`, а `OzonReportSourceError::InvalidSalesResponse::shape` — на `Box<String>`.
 - Мастер Windows проверяет обязательные поля персонального токена WB и права только на чтение до сохранения профиля. Автономный тест запускает настоящий сервер с профилями Ozon, WB и обоих магазинов.
 - Для WB Finance добавлена миграция 061. После подтверждения Personal клиенты используют минутный интервал и сохраняют более долгую паузу площадки. Обновляйте БД и клиентов в [одно окно обслуживания](docs/marketplace-shared-quotas.md#upgrade-and-rollback). Проверяйте архивы инструментами соответствующей версии.

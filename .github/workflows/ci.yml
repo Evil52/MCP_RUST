@@ -407,6 +407,7 @@ jobs:
 
   analyze:
     name: Analyze (${{ matrix.language }})
+    if: ${{ github.event.repository.private == false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -442,7 +443,7 @@ jobs:
 
   dependency-review:
     name: Dependency review
-    if: github.event_name == 'pull_request'
+    if: ${{ github.event_name == 'pull_request' && github.event.repository.private == false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -581,6 +582,7 @@ jobs:
       - name: Require every parallel check including the Docker performance budgets
         env:
           RESULTS: ${{ toJSON(needs) }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
         run: |
           {
             echo '### Production Readiness Gate'
@@ -588,7 +590,17 @@ jobs:
             echo '| --- | --- |'
             jq -r 'to_entries[] | "| \(.key) | \(.value.result) |"' <<<"$RESULTS"
           } >> "$GITHUB_STEP_SUMMARY"
-          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e --arg repo_private "$REPO_PRIVATE" '
+            length > 0
+            and all(
+              to_entries[];
+              if $repo_private == "true" and (.key == "analyze" or .key == "dependency-review") then
+                (.value.result == "skipped" or .value.result == "success")
+              else
+                .value.result == "success"
+              end
+            )
+          ' <<<"$RESULTS" >/dev/null
 
       - name: Checkout the read-only readiness checks
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -600,12 +612,14 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Require independent CodeQL verdict for the PR revision
+        if: ${{ github.event.repository.private == false }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: ./scripts/verify-codeql-check.sh "$GITHUB_REPOSITORY" "$PR_HEAD_SHA" 120
 
-      - name: Verify public GHCR package visibility with the job token
+      - name: Verify GHCR package visibility with the job token
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/check-release-package.sh
+          EXPECTED_VISIBILITY: ${{ github.event.repository.private && 'private' || 'public' }}
+        run: bash scripts/check-release-package.sh --visibility "$EXPECTED_VISIBILITY"

@@ -189,4 +189,77 @@ if run_verifier "$work_dir/wrong-tree.json" >/dev/null 2>&1; then
   exit 1
 fi
 
+# Private repositories skip GHAS-only checks (CodeQL, Analyze, Dependency review)
+# while strictly enforcing all 10 remaining GitHub Actions checks.
+private_checks=(
+  "Quality"
+  "Rust 1.100.1"
+  "Core library source lines"
+  "Dependency security"
+  "Hardened container"
+  "Semgrep Rust"
+  "Sonar Quality Gate"
+  "Marketplace serialization fuzz smoke"
+  "Python and static analysis"
+  "Production Readiness Gate"
+)
+private_checks_json="$(printf '%s\n' "${private_checks[@]}" | jq -R . | jq -s .)"
+jq -n --argjson names "$private_checks_json" --arg sha "$tested_head_sha" '
+  {
+    check_runs: [
+      $names[]
+      | {
+          name: .,
+          head_sha: $sha,
+          status: "completed",
+          conclusion: "success",
+          app: {slug: "github-actions"}
+        }
+    ]
+  }
+' >"$work_dir/fixtures/private-complete.json"
+jq -n --arg tree "$source_tree" '{tree: {sha: $tree}}' \
+  >"$work_dir/fixtures/head-commit.json"
+cp "$work_dir/fixtures/private-complete.json" "$work_dir/fixtures/checks.json"
+
+run_private_verifier() {
+  PATH="$work_dir/bin:$PATH" \
+    MOCK_PULLS_JSON="$work_dir/fixtures/pulls.json" \
+    MOCK_CHECKS_JSON="$work_dir/fixtures/checks.json" \
+    MOCK_HEAD_COMMIT_JSON="$work_dir/fixtures/head-commit.json" \
+    "$work_dir/repo/scripts/verify-merged-pr-release.sh" \
+      --visibility private "$release_sha" Evil52/MCP_RUST master "$1"
+}
+
+run_private_verifier "$work_dir/tested-pr-private.json" >/dev/null
+jq -e \
+  --arg release_sha "$release_sha" \
+  --arg source_tree "$source_tree" \
+  --arg tested_head_sha "$tested_head_sha" '
+    .schema_version == 1
+    and .release_sha == $release_sha
+    and .source_tree == $source_tree
+    and .pull_request_number == 59
+    and .tested_head_sha == $tested_head_sha
+    and (.required_checks | length == 10)
+    and (.required_checks | contains(["Semgrep Rust", "Sonar Quality Gate", "Production Readiness Gate"]))
+    and ((.required_checks | index("CodeQL")) == null)
+  ' "$work_dir/tested-pr-private.json" >/dev/null
+
+for missing in "${private_checks[@]}"; do
+  jq --arg missing "$missing" 'del(.check_runs[] | select(.name == $missing))' \
+    "$work_dir/fixtures/private-complete.json" >"$work_dir/fixtures/checks.json"
+  if run_private_verifier "$work_dir/private-missing.json" >/dev/null 2>&1; then
+    echo "private merged PR verification accepted missing check $missing" >&2
+    exit 1
+  fi
+done
+
+jq '(.check_runs[] | select(.name == "Semgrep Rust")).conclusion = "failure"' \
+  "$work_dir/fixtures/private-complete.json" >"$work_dir/fixtures/checks.json"
+if run_private_verifier "$work_dir/private-failed.json" >/dev/null 2>&1; then
+  echo "private merged PR verification accepted failed Semgrep Rust" >&2
+  exit 1
+fi
+
 echo "merged pull request release contract passed"

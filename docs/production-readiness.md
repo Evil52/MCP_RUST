@@ -31,6 +31,24 @@
 результаты проверок PR и совпадение деревьев. Сборка и проверка публикуемых образов
 остаются привязаны к фактическому digest выпуска.
 
+### Режим приватного репозитория (без GitHub Advanced Security)
+
+Workflow `Rust CI`, `Release CD` и скрипты (`check-production-rules.sh`,
+`check-release-package.sh`, `verify-merged-pr-release.sh`) автоматически
+адаптируются к видимости репозитория (`github.event.repository.private`):
+
+- В **Public**-репозитории обязательны все 14 проверок, включая `CodeQL`, `Analyze (rust)`, `Analyze (actions)`, `Dependency review` и видимость GHCR `public`.
+- В **Private**-репозитории задания GHAS (`Analyze`, `Dependency review` и `verify-codeql-check.sh`) пропускаются автоматически, при этом `Production Readiness Gate` и `Release CD` строго требуют все 10 оставшихся проверок (`Quality`, `Rust 1.100.1`, `Core library source lines`, `Python and static analysis`, `Sonar Quality Gate`, `Hardened container`, `Dependency security`, `Semgrep Rust`, `Marketplace serialization fuzz smoke`, `Production Readiness Gate`) и видимость GHCR `private`.
+
+Последовательность перевода `Evil52/MCP_RUST` в **Private** без простоя CI:
+
+1. Убедитесь, что активен **GitHub Pro** (или Team) — на личном Free правила защиты веток (`Rulesets`) и `production` environment для приватных репозиториев не работают.
+2. Переведите репозиторий в **Private** (*Settings → General → Danger Zone → Change visibility*).
+3. Обновите Ruleset для `master`: уберите `CodeQL`, `Analyze (rust)`, `Analyze (actions)` и `Dependency review`, добавьте `Semgrep Rust` и `Sonar Quality Gate` (сохранив `Production Readiness Gate` от GitHub Actions, `Quality`, `Core library source lines`, `Dependency security`, `Hardened container`). Проверьте командой `./scripts/check-production-rules.sh`.
+4. Переведите пакет `ghcr.io/evil52/mcp-rust-runtime` в **Private** (или пересоздайте приватный пакет с тем же именем, если GitHub не даёт сменить видимость уже скачивавшегося публичного пакета) и подтвердите роль **Write** для `Evil52/MCP_RUST` в *Manage Actions access*.
+5. На хосте развёртывания выполните `gh auth setup-git` и `docker login ghcr.io` с read-only токеном (`contents:read`, `actions:read`, `attestations:read`, `packages:read`).
+6. При необходимости подключите self-hosted runner, чтобы не расходовать лимит минут GitHub Actions (3 000 мин/мес на GitHub Pro).
+
 - Каждый PR проверяет [пороги производительности](performance.md), изоляцию JWT-сессий
   с тестовым издателем, устаревшие сессии после рестарта MCP, общую квоту двух ролей
   после рестарта PostgreSQL и повторное применение ACL пустого кеша Redis.

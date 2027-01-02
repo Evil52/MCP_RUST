@@ -53,17 +53,20 @@ jobs:
       - name: Require the release tree to match a successful merged PR
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_VISIBILITY: ${{ github.event.repository.private && 'private' || 'public' }}
         run: >-
           ./scripts/verify-merged-pr-release.sh
+          --visibility "$EXPECTED_VISIBILITY"
           "$GITHUB_SHA"
           "$GITHUB_REPOSITORY"
           "$GITHUB_REF_NAME"
           target/release-validation/tested-pr.json
 
-      - name: Require a public GHCR package before building
+      - name: Require expected GHCR package visibility before building
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/check-release-package.sh
+          EXPECTED_VISIBILITY: ${{ github.event.repository.private && 'private' || 'public' }}
+        run: bash scripts/check-release-package.sh --visibility "$EXPECTED_VISIBILITY"
 
       - name: Publish tested PR evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -163,10 +166,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Require a public GHCR package
+      - name: Require expected GHCR package visibility
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/check-release-package.sh
+          EXPECTED_VISIBILITY: ${{ github.event.repository.private && 'private' || 'public' }}
+        run: bash scripts/check-release-package.sh --visibility "$EXPECTED_VISIBILITY"
 
       - name: Log in to GHCR publisher
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -198,10 +202,11 @@ jobs:
           provenance: false
           sbom: false
 
-      - name: Confirm package remained public
+      - name: Confirm GHCR package visibility did not drift
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/check-release-package.sh
+          EXPECTED_VISIBILITY: ${{ github.event.repository.private && 'private' || 'public' }}
+        run: bash scripts/check-release-package.sh --visibility "$EXPECTED_VISIBILITY"
 
       - name: Inspect the published native image
         env:
@@ -296,10 +301,11 @@ jobs:
           name: mcp-ozon-platform-${{ matrix.id }}-amd64-${{ github.sha }}
           path: target/platform-image-fragments
 
-      - name: Require a public GHCR package
+      - name: Require expected GHCR package visibility
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/check-release-package.sh
+          EXPECTED_VISIBILITY: ${{ github.event.repository.private && 'private' || 'public' }}
+        run: bash scripts/check-release-package.sh --visibility "$EXPECTED_VISIBILITY"
 
       - name: Log in to GHCR publisher
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -354,10 +360,11 @@ jobs:
               ' >/dev/null
           echo "image_digest=$image_digest" >>"$GITHUB_OUTPUT"
 
-      - name: Confirm package remained public
+      - name: Confirm GHCR package visibility did not drift
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/check-release-package.sh
+          EXPECTED_VISIBILITY: ${{ github.event.repository.private && 'private' || 'public' }}
+        run: bash scripts/check-release-package.sh --visibility "$EXPECTED_VISIBILITY"
 
       - name: Install verified Trivy
         run: |
