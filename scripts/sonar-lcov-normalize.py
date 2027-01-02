@@ -73,7 +73,8 @@ def render(files: dict) -> str:
 def require_crate_coverage(files: dict, root: Path) -> None:
     with (root / "Cargo.toml").open("rb") as manifest:
         members = tomllib.load(manifest)["workspace"]["members"]
-    # cargo llvm-cov report checks the root package separately.
+    # Guard the Sonar import separately. Per-package llvm-cov reports apply
+    # the line and function thresholds with LLVM's normal test exclusions.
     for member in sorted(set(members) - {"."}):
         prefix = f"{member}/src/"
         sources = [record["lines"] for name, record in files.items()
@@ -82,7 +83,7 @@ def require_crate_coverage(files: dict, root: Path) -> None:
         if not total:
             sys.exit(f"Missing Rust line coverage for {prefix}")
         hits = sum(count > 0 for lines in sources for count in lines.values())
-        summary = f"{prefix} {hits}/{total} lines ({hits * 100 / total:.2f}%)"
+        summary = f"LCOV input for {prefix} {hits}/{total} lines ({hits * 100 / total:.2f}%)"
         if hits * 1000 < total * 958:
             sys.exit(f"{summary} below required 95.8%")
         print(summary)

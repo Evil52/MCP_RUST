@@ -163,7 +163,7 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.8.7
 
-      - name: Test every target with PostgreSQL and enforce core coverage
+      - name: Test every target with PostgreSQL and enforce core and workspace coverage
         run: ./scripts/sonar-reports.sh --rust-ci
       - name: Save rust reports from this run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -188,6 +188,7 @@ jobs:
       - name: Run Python tests, ShellCheck and zizmor
         run: ./scripts/sonar-reports.sh --analysis-ci
       - name: Save analysis reports from this run
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sonar-analysis
@@ -473,6 +474,7 @@ jobs:
       - name: Run complementary Semgrep packs for SonarQube
         run: sh scripts/sonar-semgrep.sh
       - name: Save Semgrep report from this run
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sonar-semgrep
@@ -557,6 +559,7 @@ jobs:
     permissions:
       checks: read
       contents: read
+      packages: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -572,11 +575,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null
 
-      - name: Checkout the CodeQL verdict verifier
+      - name: Checkout the read-only readiness checks
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/verify-codeql-check.sh
+          sparse-checkout: |
+            scripts/verify-codeql-check.sh
+            scripts/check-release-package.sh
           sparse-checkout-cone-mode: false
 
       - name: Require independent CodeQL verdict for the PR revision
@@ -584,3 +589,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: ./scripts/verify-codeql-check.sh "$GITHUB_REPOSITORY" "$PR_HEAD_SHA" 120
+
+      - name: Verify public GHCR package visibility with the job token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-release-package.sh

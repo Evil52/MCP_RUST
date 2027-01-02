@@ -61,7 +61,7 @@ if [[ "$mode" == "--all" || "$mode" == "--rust-ci" ]]; then
   rm -f "$test_report" "$coverage_report"
   echo "==> Coverage"
   if ! cargo llvm-cov --version >/dev/null 2>&1; then
-    echo "cargo-llvm-cov is missing. Install it with: cargo install cargo-llvm-cov --locked" >&2
+    echo "cargo-llvm-cov is missing. Install it with: cargo install cargo-llvm-cov --version 0.8.7 --locked" >&2
     exit 1
   fi
   # Every PostgreSQL contract runs against the isolated fixture database.
@@ -70,9 +70,11 @@ if [[ "$mode" == "--all" || "$mode" == "--rust-ci" ]]; then
   # filter is disabled because it drops `tests/../src/bin/...` instantiations of
   # binary modules that integration tests include with #[path]; the normalizer
   # merges them back into their source files and drops non-project records.
+  test_helpers='(^|/)(test_support|test_files)(\.rs$|/)'
   RUST_TEST_THREADS=1 ./scripts/with-position-test-db.sh cargo llvm-cov \
     --locked --workspace --all-targets --all-features \
     --no-default-ignore-filename-regex \
+    --ignore-filename-regex "$test_helpers" \
     --lcov \
     --output-path "$coverage_report_tmp" \
     -- --include-ignored --test-threads=1 | tee "$test_output"
@@ -81,12 +83,23 @@ if [[ "$mode" == "--all" || "$mode" == "--rust-ci" ]]; then
   python3 -B "$project_root/scripts/sonar-lcov-normalize.py" \
     "$coverage_report_tmp" "$project_root" "$coverage_report"
 
-  # Derive the existing core thresholds from these exact profiles. No second cargo test.
+  # Apply the same gates to each member and to the workspace as a whole.
+  # Use llvm-cov's regular source filters here. Raw LCOV also covers test modules.
   if [[ "$mode" == "--rust-ci" ]]; then
-    # 0.8.7 accepts --all-features on the run above, not on report.
-    cargo llvm-cov report --locked \
-      --ignore-filename-regex 'src/(main|bin/(mcp-ozon-control|ozon-campaign-guard|position-collector|report-collector|report-worker|wb-automation))\.rs$' \
-      --show-missing-lines --fail-under-functions 95.5 --fail-under-lines 95.8
+    # 0.8.7 supports --workspace for measurement but only repeated --package
+    # for report. --no-deps restricts metadata to workspace packages.
+    members="$(cargo metadata --locked --format-version 1 --no-deps | jq -er '.packages[].name')"
+    entrypoints='src/(main|bin/(mcp-ozon-control|ozon-campaign-guard|position-collector|report-collector|report-worker|wb-automation))\.rs$'
+    thresholds=(--ignore-filename-regex "$entrypoints|$test_helpers"
+      --show-missing-lines --fail-under-functions 95.5 --fail-under-lines 95.8)
+    packages=()
+    while IFS= read -r member; do
+      echo "==> Coverage for $member"
+      cargo llvm-cov report --locked --package "$member" "${thresholds[@]}"
+      packages+=(--package "$member")
+    done <<<"$members"
+    echo "==> Workspace coverage"
+    cargo llvm-cov report --locked "${packages[@]}" "${thresholds[@]}"
     exit 0
   fi
 fi
@@ -171,6 +184,7 @@ git ls-files -z -- '.github/workflows/*.yml' '.github/workflows/*.yaml' '.github
   '.github/dependabot.yml' '.github/dependabot.yaml' \
   | xargs -0 "$tools_dir/bin/zizmor" --offline --format=sarif > "$zizmor_report_tmp"
 mv "$zizmor_report_tmp" "$zizmor_report"
+python3 -B scripts/check-sarif.py zizmor "$zizmor_report"
 
 if [[ "$mode" == "--all" ]]; then
   PATH="$PATH:$project_root/target/verification/semgrep-venv/bin" sh scripts/sonar-semgrep.sh

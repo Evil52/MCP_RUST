@@ -42,6 +42,7 @@ jobs:
     permissions:
       checks: read
       contents: read
+      packages: read
       pull-requests: read
     steps:
       - name: Checkout the exact release revision
@@ -59,9 +60,9 @@ jobs:
           "$GITHUB_REF_NAME"
           target/release-validation/tested-pr.json
 
-      - name: Check GHCR publisher access before building
+      - name: Require a public GHCR package before building
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-release-package.sh
 
       - name: Publish tested PR evidence
@@ -164,15 +165,15 @@ jobs:
 
       - name: Require a public GHCR package
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-release-package.sh
 
       - name: Log in to GHCR publisher
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
-          username: Evil52
-          password: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -199,7 +200,7 @@ jobs:
 
       - name: Confirm package remained public
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-release-package.sh
 
       - name: Inspect the published native image
@@ -297,15 +298,15 @@ jobs:
 
       - name: Require a public GHCR package
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-release-package.sh
 
       - name: Log in to GHCR publisher
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
-          username: Evil52
-          password: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -355,15 +356,8 @@ jobs:
 
       - name: Confirm package remained public
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN || secrets.NEW }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-release-package.sh
-
-      - name: Attest the immutable amd64 digest
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ env.GHCR_PACKAGE }}
-          subject-digest: ${{ steps.candidate.outputs.image_digest }}
-          push-to-registry: true
 
       - name: Install verified Trivy
         run: |
@@ -402,6 +396,13 @@ jobs:
         run: |
           reference="$GHCR_PACKAGE@$IMAGE_DIGEST"
           python3 -B scripts/test-saas-image.py "$reference"
+
+      - name: Attest the verified amd64 digest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.GHCR_PACKAGE }}
+          subject-digest: ${{ steps.candidate.outputs.image_digest }}
+          push-to-registry: true
 
       - name: Produce SPDX SBOM and sign the scanned digest
         env:
@@ -514,9 +515,135 @@ jobs:
           retention-days: 90
           compression-level: 0
 
+  client-binaries:
+    needs: verify-tested-tree
+    if: >-
+      github.repository == 'Evil52/MCP_RUST' && github.ref == 'refs/heads/master'
+      && github.event_name == 'workflow_dispatch' && inputs.deploy_to == 'none'
+      && inputs.release_tag != ''
+    name: Build mcp-ozon (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macos-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            bin_name: mcp-ozon
+            archive: mcp-ozon-macos-arm64.tar.gz
+          - label: macos-x86_64
+            os: macos-15
+            target: x86_64-apple-darwin
+            bin_name: mcp-ozon
+            archive: mcp-ozon-macos-x86_64.tar.gz
+          - label: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bin_name: mcp-ozon
+            archive: mcp-ozon-linux-x86_64.tar.gz
+          - label: windows-x86_64
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            bin_name: mcp-ozon.exe
+            archive: mcp-ozon-windows-x86_64.zip
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain and target
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup target add "$RUST_TARGET" --toolchain 1.100.1
+
+      - name: Build release binary
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo +1.100.1 build --locked --release --bin mcp-ozon --target "$RUST_TARGET"
+
+      - name: Install pinned .NET SDK
+        if: matrix.label == 'windows-x86_64'
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: windows/global.json
+
+      - name: Publish and test the Windows installer
+        if: matrix.label == 'windows-x86_64'
+        shell: pwsh
+        run: ./windows/build.ps1
+
+      - name: Upload verified Windows installer
+        if: matrix.label == 'windows-x86_64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-ozon-client-setup-windows-x86_64
+          path: windows/dist/mcp-ozon-setup-windows-x86_64.exe
+          if-no-files-found: error
+
+      - name: Package binary and example config
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+          ARCHIVE_NAME: ${{ matrix.archive }}
+        run: |
+          mkdir -p dist/pkg
+          cp "target/$RUST_TARGET/release/$BIN_NAME" "dist/pkg/$BIN_NAME"
+          cp config/access.example.json dist/pkg/access.example.json
+          cp .env.example dist/pkg/.env.readonly.example
+          if [[ "$ARCHIVE_NAME" == *.zip ]]; then
+            7z a -tzip "dist/$ARCHIVE_NAME" ./dist/pkg/* >/dev/null
+          else
+            tar -czf "dist/$ARCHIVE_NAME" -C dist/pkg .
+          fi
+
+      - name: Upload packaged client binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-ozon-client-${{ matrix.label }}
+          path: dist/${{ matrix.archive }}
+          if-no-files-found: error
+
+  client-bundle:
+    name: Checksums and release bundle
+    needs: client-binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mcp-ozon-client-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          export LC_ALL=C
+          sha256sum mcp-ozon-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Save client archives and checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-ozon-client-bundle-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
   publish-version:
     name: Prepare signed customer release draft
-    needs: release-evidence
+    needs: [release-evidence, client-bundle]
     if: >-
       github.repository == 'Evil52/MCP_RUST' && github.ref == 'refs/heads/master'
       && github.event_name == 'workflow_dispatch' && inputs.deploy_to == 'none'
@@ -524,7 +651,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      actions: read
       contents: write
       attestations: write
       id-token: write
@@ -541,6 +667,11 @@ jobs:
           pattern: mcp-ozon-sbom-*-${{ github.sha }}
           path: target/version-release
           merge-multiple: true
+      - name: Collect clients built from the same revision in this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mcp-ozon-client-bundle-${{ github.sha }}
+          path: target/clients
       - name: Bind the version tag to the verified master revision
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -556,21 +687,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" \
             --jq .verification.verified | grep -Fx true >/dev/null
           python3 scripts/package-customer-release.py target/version-release "$RELEASE_TAG" "$GITHUB_SHA"
-      - name: Resolve the client build for this release
-        id: clients
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: ./scripts/resolve-client-build.sh
-      - name: Collect clients from the tag build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: mcp-ozon-client-bundle-${{ github.sha }}
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.clients.outputs.run_id }}
-          path: target/clients
-      - name: Include all clients in the signed checksums
-        shell: bash
+      - name: Check client inventory and assemble the combined checksums
         run: ./scripts/assemble-client-release.sh
       - name: Sign release checksums with GitHub build provenance
         id: release-attestation
@@ -617,10 +734,17 @@ jobs:
     timeout-minutes: 12
     environment: production
     concurrency: mcp-ozon-production
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Require production protection rules before promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/check-production-rules.sh --production-environment
       - name: Promote the revision verified in staging
         env:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}

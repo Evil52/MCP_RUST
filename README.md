@@ -54,14 +54,14 @@ HTTPS-маршрут к `api.openai.com`; при сетевом таймауте
 в restart-loop, а завершает проверку с диагностикой VPN/DNS. Между автоматическими
 перезапусками действует cooldown 5 минут.
 
-Интерактивный installer проверяет права `600`, не меняет исходные
-`.env` и `config/access.json`, атомарно копирует реестр в закрытый
-`~/.local/share/mcp-ozon-runtime`, проверяет GitHub provenance attestation,
-загружает только закреплённый digest из private GHCR и пересоздаёт контейнер с
-`--no-build`. CI evidence связывает tested source SHA с хешем полного image
-lock; `org.opencontainers.image.revision` проверяется после pull. Контракт и
-настройка pull-only доступа описаны в
-[docs/immutable-container-delivery.md](docs/immutable-container-delivery.md).
+Интерактивный установщик проверяет права `600` и атомарно копирует реестр
+в закрытый каталог `~/.local/share/mcp-ozon-runtime`. Исходные `.env` и
+`config/access.json` остаются без изменений. Файл `release.json` связывает
+SHA проверенного коммита с хешем `release-images.json`. Установщик проверяет
+аттестацию GitHub и подпись Cosign, загружает образ по закреплённому digest из
+публичного пакета GHCR и сверяет `org.opencontainers.image.revision`. Затем
+он пересоздаёт контейнер с `--no-build`.
+[Порядок проверки образов](docs/immutable-container-delivery.md).
 Фоновый watchdog больше не читает проект, `.env` или Compose из
 `Documents`: он только проверяет persistent mount и запускает уже
 созданный контейнер. После изменения Rust-кода, `.env` или
@@ -715,14 +715,14 @@ Ozon tools являются необязательными чтениями от
 
 Скрипт проверяет форматирование, все workspace crates и targets/features,
 бюджет размера Rust-файлов, строгий Clippy, документацию без предупреждений,
-RustSec и лицензии/источники зависимостей. Пороги `cargo llvm-cov`:
-`--fail-under-lines 95.8 --fail-under-functions 95.5`. Это не обещание 100%
-покрытия production-кода: оставшиеся inline tests тоже входят в подсчёт.
-Coverage запускается с `--workspace --all-targets --all-features` и отдельной
-тестовой PostgreSQL. Операционные `main.rs` и `src/bin/*` исключены только
-из подсчёта покрытия; бинарники компилируются, а их контракты проверяются
-runtime probes. Feature `runtime-binaries` в этом запуске не отключается.
-Нужные локальные инструменты:
+RustSec, лицензии и источники зависимостей. Локально и в CI команда
+`./scripts/sonar-reports.sh --rust-ci` собирает покрытие за один прогон
+с `--workspace --all-targets --all-features` и временной PostgreSQL.
+Для каждого пакета и для всего workspace нужны 95,8% строк и 95,5% функций.
+В подсчёт входят оставшиеся встроенные тесты. Вспомогательные модули
+`test_support` и `test_files` исключены. Операционные точки входа проверяются
+отдельно и остаются в LCOV для SonarQube. Функция `runtime-binaries` включена.
+Для запуска требуются Docker, Python 3.11+, jq и следующие инструменты.
 
 ```bash
 rustup component add clippy rustfmt llvm-tools-preview
@@ -773,7 +773,9 @@ production-проверки он не обходит.
 В GitHub Actions [Rust CI](.github/workflows/ci.yml) запускает проверки параллельно.
 Один прогон Rust с PostgreSQL формирует результаты тестов и покрытие. SonarQube
 использует готовые отчёты этого же запуска, включая Clippy, Python, ShellCheck,
-zizmor и дополнительные правила Semgrep. Локальные правила Semgrep отдельно
+zizmor и дополнительные правила Semgrep. Любое срабатывание zizmor или Semgrep
+блокирует соответствующее задание. CI сохраняет готовый SARIF и при отказе.
+Локальные правила Semgrep отдельно
 проверяют код и два файла транспорта rmcp. Trivy проверяет зависимости,
 конфигурацию, секреты и образы. Проверки CodeQL, Dependency Review, Gitleaks,
 RustSec, cargo-deny и fuzz входят в общий граф PR.
@@ -782,9 +784,11 @@ RustSec, cargo-deny и fuzz входят в общий граф PR.
 проверяются две организации из [профиля SaaS](docs/saas-deployment.md).
 После слияния `Release CD` сверяет дерево и результаты PR, подписывает проверенные
 digest и готовит продвижение по средам.
-`Client Binaries` собирает клиент для macOS, Linux и Windows и отдельный
-[установщик для Windows 11 x64](windows/README.md). При изменениях мастера
-`Windows setup` проверяет его запуск и обмен MCP на Windows.
+При ручном запуске `Release CD` с `master`, `deploy_to=none` и подписанным
+`release_tag` задание `client-binaries` собирает клиенты для macOS, Linux и Windows
+и [установщик для Windows 11 x64](windows/README.md). Артефакты входят в общий
+подписанный манифест контрольных сумм черновика. Отправка тега сама по себе
+не создаёт релиз. `Windows setup` проверяет запуск и обмен MCP на Windows.
 
 Версии Actions закреплены полными SHA коммитов, базовые Docker-образы закреплены по digest.
 Dependabot еженедельно предлагает обновления Cargo, Actions и Docker.
@@ -796,7 +800,9 @@ Dependabot еженедельно предлагает обновления Carg
 `Analyze (rust)`, `Analyze (actions)`, `Dependency review`, `CodeQL` и
 `Production Readiness Gate`. Удаление ветки и force-push запрещены.
 Окружения staging и production разрешают только ветку master.
-Проверка `./scripts/check-production-rules.sh` выполняется вручную.
+Перед подключением по SSH к production Release CD проверяет запрет
+обхода правил администраторами и положительный таймер ожидания.
+Полная проверка `./scripts/check-production-rules.sh` выполняется вручную.
 При появлении второго участника с правом записи она потребует независимого
 ревью PR и подтверждения продвижения в production.
 
@@ -808,9 +814,11 @@ default setup не нужно. В приватном репозитории Code
 Security; для публичного репозитория они доступны без неё.
 
 В `Settings → Actions → General` оставьте `GITHUB_TOKEN` только read-only по
-умолчанию и запретите Actions создавать или одобрять pull request. Для защиты
-самих workflow добавьте `.github/CODEOWNERS`, когда будет известен GitHub-логин
-владельца или команды ИБ.
+умолчанию и запретите Actions создавать или одобрять pull request. В Release CD
+только задания публикации образов и подписей получают `packages: write`.
+Для существующего пакета GHCR [проверьте доступ GitHub Actions на запись](docs/immutable-container-delivery.md#one-time-github-setup).
+Для защиты самих workflow добавьте `.github/CODEOWNERS`, когда будет известен
+GitHub-логин владельца или команды ИБ.
 
 ## Обновление контекста проекта ChatGPT
 

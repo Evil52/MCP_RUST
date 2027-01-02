@@ -15,6 +15,31 @@ spec.loader.exec_module(lcov)
 
 
 class SonarLcovNormalizeTests(unittest.TestCase):
+    def test_omitted_or_undercovered_member_cannot_hide_behind_core(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = [".", "crates/a", "crates/b"]\n')
+            report, output = root / "raw", root / "merged"
+            covered = "DA:1,1\nend_of_record\n"
+            base = "SF:src/lib.rs\n" + covered + "SF:crates/a/src/lib.rs\n" + covered
+            for name, extra, expected in [
+                ("omitted", "", 1),
+                ("outside source", "SF:crates/b/tests/fixture.rs\n" + covered, 1),
+                ("empty", "SF:crates/b/src/lib.rs\nend_of_record\n", 1),
+                ("one uncovered line", "SF:crates/b/src/lib.rs\nDA:1,0\nend_of_record\n", 1),
+                ("both covered", "SF:crates/b/src/lib.rs\n" + covered, 0),
+            ]:
+                with self.subTest(case=name):
+                    report.write_text(base + extra)
+                    result = subprocess.run([sys.executable, "-B", spec.origin, report, root, output],
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    if expected:
+                        self.assertIn("crates/b/src/", result.stderr)
+                        self.assertFalse(output.exists())
+                    else:
+                        self.assertIn("SF:crates/b/src/lib.rs", output.read_text())
+
     def test_merges_test_path_spelling_into_the_binary_record(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root).resolve()

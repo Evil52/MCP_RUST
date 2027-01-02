@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,12 +15,35 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def ci_jobs(name="ci"):
-    workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
+def ci_jobs(workflow_name="ci"):
+    workflow = (ROOT / f".github/workflows/{workflow_name}.yml").read_text()
     return dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)+)", workflow, re.M))
 
 
 class WorkflowReferences(unittest.TestCase):
+    def test_production_checks_live_environment_rules_before_promotion(self):
+        job = ci_jobs("release")["production"]
+        audit = "run: ./scripts/check-production-rules.sh --production-environment"
+        self.assertIn(audit, job)
+        self.assertIn("actions: read", job)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", job)
+        self.assertLess(job.index(audit), job.index("DEPLOY_SSH_KEY:"))
+        self.assertNotIn("continue-on-error:", job)
+
+    def test_release_attests_the_scanned_and_booted_digest(self):
+        verification = ci_jobs("release")["verify-images"]
+        scan = verification.index("trivy image")
+        smoke = verification.index("scripts/test-saas-image.py")
+        attest = verification.index("uses: actions/attest-build-provenance@")
+        self.assertLess(scan, smoke)
+        self.assertLess(smoke, attest)
+        self.assertEqual(verification.count("uses: actions/attest-build-provenance@"), 1)
+        self.assertIn("if: matrix.id == 'server'", verification[scan:smoke])
+        self.assertIn("--exit-code 1", verification[scan:smoke])
+        self.assertIn("subject-digest: ${{ steps.candidate.outputs.image_digest }}",
+                      verification[attest:])
+        self.assertNotIn("continue-on-error:", verification)
+
     def test_build_and_dependency_checks_load_no_actions_from_the_workspace(self):
         jobs = ci_jobs()
         for job in ("container", "dependency-security"):
@@ -30,65 +54,157 @@ class WorkflowReferences(unittest.TestCase):
                     self.assertRegex(reference.strip("'\""), r"^(?:\$/|[\w.-]+/[\w./-]+@[0-9a-f]{40}$)")
 
 
-class ClientRelease(unittest.TestCase):
-    def test_only_manual_release_cd_can_publish_the_combined_draft(self):
-        workflows = ROOT / ".github/workflows"
-        publishers = [path.name for path in workflows.glob("*.yml")
-                      if re.search(r"gh release (create|upload|edit) ", path.read_text())]
-        self.assertEqual(publishers, ["release.yml"])
-        client = (workflows / "client-binaries.yml").read_text()
-        self.assertNotIn("contents: write", client)
-        self.assertIn("name: mcp-ozon-client-bundle-", client)
-        draft = ci_jobs("release")["publish-version"]
-        self.assertIn("needs: release-evidence", draft)
-        self.assertIn("github.repository == 'Evil52/MCP_RUST'", draft)
-        self.assertIn("github.ref == 'refs/heads/master'", draft)
-        self.assertIn("github.event_name == 'workflow_dispatch'", draft)
-        self.assertIn("inputs.deploy_to == 'none'", draft)
-        self.assertIn("inputs.release_tag != ''", draft)
-        self.assertIn("name: mcp-ozon-client-bundle-${{ github.sha }}", draft)
-        self.assertIn("run-id: ${{ steps.clients.outputs.run_id }}", draft)
-        self.assertIn("run: ./scripts/resolve-client-build.sh", draft)
-        self.assertIn("run: ./scripts/assemble-client-release.sh", draft)
-        self.assertIn("gh release create --verify-tag --generate-notes --draft", draft)
-        self.assertNotIn("--clobber", draft)
+class ReleasePackage(unittest.TestCase):
+    def test_readiness_exercises_the_release_preflight_without_publishing(self):
+        readiness = ci_jobs()["readiness"]
+        self.assertIn("packages: read", readiness)
+        self.assertNotRegex(readiness, r": write\b|\bsecrets\b|docker/login-action|continue-on-error:")
+        checkout, check = readiness.split("run: ./scripts/verify-codeql-check.sh")
+        self.assertIn("scripts/check-release-package.sh", checkout)
+        self.assertIn("GH_TOKEN: ${{ github.token }}\n", check)
+        self.assertIn("run: bash scripts/check-release-package.sh", check)
 
-    def test_release_requires_a_successful_tag_build_in_this_repository(self):
-        script = ROOT / "scripts/resolve-client-build.sh"
-        repo = {"full_name": "Evil52/MCP_RUST"}
-        good = dict(id=221, status="completed", conclusion="success",
-                    path=".github/workflows/client-binaries.yml", event="push",
-                    head_branch="v1.2.3", head_sha="a" * 40, repository=repo, head_repository=repo)
+    def test_only_publishers_can_write_packages(self):
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertNotIn("packages:", release.split("\njobs:", 1)[0])
+        self.assertNotRegex(release, r"""(?i)secrets\s*(?:\.\s*NEW\b|\[\s*['"]NEW['"]\s*\])""")
+        jobs = ci_jobs("release")
+        grants = {name: re.findall(r"^      packages: (\w+)$", job, re.M)
+                  for name, job in jobs.items() if "packages:" in job}
+        self.assertEqual(grants, {"verify-tested-tree": ["read"],
+                                  "publish-platform-images": ["write"], "verify-images": ["write"]})
+
+    def test_visibility_checks_and_logins_use_only_the_job_token(self):
+        jobs = ci_jobs("release")
+        for name in ("verify-tested-tree", "publish-platform-images", "verify-images"):
+            with self.subTest(job=name):
+                job = jobs[name]
+                self.assertNotRegex(job, r"(?i)\bsecrets\b|GHCR_PUBLISH_TOKEN|continue-on-error:")
+                steps = job.split("\n      - name: ")
+                checks = [step for step in steps if "scripts/check-release-package.sh" in step]
+                logins = [step for step in steps if "uses: docker/login-action@" in step]
+                publishing = name != "verify-tested-tree"
+                self.assertEqual(len(checks), 2 if publishing else 1)
+                self.assertEqual(len(logins), int(publishing))
+                for step in checks:
+                    self.assertIn("GH_TOKEN: ${{ github.token }}\n", step)
+                for step in logins:
+                    self.assertIn("registry: ghcr.io\n", step)
+                    self.assertIn("username: ${{ github.actor }}\n", step)
+                    self.assertIn("password: ${{ github.token }}\n", step)
+                    self.assertLess(steps.index(checks[0]), steps.index(step))
+                    self.assertLess(steps.index(step), steps.index(checks[1]))
+
+    def test_only_confirmed_public_metadata_allows_release(self):
+        script = ROOT / "scripts/check-release-package.sh"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            stub = root / "gh"
-            stub.write_text('#!/bin/sh\necho "$RUNS"\n')
-            stub.chmod(0o700)
-            output = root / "output"
-            for change in (None, {}, "second page", "duplicate", {"event": "workflow_dispatch"}, {"head_sha": "b" * 40},
-                           {"path": ".github/workflows/ci.yml"}, {"status": "in_progress"},
-                           {"head_branch": "v1.2.4"}, {"conclusion": "skipped"},
-                           {"head_repository": {"full_name": "fork/MCP_RUST"}}):
-                with self.subTest(change=change):
-                    output.write_text("")
-                    if isinstance(change, str):
-                        previous = [] if change == "second page" else [dict(good, id=219)]
-                        pages = [previous, [good]]
-                    else:
-                        pages = [[] if change is None else [dict(good, **change)]]
-                    payload = " ".join(json.dumps({"workflow_runs": page}) for page in pages)
+            gh = root / "gh"
+            gh.write_text("""#!/bin/sh
+printf '%s\\n' "$@" > arguments
+printf '%s\\n' "$METADATA"
+exit "$STATUS"
+""")
+            gh.chmod(0o700)
+            public = '{"visibility":"public"}'
+            for case, token, body, status in (
+                ("public", "job-fixture", public, 0),
+                ("missing token", "", public, 0),
+                ("denied", "job-fixture", public, 1),
+                ("private", "job-fixture", '{"visibility":"private"}', 0),
+                ("empty", "job-fixture", "", 0),
+                ("ambiguous", "job-fixture", public + "\n" + public, 0),
+                ("unknown", "job-fixture", "{}", 0),
+                ("malformed", "job-fixture", "{", 0),
+            ):
+                with self.subTest(case=case):
+                    arguments = root / "arguments"
+                    arguments.unlink(missing_ok=True)
                     result = subprocess.run(
-                        [script], cwd=root,
-                        env={"PATH": f"{root}:{os.environ['PATH']}", "GITHUB_SHA": good["head_sha"],
-                             "GITHUB_REPOSITORY": repo["full_name"], "RELEASE_TAG": "v1.2.3",
-                             "GITHUB_OUTPUT": str(output), "RUNS": payload},
-                        text=True, capture_output=True, timeout=5, check=False)
-                    accepted = change in ({}, "second page")
-                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
-                    self.assertEqual(output.read_text(), "run_id=221\n" if accepted else "")
+                        ["bash", script], cwd=root,
+                        env={"PATH": f"{root}:{os.environ['PATH']}", "GH_TOKEN": token,
+                             "METADATA": body, "STATUS": str(status)},
+                        capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode == 0, case == "public", result.stderr)
+                    self.assertNotIn("job-fixture", result.stdout + result.stderr)
+                    if token:
+                        self.assertEqual(arguments.read_text().splitlines(), [
+                            "api", "users/Evil52/packages/container/mcp-rust-runtime"])
+                    else:
+                        self.assertFalse(arguments.exists())
+
+
+class ClientRelease(unittest.TestCase):
+    def test_native_image_policy_distinguishes_macos_clients_from_linux_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "scripts/test-shared-rust-image-builder.sh"
+            script.parent.mkdir()
+            shutil.copy(ROOT / "scripts" / script.name, script)
+            for path in ROOT.glob("Dockerfile*"):
+                shutil.copy(path, root)
+            workflows = root / ".github/workflows"
+            workflows.mkdir(parents=True)
+            shutil.copy(ROOT / ".github/workflows/ci.yml", workflows)
+            original = (ROOT / ".github/workflows/release.yml").read_text()
+            for name, extra, status in (
+                ("macOS client", "", 0),
+                ("another image", "  image:\n    runs-on: ubuntu-24.04-arm\n", 1),
+                ("matrix arch", "  image:\n    strategy:\n      matrix:\n        arch: [amd64, arm64]\n", 1),
+                ("secondary arch", "  image:\n    platforms: linux/amd64,linux/arm64\n", 1),
+                ("emulation", "  image:\n    steps:\n      - uses: docker/setup-qemu-action@v3\n", 1),
+            ):
+                with self.subTest(case=name):
+                    (workflows / "release.yml").write_text(original + extra)
+                    result = subprocess.run([script], cwd=root, capture_output=True,
+                                            text=True, timeout=10)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    if status:
+                        self.assertIn("only native linux/amd64 images", result.stderr)
+
+    def test_only_verified_release_cd_can_publish_the_client_draft(self):
+        workflows = ROOT / ".github/workflows"
+        publishers = [path.name for path in workflows.glob("*.y*ml")
+                      if re.search(r"gh release (create|upload|edit) ", path.read_text())]
+        self.assertEqual(publishers, ["release.yml"])
+        self.assertFalse((workflows / "client-binaries.yml").exists())
+        release = ci_jobs("release")
+        self.assertIn("client-bundle", list(release))
+        clients = release["client-binaries"]
+        bundle = release["client-bundle"]
+        draft = release["publish-version"]
+        self.assertIn("needs: verify-tested-tree", clients)
+        self.assertIn("needs: client-binaries", bundle)
+        self.assertIn("pattern: mcp-ozon-client-*", bundle)
+        self.assertIn("needs: [release-evidence, client-bundle]", draft)
+        for job in (clients, bundle):
+            self.assertNotIn("write", job)
+            self.assertNotIn("secrets.", job)
+            self.assertNotIn("ref:", job)
+        self.assertIn("matrix:", clients)
+        self.assertIn("actions/checkout@", clients)
+        for platform in ("linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"):
+            self.assertIn(f"- label: {platform}", clients)
+        for job in (clients, draft):
+            self.assertIn("github.repository == 'Evil52/MCP_RUST'", job)
+            self.assertIn("github.ref == 'refs/heads/master'", job)
+            self.assertIn("github.event_name == 'workflow_dispatch'", job)
+            self.assertIn("inputs.deploy_to == 'none'", job)
+            self.assertIn("inputs.release_tag != ''", job)
+        for job in (bundle, draft):
+            self.assertIn("name: mcp-ozon-client-bundle-${{ github.sha }}", job)
+        self.assertIn('".github/workflows/release.yml"', (workflows / "windows-setup.yml").read_text())
+        self.assertNotIn("run-id:", draft)
+        self.assertIn("gh release create --verify-tag --generate-notes --draft", draft)
+        self.assertNotIn("--clobber", draft)
+        steps = [".verification.verified", "scripts/assemble-client-release.sh",
+                 "uses: actions/attest-build-provenance@", "gh release create"]
+        positions = [draft.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
 
     def test_only_the_complete_verified_client_set_enters_the_signed_release(self):
         script = ROOT / "scripts/assemble-client-release.sh"
+        self.assertTrue(script.is_file(), "missing combined checksum step")
         archives = ["mcp-ozon-linux-x86_64.tar.gz", "mcp-ozon-macos-arm64.tar.gz",
                     "mcp-ozon-macos-x86_64.tar.gz", "mcp-ozon-setup-windows-x86_64.exe",
                     "mcp-ozon-windows-x86_64.zip"]
@@ -118,7 +234,7 @@ class ClientRelease(unittest.TestCase):
                 result = subprocess.run(
                     [script], cwd=root,
                     capture_output=True, text=True, timeout=5, check=False)
-                self.assertEqual(result.returncode == 0, case == "complete", result.stderr)
+                self.assertEqual(result.returncode, 0 if case == "complete" else 1, result.stderr)
                 if case == "complete":
                     checksums = (draft / "SHA256SUMS").read_text()
                     for name in [*archives, "SHA256SUMS.txt", "customer-release.json", "mcp-customer.zip"]:
@@ -126,6 +242,120 @@ class ClientRelease(unittest.TestCase):
                         self.assertIn(f"{checksum}  {name}\n", checksums)
                 else:
                     self.assertFalse((draft / "SHA256SUMS").exists())
+
+
+class CoverageContract(unittest.TestCase):
+    def test_sonar_classifies_coverage_helpers_as_test_sources(self):
+        config = (ROOT / "sonar-project.properties").read_text()
+        for key in ("sonar.test.inclusions", "sonar.exclusions"):
+            patterns = next(line.split("=", 1)[1].split(",") for line in config.splitlines()
+                            if line.startswith(key + "="))
+            for helper in ("src/test_support.rs", "src/test_support/**",
+                           "src/reporting/test_files.rs", "crates/**/test_support.rs"):
+                with self.subTest(key=key, helper=helper):
+                    self.assertIn(helper, patterns)
+
+    def test_local_ci_uses_the_same_coverage_gate(self):
+        local = (ROOT / "scripts/local-ci.sh").read_text()
+        self.assertIn("./scripts/sonar-reports.sh --rust-ci", local.splitlines())
+        self.assertNotIn("--fail-under-", local)
+
+    def test_workspace_coverage_selection_and_thresholds(self):
+        # Exercise the actual CLI, replacing only Cargo and the disposable DB.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            for name in ("sonar-reports.sh", "sonar-lcov-normalize.py", "sonar-test-report.py"):
+                shutil.copy(ROOT / "scripts" / name, scripts)
+            packages = ["mcp-ozon", "one", "two"]
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = [".", "crates/one", "crates/two"]\n')
+            (root / "metadata").write_text(json.dumps({
+                "packages": [{"name": name, "id": name} for name in packages],
+                "workspace_members": packages,
+            }))
+            fixture = scripts / "with-position-test-db.sh"
+            fixture.write_text('#!/bin/sh\nexec "$@"\n')
+            fixture.chmod(0o700)
+            cargo = root / "cargo"
+            cargo.write_text(r"""#!/bin/sh
+set -eu
+case "$1 $2" in
+  'metadata '*) cat metadata ;;
+  'llvm-cov --version') exit 0 ;;
+  'llvm-cov report') printf '%s\n' "$@" > "report-$$" ;;
+  'llvm-cov '*) printf '%s\n' "$@" > measurement
+    while [ "$1" != --output-path ]; do shift; done
+    for path in src crates/one/src crates/two/src; do
+      printf 'SF:%s/lib.rs\nDA:1,1\nend_of_record\n' "$path"
+    done > "$2"
+    printf 'test fixture ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n' ;;
+  *) exit 64 ;;
+esac
+""")
+            cargo.chmod(0o700)
+            run = subprocess.run([scripts / "sonar-reports.sh", "--rust-ci"], cwd=root,
+                                 env=dict(os.environ, PATH=f"{root}:{os.environ['PATH']}"),
+                                 capture_output=True, text=True, timeout=10)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            measurement = (root / "measurement").read_text().splitlines()
+            self.assertIn("--workspace", measurement)
+            reports = [file.read_text().splitlines() for file in root.glob("report-*")]
+            self.assertTrue(reports)
+            selections = []
+            for args in reports:
+                self.assertEqual(args[args.index("--fail-under-lines") + 1], "95.8")
+                self.assertEqual(args[args.index("--fail-under-functions") + 1], "95.5")
+                selections.append({args[i+1] for i, flag in enumerate(args) if flag == "--package"})
+            self.assertIn(set(packages), selections)
+            for package in packages:
+                self.assertIn({package}, selections)
+            for args in [measurement, *reports]:
+                ignore = args[args.index("--ignore-filename-regex") + 1]
+                for helper in ("src/test_support.rs", "src/test_support/http2.rs",
+                               "crates/one/src/test_files.rs", "src/reporting/test_files.rs"):
+                    self.assertRegex(helper, ignore)
+                self.assertNotRegex("crates/one/src/test_filesystem.rs", ignore)
+
+
+def analysis_report(tool, *, results=None, **invocation):
+    return json.dumps({"version": "2.1.0", "runs": [{
+        "tool": {"driver": {"name": tool}},
+        "invocations": [{"executionSuccessful": True, **invocation}],
+        "results": [] if results is None else results,
+    }]})
+
+
+class AnalysisGate(unittest.TestCase):
+    def test_zizmor_gate_rejects_late_findings_and_failed_configuration(self):
+        clean = json.loads(analysis_report("zizmor"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "zizmor.sarif"
+            for name, run, expected in [
+                ("two clean runs", analysis_report("zizmor"), 0),
+                ("finding", analysis_report("zizmor", results=[{"level": "warning"}]), 1),
+                ("configuration", analysis_report("zizmor", toolConfigurationNotifications=[
+                    {"level": "error", "message": {"text": "invalid configuration"}}]), 1),
+                ("aborted", analysis_report("zizmor", executionSuccessful=False), 1),
+            ]:
+                with self.subTest(case=name):
+                    data = {**clean, "runs": clean["runs"] + json.loads(run)["runs"]}
+                    path.write_text(json.dumps(data))
+                    result = subprocess.run(
+                        [sys.executable, "-B", ROOT / "scripts/check-sarif.py", "zizmor", path],
+                        capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+        reports = (ROOT / "scripts/sonar-reports.sh").read_text()
+        self.assertIn('scripts/check-sarif.py zizmor "$zizmor_report"', reports.split(
+            'mv "$zizmor_report_tmp" "$zizmor_report"')[1])
+        jobs = ci_jobs()
+        for job, artifact in [("analysis", "sonar-analysis"), ("scan", "sonar-semgrep")]:
+            with self.subTest(job=job):
+                upload = jobs[job].split("actions/upload-artifact@")[0].split("- name:")[-1]
+                self.assertIn("if: ${{ !cancelled() }}", upload)
+                self.assertIn(f"name: {artifact}", jobs[job])
+                self.assertNotIn("continue-on-error:", jobs[job])
+                self.assertIn(f"- {job}\n", jobs["readiness"])
 
 
 class SemgrepReport(unittest.TestCase):
@@ -145,9 +375,10 @@ class SemgrepReport(unittest.TestCase):
     def test_only_a_complete_successful_run_can_publish_sarif(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "scripts").mkdir()
             script = "scripts/sonar-semgrep.sh"
-            shutil.copyfile(ROOT / script, root / script)
+            (root / "scripts").mkdir()
+            for name in (script, "scripts/check-sarif.py"):
+                shutil.copyfile(ROOT / name, root / name)
             stub = root / "semgrep"
             stub.write_text("""#!/bin/sh
 printf '%s\\n' "$@" > arguments
@@ -162,7 +393,18 @@ exit 64
 """)
             stub.chmod(0o700)
             report = root / "target/sonar/semgrep.sarif"
-            for status, content in [(0, "{}"), (23, "incomplete"), (0, "")]:
+            diagnostic = [{"level": "error", "message": {"text": "fixture"}}]
+            for status, content, expected in [
+                (0, analysis_report("Semgrep OSS"), 0),
+                (23, "incomplete", 23),
+                (0, "", 1),
+                (0, analysis_report("Semgrep", results=diagnostic), 1),
+                (0, analysis_report("Semgrep", toolExecutionNotifications=diagnostic), 1),
+                (0, analysis_report("Semgrep", toolConfigurationNotifications=diagnostic), 1),
+                (0, analysis_report("Semgrep", executionSuccessful=False), 1),
+                (0, analysis_report("zizmor"), 1),
+                (0, "{}", 1),
+            ]:
                 with self.subTest(status=status, content=content):
                     env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
                                STATUS=str(status), REPORT=content)
@@ -172,11 +414,11 @@ exit 64
                     self.assertIn("--sarif", args)
                     self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--config"],
                                      ["p/rust", "p/python", "p/dockerfile", "p/secrets"])
+                    self.assertEqual(run.returncode, expected, run.stderr)
                     if status == 0 and content:
-                        self.assertEqual(run.returncode, 0, run.stderr)
+                        # Keep completed reports available for diagnosis on a failed gate.
                         self.assertEqual(report.read_text(), content)
                     else:
-                        self.assertNotEqual(run.returncode, 0)
                         self.assertFalse(report.exists())
                     self.assertFalse(report.with_suffix(".sarif.tmp").exists())
 

@@ -24,3 +24,4 @@ if [ ! -s "$report.tmp" ]; then
   exit 1
 fi
 mv "$report.tmp" "$report"
+python3 -B scripts/check-sarif.py semgrep "$report"

@@ -2,49 +2,43 @@
 
 ## Status and fixed decisions
 
-The repository implements the complete source-to-runtime identity chain. The
-selected registry is the public GitHub Container Registry package
-`ghcr.io/evil52/mcp-rust-runtime`. The `Rust CI` workflow includes CodeQL and the Production Readiness Gate on the pull
-request, while `Release CD` runs after the protected branch advances. Release
-CD first proves that the release tree is identical to the merged pull request
-tree and that every required PR check succeeded. Production never builds
-release images locally.
+Release images use the public GitHub Container Registry package
+`ghcr.io/evil52/mcp-rust-runtime`. The `Rust CI` workflow includes CodeQL
+and the Production Readiness Gate on the pull request. After the protected
+branch advances, `Release CD` verifies that the release tree matches the merged
+pull request tree and that every required PR check succeeded. Production
+never builds release images locally.
 
-The fixed policy is:
-
-- the package must remain `public`; CI checks visibility before and after every
-  publish and fails closed if it cannot prove that state;
-- CI uses a dedicated classic PAT scoped only to `write:packages`. It reads the
-  repository Actions secret `GHCR_PUBLISH_TOKEN` and falls back to `NEW` while
-  the rotated credential is stored under that name;
-- production pulls immutable image digests anonymously and stores no GHCR
-  credential;
-- public visibility is irreversible in GitHub Packages: image layers,
-  configuration and metadata are visible to anyone. Secrets must only enter at
-  runtime through protected environment files or bind mounts and must never be
-  baked into an image;
-- every release image is built and scanned for `linux/amd64` on native AMD64
-  GitHub-hosted runners and receives both a GitHub build-provenance attestation
-  and a keyless Cosign signature.
-- release evidence records the original verified image digests for `linux/amd64`;
-  the installer also accepts historical AMD64 and ARM64 locks for rollback;
-- discovery tags are mutable and cannot be deployment input; installers accept
-  only references of the form `ghcr.io/evil52/mcp-rust-runtime@sha256:...`;
-- release evidence and image locks are retained as GitHub Actions artifacts for
+- The package must remain `public`. The PR readiness gate uses the same
+  metadata check as Release CD with `packages: read`, without a registry
+  login or push. Release CD checks visibility before and after each image
+  push and stops if it cannot confirm that state.
+- Release CD uses the automatic [`GITHUB_TOKEN`](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token)
+  through `github.token`. The `verify-tested-tree` job requests `packages: read`
+  for package metadata. Only `publish-platform-images` and `verify-images`
+  request `packages: write` to publish images and signatures. Both log in to
+  GHCR with `github.actor` and the job token.
+- Production pulls immutable image digests anonymously and stores no GHCR
+  credential. Public visibility is irreversible. Anyone can read image layers,
+  configuration and metadata. Supply secrets only at runtime through protected
+  environment files or bind mounts.
+- GitHub-hosted AMD64 runners build and scan every image for `linux/amd64`.
+  Trivy must pass for each digest. The server digest must also pass the
+  two-tenant SaaS startup check. Only then does Release CD issue GitHub build
+  provenance and sign that digest with keyless Cosign.
+- Release evidence records the verified image digests for `linux/amd64`.
+  The installer also accepts historical AMD64 and ARM64 locks for rollback.
+- Discovery tags are mutable. Installers accept only references of the form
+  `ghcr.io/evil52/mcp-rust-runtime@sha256:...`.
+- GitHub Actions retains release evidence and image locks as artifacts for
   90 days. Rollback inputs that must outlive that window must be copied to the
   protected operator archive before expiry.
 
-The package is deliberately not associated with the source repository by an
-OCI source label. Its public visibility is an explicit delivery decision rather
-than an inherited repository permission.
-
 ## Required release contract
-
-The implementation preserves these invariants:
 
 1. PR CI runs once and tests the source tree that is allowed to enter the
    protected branch. Release CD rejects a direct or mismatched branch update.
-2. Release CD checks GHCR publisher access before compiling. It builds every
+2. Release CD checks public GHCR package visibility before compiling. It builds every
    shipped image for `linux/amd64` from the tested Git SHA and scans that digest.
 3. Publication produces `release-images.json`, mapping every logical image to a
    pullable immutable digest. The schema rejects missing, extra or mutable image
@@ -63,11 +57,11 @@ The implementation preserves these invariants:
    the verifier pull the digest and check `org.opencontainers.image.revision`.
    Installers invoke Compose with `--no-build`.
 6. Canary and production consume the same digest lock. Rollback selects a
-   previously retained lock; it never rebuilds an old checkout.
+   previously retained lock without rebuilding an old checkout.
 7. Production has anonymous, read-only registry access. CI's publish identity
    is separate and unavailable to the runtime.
 
-The lock contains the exact thirteen deployable image identities: `server`,
+The lock must contain exactly thirteen deployable image identities, including `server`,
 `control`, `control-ingress`, `control-auth-egress`,
 `control-ozon-write-egress`, `control-write-egress`, `mail-egress`,
 `ozon-egress`, `position-db`, `position-collector`,
@@ -83,24 +77,28 @@ jobs check the manifest and image architecture, scan each digest, and record its
 attestation and verified fragment.
 
 Only the prime job writes the shared Rust scope. Every publisher writes its own
-image-specific cache scope. The builder receives no credentials or runtime configuration;
-its inputs are the tested `Cargo.toml`, `Cargo.lock`, `vendor/`, and `src/`
-tree. `scripts/test-shared-rust-image-builder.sh` fails CI if a Dockerfile's
+image-specific cache scope. The builder receives no credentials or runtime
+configuration. Its inputs are the tested `Cargo.toml`, `Cargo.lock`, `vendor/`,
+`crates/` and `src/`. `scripts/test-shared-rust-image-builder.sh` fails CI if a Dockerfile's
 builder stage or expected runtime artifact drifts from this contract.
 
 ## One-time GitHub setup
 
-1. Create a classic personal access token for the CI publisher with only
-   `write:packages`. Do not grant repository scopes.
-2. Store it as the repository Actions secret `GHCR_PUBLISH_TOKEN`.
-3. After the first publish, open the package page, choose **Package settings**,
-   then under **Danger Zone** choose **Change visibility** and `Public`. GitHub
-   requires the package name as confirmation and does not allow a public package
-   to be made private again.
-4. Re-run `Release CD`. It checks `public` visibility before and after
-   every publish, so a missing transition or later policy drift blocks releases.
-5. Do not configure a production GHCR token. Public container packages support
-   anonymous pulls.
+1. Open **Package settings** for the existing `mcp-rust-runtime` container
+   package owned by `Evil52`. Confirm that its visibility is **Public**.
+   Release CD requires the package to exist before the first build.
+2. Under **Manage Actions access**, check that `Evil52/MCP_RUST` has the
+   **Write** role. If missing, use **Add repository** and select that role.
+   [GitHub manages workflow access](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#ensuring-workflow-access-to-your-package)
+   separately from package visibility and the source repository link.
+3. Keep the repository's default workflow permissions read-only. GitHub
+   supplies the token for each job. No personal access token or publisher
+   secret is required.
+
+The metadata check confirms public visibility only. A successful read does
+not prove write access. If GHCR denies an image or signature push, check both
+the repository's **Write** role on the package and the publishing job's
+`packages: write` permission.
 
 GitHub CLI still needs an authenticated user able to read this repository
 because installers execute `gh attestation verify`. That identity does not need
@@ -108,6 +106,12 @@ package read permission for the public registry object. Install Cosign 3.1.6
 on each verifier host. Validate both candidate and fallback digests before
 a deployment window. An archive of the evidence files alone cannot replace
 access to GitHub, GHCR and Sigstore during preparation.
+
+The Cosign certificate must identify the exact GitHub workflow on
+`refs/heads/master`, the GitHub Actions OIDC issuer and the release commit.
+The host-installed verifier applies these checks to the
+candidate and rollback images before either is started. An unsigned historical
+digest cannot be used for rollback.
 
 ## Deployment and rollback
 

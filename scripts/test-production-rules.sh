@@ -50,8 +50,10 @@ cat >"$work/reference" <<'JSON'
   ],
   "environments":[
     {"name":"staging","deployment_branch_policy":{"custom_branch_policies":true,"protected_branches":false}},
-    {"name":"production","deployment_branch_policy":{"custom_branch_policies":true,"protected_branches":false},
-     "protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User"}],"prevent_self_review":true}]}
+    {"name":"production","can_admins_bypass":false,
+     "deployment_branch_policy":{"custom_branch_policies":true,"protected_branches":false},
+     "protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User"}],"prevent_self_review":true},
+                         {"type":"wait_timer","wait_timer":1}]}
   ],
   "staging_policies":[{"type":"branch","name":"master"}],
   "branch_policies":[{"type":"branch","name":"master"}]
@@ -60,10 +62,17 @@ JSON
 
 check() {
   local expected="$1" edit="$2"
+  shift 2
   jq "$edit" "$work/reference" >"$work/case"
-  local result=accepted
-  PATH="$work:$PATH" FIXTURE="$work/case" "$root/scripts/check-production-rules.sh" \
-    >"$work/log" 2>&1 || result=rejected
+  local result=accepted status=0
+  PATH="$work:$PATH" FIXTURE="$work/case" "$root/scripts/check-production-rules.sh" "$@" \
+    >"$work/log" 2>&1 || status=$?
+  if (( status == 1 )); then
+    result=rejected
+  elif (( status != 0 )); then
+    cat "$work/log" >&2
+    exit "$status"
+  fi
   if [[ "$result" != "$expected" ]]; then
     cat "$work/log" >&2
     echo "expected $expected, got $result for fixture: $edit" >&2
@@ -71,6 +80,10 @@ check() {
   fi
 }
 check accepted '.'
+check accepted '.rules=[] | .writers=[]' --production-environment
+check rejected '.environments[1].can_admins_bypass=true' --production-environment
+check rejected 'del(.environments[1].protection_rules[1])' --production-environment
+check rejected 'del(.environments[1])' --production-environment
 check accepted '.rules += [.rules[1]] | del(.rules[1].parameters.required_status_checks[2:]) | del(.rules[-1].parameters.required_status_checks[:2])'
 check rejected 'del(.rules[0])'
 check rejected '.rules[0].parameters.required_review_thread_resolution=false'
@@ -78,7 +91,18 @@ for rule in required_linear_history deletion non_fast_forward; do
   check rejected "del(.rules[] | select(.type == \"$rule\"))"
 done
 check rejected '.rules[0].parameters.required_approving_review_count=0'
-check accepted '.rules[0].parameters.required_approving_review_count=0 | .writers[1][0].type="Bot" | .environments[1].protection_rules=[]'
+single_writer='.rules[0].parameters.required_approving_review_count=0 | .writers[1][0].type="Bot" | del(.environments[1].protection_rules[0])'
+check accepted "$single_writer"
+check rejected "$single_writer | .environments[1].can_admins_bypass=true"
+check rejected "$single_writer | .environments[1].protection_rules=[]"
+check rejected 'del(.environments[1].can_admins_bypass)'
+check rejected '.environments[1].can_admins_bypass="false"'
+check rejected 'del(.environments[1].protection_rules[1])'
+check rejected 'del(.environments[1].protection_rules[0])'
+check accepted '.environments[1].protection_rules[1].wait_timer=43200'
+for value in 0 -1 1.5 43201 '"1"' null; do
+  check rejected ".environments[1].protection_rules[1].wait_timer=$value"
+done
 check rejected '.rules[1].parameters.strict_required_status_checks_policy=false'
 for index in {0..8}; do
   check rejected "del(.rules[1].parameters.required_status_checks[$index])"
