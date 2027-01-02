@@ -1,4 +1,7 @@
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::{Arc, RwLock},
+};
 
 use anyhow::Result;
 use axum::http::HeaderMap;
@@ -6,7 +9,7 @@ use jsonwebtoken::{
     Algorithm, Validation, decode, decode_header, errors::ErrorKind as JwtErrorKind,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 
 use crate::{
     bounded_body::read_bounded,
@@ -21,12 +24,12 @@ use crate::{
 const JWT_CLOCK_SKEW_LEEWAY_SECONDS: u64 = 60;
 
 mod jwks;
-use jwks::JwksCacheState;
 #[cfg(test)]
 use jwks::{
     FAILED_REFRESH_COOLDOWN, MAX_JWK_STRING_BYTES, MAX_JWKS_BODY_BYTES, MAX_JWKS_KEYS,
     parse_bounded_jwks,
 };
+use jwks::{JwksCacheState, JwtAuthenticatorInner};
 
 #[derive(Debug, Clone)]
 pub struct AuthenticatedActor {
@@ -107,75 +110,65 @@ struct AccessTokenClaims {
 }
 
 #[derive(Debug, Clone)]
-pub struct JwtAuthenticator {
-    config: Arc<JwtConfig>,
-    validation: Arc<Validation>,
-    registry: RegistrySource,
-    client: reqwest::Client,
-    cache: Arc<RwLock<JwksCacheState>>,
-    refresh_gate: Arc<Mutex<()>>,
-}
+pub struct JwtAuthenticator(Arc<JwtAuthenticatorInner>);
 
 impl JwtAuthenticator {
     pub fn new(config: JwtConfig, registry: RegistrySource) -> Result<Self> {
         // JWT authorization must never fall back to mutable/reassignable
-        // username or email claims. Enabling this contract on RegistrySource
-        // also keeps subsequent hot reloads fail-closed.
+        // username or email claims, including across hot reloads.
         registry.require_jwt_oidc_bindings()?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            // JWKS is an authentication trust anchor. Fetch it directly so a
-            // process-wide HTTP(S)_PROXY cannot observe or rewrite signing keys.
             .no_proxy()
             .build()?;
-        Ok(Self {
-            validation: Arc::new(jwks::validation(&config)),
-            config: Arc::new(config),
+        let validation = jwks::validation(&config);
+        let challenge_base = format!(
+            "Bearer resource_metadata=\"{}\", scope=\"{}\"",
+            config.resource_metadata_url,
+            config.required_scopes.join(" ")
+        );
+        Ok(Self(Arc::new(JwtAuthenticatorInner {
+            config,
+            validation,
+            challenge_base,
             registry,
             client,
-            cache: Arc::new(RwLock::new(JwksCacheState::default())),
-            refresh_gate: Arc::new(Mutex::new(())),
-        })
+            cache: RwLock::new(JwksCacheState::default()),
+            refresh_gate: Mutex::new(()),
+        })))
     }
 
     #[must_use]
     pub fn protected_resource_metadata(&self) -> ProtectedResourceMetadata {
         ProtectedResourceMetadata {
-            resource: self.config.resource_url.clone(),
-            authorization_servers: vec![self.config.issuer.clone()],
+            resource: self.0.config.resource_url.clone(),
+            authorization_servers: vec![self.0.config.issuer.clone()],
             bearer_methods_supported: vec!["header"],
-            scopes_supported: self.config.required_scopes.clone(),
+            scopes_supported: self.0.config.required_scopes.clone(),
         }
     }
 
     #[must_use]
     pub fn required_scopes(&self) -> &[String] {
-        &self.config.required_scopes
+        &self.0.config.required_scopes
     }
 
     #[must_use]
     pub fn resource_metadata_url(&self) -> &str {
-        &self.config.resource_metadata_url
+        &self.0.config.resource_metadata_url
     }
 
     #[must_use]
     pub fn challenge(&self, failure: &JwtAuthenticationFailure) -> Option<String> {
-        let base = format!(
-            "Bearer resource_metadata=\"{}\", scope=\"{}\"",
-            self.resource_metadata_url(),
-            self.required_scopes().join(" ")
-        );
-        match failure {
-            JwtAuthenticationFailure::MissingCredentials => Some(base),
-            _ => Self::oauth_challenge_with_error(&base, *failure),
+        if *failure == JwtAuthenticationFailure::MissingCredentials {
+            Some(self.0.challenge_base.clone())
+        } else {
+            let (error, description) = failure.oauth_error()?;
+            Some(format!(
+                "{}, error=\"{error}\", error_description=\"{description}\"",
+                self.0.challenge_base
+            ))
         }
-    }
-
-    fn oauth_challenge_with_error(base: &str, failure: JwtAuthenticationFailure) -> Option<String> {
-        let (error, error_description) = failure.oauth_error()?;
-        Some(format!(
-            "{base}, error=\"{error}\", error_description=\"{error_description}\""
-        ))
     }
 
     fn validate_required_scopes(
@@ -191,7 +184,7 @@ impl JwtAuthenticator {
         {
             return Err(JwtAuthenticationFailure::InsufficientScope);
         }
-        let has_missing_scope = self.config.required_scopes.iter().any(|required| {
+        let has_missing_scope = self.0.config.required_scopes.iter().any(|required| {
             !scope_claim
                 .split(' ')
                 .any(|granted| granted == required.as_str())
@@ -231,7 +224,7 @@ impl JwtAuthenticator {
         }
         let kid = header.kid.ok_or(JwtAuthenticationFailure::InvalidToken)?;
         let key = self.decoding_key(&kid).await?;
-        let claims = decode::<AccessTokenClaims>(token, &key, &self.validation)
+        let claims = decode::<AccessTokenClaims>(token, &key, &self.0.validation)
             .map_err(|error| match error.kind() {
                 JwtErrorKind::ExpiredSignature => JwtAuthenticationFailure::ExpiredToken,
                 JwtErrorKind::InvalidAudience => JwtAuthenticationFailure::WrongAudience,
@@ -243,6 +236,7 @@ impl JwtAuthenticator {
             .claims;
         self.validate_required_scopes(claims.scope.as_deref())?;
         let registry = self
+            .0
             .registry
             .load_async()
             .await
@@ -963,7 +957,7 @@ mod tests {
 
         // Avoid a real five-second sleep while proving that a later request can
         // retry an empty cache after the global failure cooldown expires.
-        auth.cache.write().await.last_failed_refresh_at = Some(
+        auth.write_cache().last_failed_refresh_at = Some(
             std::time::Instant::now()
                 .checked_sub(FAILED_REFRESH_COOLDOWN)
                 .unwrap()

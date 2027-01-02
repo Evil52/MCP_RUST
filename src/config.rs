@@ -2,19 +2,19 @@ mod data_mode;
 pub use data_mode::McpDataMode;
 mod oidc_actor;
 mod registry_identifiers;
+mod registry_source;
+pub use registry_source::RegistrySource;
+use registry_source::read_registry_bytes;
 mod wb;
 use wb::load_wildberries_credentials;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    fs::File,
-    io::Read,
     net::SocketAddr,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     str::FromStr,
-    sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
     time::Duration,
 };
 
@@ -172,23 +172,6 @@ pub struct AccessRegistry {
     pub version: u32,
     pub actors: Vec<Actor>,
     pub accounts: Vec<MarketplaceAccount>,
-}
-
-fn read_registry_bytes(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path)
-        .with_context(|| format!("не удалось прочитать реестр доступа {}", path.display()))?;
-    let mut contents = Vec::new();
-    file.take(MAX_ACCESS_REGISTRY_BYTES + 1)
-        .read_to_end(&mut contents)
-        .with_context(|| format!("не удалось прочитать реестр доступа {}", path.display()))?;
-    if contents.len() as u64 > MAX_ACCESS_REGISTRY_BYTES {
-        bail!(
-            "реестр доступа {} превышает безопасный лимит {} байт",
-            path.display(),
-            MAX_ACCESS_REGISTRY_BYTES
-        );
-    }
-    Ok(contents)
 }
 
 fn validate_env_name(value: &str, field: &str) -> Result<()> {
@@ -629,326 +612,6 @@ fn validate_sha256_fingerprint(value: &str, field: &str) -> Result<()> {
     }
 }
 
-/// The parsed registry together with the exact bytes it was parsed from.
-///
-/// Keying the cache on the file contents — rather than on a modification
-/// timestamp — keeps hot reload exactly as eager as it was before: any edit
-/// changes the bytes, and any byte change re-parses and re-validates.
-#[derive(Debug)]
-struct CachedRegistry {
-    raw: Vec<u8>,
-    registry: Arc<AccessRegistry>,
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-struct TestLoadBlockState {
-    entered: tokio::sync::Notify,
-    released: std::sync::Mutex<bool>,
-    release: std::sync::Condvar,
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-struct TestLoadBlockControl(Arc<TestLoadBlockState>);
-
-#[cfg(test)]
-impl TestLoadBlockControl {
-    async fn wait_until_entered(&self) {
-        self.0.entered.notified().await;
-    }
-
-    fn release(&self) {
-        let mut released = self
-            .0
-            .released
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *released = true;
-        drop(released);
-        self.0.release.notify_all();
-    }
-}
-
-#[cfg(test)]
-impl Drop for TestLoadBlockControl {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
-
-/// Test-only observation points for [`RegistrySource::load`].
-///
-/// These hooks used to sit inline in `load`, which meant the shipped body and
-/// the tested body had different shapes — the one place where the coverage
-/// figure did not describe production code. Collapsing them behind a single
-/// call keeps `load` identical in both builds: only this type differs, and
-/// outside `cfg(test)` it is a zero-sized no-op.
-#[derive(Debug, Clone, Default)]
-struct LoadInstrumentation {
-    #[cfg(test)]
-    load_count: Arc<std::sync::atomic::AtomicU64>,
-    #[cfg(test)]
-    last_load_thread: Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>,
-    #[cfg(test)]
-    panic_next_load: Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(test)]
-    block_next_load: Arc<std::sync::Mutex<Option<Arc<TestLoadBlockState>>>>,
-}
-
-#[cfg(not(test))]
-impl LoadInstrumentation {
-    /// The production seam. Present so `load` has one shape in both builds.
-    #[allow(
-        clippy::unused_self,
-        reason = "the production hook deliberately observes nothing"
-    )]
-    const fn entering_load(&self) {}
-}
-
-#[cfg(test)]
-impl LoadInstrumentation {
-    /// Records the load, then honors any injected panic or block.
-    ///
-    /// # Panics
-    ///
-    /// Panics when a test has armed `panic_on_next_load`.
-    fn entering_load(&self) {
-        use std::sync::atomic::Ordering;
-
-        self.load_count.fetch_add(1, Ordering::Relaxed);
-        *self
-            .last_load_thread
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(std::thread::current().id());
-        assert!(
-            !self.panic_next_load.swap(false, Ordering::Relaxed),
-            "injected registry load panic"
-        );
-        let block = {
-            let mut block_next_load = self
-                .block_next_load
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let block = block_next_load.take();
-            drop(block_next_load);
-            block
-        };
-        if let Some(block) = block {
-            block.entered.notify_one();
-            let mut released = block
-                .released
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            while !*released {
-                released = block
-                    .release
-                    .wait(released)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
-            drop(released);
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct RegistrySource {
-    pub(crate) tenant_stop: Option<Arc<Path>>,
-    path: Arc<Path>,
-    credential_bindings: Arc<BTreeSet<OzonCredentialBinding>>,
-    wb_credential_bindings: Arc<BTreeSet<WbCredentialBinding>>,
-    cache: Arc<RwLock<Option<CachedRegistry>>>,
-    jwt_oidc_bindings_required: Arc<std::sync::atomic::AtomicBool>,
-    async_load_gate: Arc<tokio::sync::Semaphore>,
-    instrumentation: LoadInstrumentation,
-    // Preserve the fixture across asynchronous loads and cloned registry handles.
-    #[cfg(test)]
-    _fixture: Option<Arc<tempfile::TempPath>>,
-}
-
-impl RegistrySource {
-    #[cfg(test)]
-    pub(crate) fn fixture(registry: &impl serde::Serialize) -> Self {
-        let path = crate::test_support::registry_file(registry);
-        let source = Self::new(&*path).unwrap();
-        Self {
-            _fixture: Some(Arc::new(path)),
-            ..source
-        }
-    }
-
-    pub fn new(path: impl Into<PathBuf>) -> Result<Self> {
-        let path: Arc<Path> = path.into().into();
-        let raw = read_registry_bytes(&path)?;
-        let registry = AccessRegistry::from_slice(&raw, &path)?;
-        let source = Self {
-            tenant_stop: None,
-            path,
-            credential_bindings: Arc::new(OzonCredentialBinding::snapshot(&registry)),
-            wb_credential_bindings: Arc::new(WbCredentialBinding::snapshot(&registry)),
-            cache: Arc::new(RwLock::new(Some(CachedRegistry {
-                raw,
-                registry: Arc::new(registry),
-            }))),
-            jwt_oidc_bindings_required: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            async_load_gate: Arc::new(tokio::sync::Semaphore::new(1)),
-            instrumentation: LoadInstrumentation::default(),
-            #[cfg(test)]
-            _fixture: None,
-        };
-        Ok(source)
-    }
-
-    /// Returns the current access registry, re-parsing it only when the file
-    /// contents actually changed.
-    ///
-    /// Every tool call needs the registry to resolve the caller's identity and
-    /// stores, so the unchanged-file path avoids a full JSON parse, a full
-    /// validation pass and a deep clone per call.
-    pub fn load(&self) -> Result<Arc<AccessRegistry>> {
-        self.instrumentation.entering_load();
-        if let Some(flag) = &self.tenant_stop
-            && !matches!(std::fs::symlink_metadata(flag),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-        {
-            bail!("tenant disabled");
-        }
-
-        let raw = read_registry_bytes(&self.path)?;
-        if let Some(cached) = self.cached(&raw) {
-            self.validate_runtime_identity_contract(&cached)?;
-            return Ok(cached);
-        }
-        if self.tenant_stop.is_some() {
-            bail!("tenant access registry changed; restart required");
-        }
-        let registry = AccessRegistry::from_slice(&raw, &self.path)?;
-        self.validate_runtime_identity_contract(&registry)?;
-        if OzonCredentialBinding::snapshot(&registry) != *self.credential_bindings {
-            bail!(
-                "MCP_ACCESS_CONFIG_RESTART_REQUIRED: привязки Ozon credentials изменились; перезапустите MCP, чтобы атомарно перечитать реестр и ключи"
-            );
-        }
-        if WbCredentialBinding::snapshot(&registry) != *self.wb_credential_bindings {
-            bail!(
-                "MCP_ACCESS_CONFIG_RESTART_REQUIRED: привязки Wildberries credentials изменились; перезапустите MCP, чтобы атомарно перечитать реестр и ключи"
-            );
-        }
-        let registry = Arc::new(registry);
-        *self.write_cache() = Some(CachedRegistry {
-            raw,
-            registry: Arc::clone(&registry),
-        });
-        Ok(registry)
-    }
-
-    /// Enables the JWT-only immutable-subject contract for this source and all
-    /// of its clones, including future hot reloads.
-    pub(crate) fn require_jwt_oidc_bindings(&self) -> Result<()> {
-        let snapshot = self.load()?;
-        snapshot.validate_jwt_oidc_bindings()?;
-        self.jwt_oidc_bindings_required
-            .store(true, std::sync::atomic::Ordering::Release);
-        Ok(())
-    }
-
-    fn validate_runtime_identity_contract(&self, registry: &AccessRegistry) -> Result<()> {
-        if self
-            .jwt_oidc_bindings_required
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            registry.validate_jwt_oidc_bindings()?;
-        }
-        Ok(())
-    }
-
-    /// Loads and validates the hot-reloadable registry without blocking a
-    /// Tokio runtime worker on filesystem I/O or JSON validation.
-    pub(crate) async fn load_async(&self) -> Result<Arc<AccessRegistry>> {
-        let permit = Arc::clone(&self.async_load_gate)
-            .acquire_owned()
-            .await
-            .map_err(|_| anyhow::anyhow!("фоновая загрузка реестра доступа остановлена"))?;
-        let source = self.clone();
-        tokio::task::spawn_blocking(move || {
-            // A timed-out caller drops only the JoinHandle; Tokio cannot cancel
-            // an already-running blocking closure. Keeping the shared permit in
-            // that closure prevents subsequent probes from spawning additional
-            // detached filesystem tasks until the real read has completed.
-            let _permit = permit;
-            source.load()
-        })
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!("не удалось безопасно выполнить фоновую загрузку реестра доступа")
-        })?
-    }
-
-    fn cached(&self, raw: &[u8]) -> Option<Arc<AccessRegistry>> {
-        let cache = self.read_cache();
-        let cached = cache.as_ref()?;
-        let registry = (cached.raw == raw).then(|| Arc::clone(&cached.registry));
-        drop(cache);
-        registry
-    }
-
-    // Nothing that can panic runs while either guard is held, so a poisoned
-    // lock is unreachable; recovering the value keeps it that way for good.
-    fn read_cache(&self) -> RwLockReadGuard<'_, Option<CachedRegistry>> {
-        self.cache.read().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn write_cache(&self) -> RwLockWriteGuard<'_, Option<CachedRegistry>> {
-        self.cache.write().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    #[cfg(test)]
-    pub(crate) fn load_count(&self) -> u64 {
-        use std::sync::atomic::Ordering;
-
-        self.instrumentation.load_count.load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn last_load_thread(&self) -> Option<std::thread::ThreadId> {
-        *self
-            .instrumentation
-            .last_load_thread
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    #[cfg(test)]
-    fn panic_on_next_load(&self) {
-        use std::sync::atomic::Ordering;
-
-        self.instrumentation
-            .panic_next_load
-            .store(true, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn block_next_load(&self) -> TestLoadBlockControl {
-        let state = Arc::new(TestLoadBlockState {
-            entered: tokio::sync::Notify::new(),
-            released: std::sync::Mutex::new(false),
-            release: std::sync::Condvar::new(),
-        });
-        let previous = self
-            .instrumentation
-            .block_next_load
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(Arc::clone(&state));
-        assert!(previous.is_none(), "only one load may be blocked at a time");
-        TestLoadBlockControl(state)
-    }
-}
-
 fn validate_unique_performance_client_ids(
     stores: &BTreeMap<StoreId, PerformanceCredentials>,
 ) -> Result<()> {
@@ -1386,7 +1049,7 @@ mod tests {
     use super::*;
     use crate::test_support::{private_tempdir, registry_file as write_registry};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use std::sync::Barrier;
+    use std::sync::{Arc, Barrier};
 
     fn wb_token_with_payload(payload: &[u8]) -> String {
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES256","typ":"JWT"}"#);

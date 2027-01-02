@@ -88,22 +88,39 @@ pub struct Json<T>(pub T);
 
 impl<T: Serialize + 'static> IntoCallToolResult for Json<T> {
     fn into_call_tool_result(self) -> Result<CallToolResponse, rmcp::ErrorData> {
+        let mode = ToolTextContent::current();
+        if mode == ToolTextContent::Json {
+            let value = into_structured_value(self.0).map_err(|_| serialization_error(false))?;
+            let text = serialize_bounded_string(&value, MAX_STRUCTURED_CONTENT_BYTES)?;
+            let structured_bytes = text.len();
+            let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+            // Measure wrapper + JSON-escaped mirror once using a 4-byte `null`
+            // placeholder for `structuredContent`, then add the exact pre-measured
+            // `structured_bytes` instead of re-serializing the full `Value` tree.
+            result.structured_content = Some(Value::Null);
+            let with_null = serialized_len(&result, MAX_SERIALIZED_CALL_TOOL_RESULT_BYTES)?;
+            let total = with_null
+                .saturating_sub(4)
+                .checked_add(structured_bytes)
+                .ok_or_else(|| serialization_error(true))?;
+            if total > MAX_SERIALIZED_CALL_TOOL_RESULT_BYTES {
+                return Err(serialization_error(true));
+            }
+            result.structured_content = Some(value);
+            return Ok(result.into());
+        }
+
         let structured_bytes = serialized_len(&self.0, MAX_STRUCTURED_CONTENT_BYTES)?;
         let value = into_structured_value(self.0).map_err(|_| serialization_error(false))?;
-        let mirror = ToolTextContent::current() == ToolTextContent::Json
-            || structured_bytes <= STRUCTURED_CONTENT_POINTER.len();
-        let text = if mirror {
-            value.to_string()
+        let text = if structured_bytes <= STRUCTURED_CONTENT_POINTER.len() {
+            serialize_bounded_string(&value, MAX_STRUCTURED_CONTENT_BYTES)?
         } else {
             STRUCTURED_CONTENT_POINTER.to_owned()
         };
         let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
         result.structured_content = Some(value);
-        // Without the mirror the result is the capped structured content plus
-        // a fixed pointer, far below the whole-result cap.
-        if mirror {
-            serialized_len(&result, MAX_SERIALIZED_CALL_TOOL_RESULT_BYTES)?;
-        }
+        // Without the mirror (or for a tiny payload shorter than the pointer),
+        // the result stays far below the whole-result cap.
         Ok(result.into())
     }
 }
@@ -118,32 +135,38 @@ pub(super) fn into_structured_value<T: Serialize + 'static>(
 /// Takes the marketplace and snapshot `Value` trees out of the results that
 /// own one, so they are moved into `structuredContent` rather than copied.
 /// Every other result is small and typed, and is copied by `to_value`.
-fn take_owned_trees(result: &mut dyn Any) -> Vec<(&'static str, Option<Value>)> {
+fn take_owned_trees(result: &mut dyn Any) -> [Option<(&'static str, Value)>; 2] {
     if let Some(result) = result.downcast_mut::<OzonResult>() {
-        return vec![("data", Some(std::mem::take(&mut result.data)))];
+        return [Some(("data", std::mem::take(&mut result.data))), None];
     }
     if let Some(result) = result.downcast_mut::<WbResult>() {
-        return vec![("data", Some(std::mem::take(&mut result.data)))];
+        return [Some(("data", std::mem::take(&mut result.data))), None];
     }
     if let Some(result) = result.downcast_mut::<WbSellerWarehouseStocksResult>() {
-        return vec![("data", Some(std::mem::take(&mut result.source.data)))];
-    }
-    if let Some(result) = result.downcast_mut::<WbSellerStockReportResult>() {
-        return vec![("data", Some(result.source.data.take()))];
-    }
-    if let Some(result) = result.downcast_mut::<FbsStatusesResult>() {
-        return vec![("data", Some(result.source.data.take()))];
-    }
-    if let Some(result) = result.downcast_mut::<FbsOrdersPage>() {
-        return vec![("data", Some(result.source.data.take()))];
-    }
-    if let Some(result) = result.downcast_mut::<SourceSnapshotResult>() {
-        return vec![
-            ("rows", Some(Value::Array(std::mem::take(&mut result.rows)))),
-            ("latest_collection", result.latest_collection.take()),
+        return [
+            Some(("data", std::mem::take(&mut result.source.data))),
+            None,
         ];
     }
-    Vec::new()
+    if let Some(result) = result.downcast_mut::<WbSellerStockReportResult>() {
+        return [Some(("data", result.source.data.take())), None];
+    }
+    if let Some(result) = result.downcast_mut::<FbsStatusesResult>() {
+        return [Some(("data", result.source.data.take())), None];
+    }
+    if let Some(result) = result.downcast_mut::<FbsOrdersPage>() {
+        return [Some(("data", result.source.data.take())), None];
+    }
+    if let Some(result) = result.downcast_mut::<SourceSnapshotResult>() {
+        return [
+            Some(("rows", Value::Array(std::mem::take(&mut result.rows)))),
+            result
+                .latest_collection
+                .take()
+                .map(|value| ("latest_collection", value)),
+        ];
+    }
+    [None, None]
 }
 
 /// Puts the fields taken out before serialization back into `object`.
@@ -152,10 +175,10 @@ fn take_owned_trees(result: &mut dyn Any) -> Vec<(&'static str, Option<Value>)> 
 /// and `null` behave exactly as for an untouched value.
 fn with_moved_fields(
     object: serde_json::Result<Value>,
-    moved: Vec<(&'static str, Option<Value>)>,
+    moved: [Option<(&'static str, Value)>; 2],
 ) -> serde_json::Result<Value> {
     let mut object = object?;
-    if moved.is_empty() {
+    if moved[0].is_none() && moved[1].is_none() {
         return Ok(object);
     }
     let Value::Object(fields) = &mut object else {
@@ -163,12 +186,73 @@ fn with_moved_fields(
             "structured result must be an object",
         ));
     };
-    for (name, value) in moved {
-        if let Some(value) = value {
-            fields.insert(name.to_owned(), value);
-        }
+    for (name, value) in moved.into_iter().flatten() {
+        fields.insert(name.to_owned(), value);
     }
     Ok(object)
+}
+
+/// Writes UTF-8 JSON bytes into a pre-sized buffer, failing past `limit`.
+struct BoundedVecWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl io::Write for BoundedVecWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        match self.buf.len().checked_add(buffer.len()) {
+            Some(total) if total <= self.limit => {
+                self.buf.extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+            _ => {
+                self.exceeded = true;
+                Err(io::Error::other(
+                    "structured tool result size limit exceeded",
+                ))
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn estimate_json_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(b) => {
+            if *b {
+                4
+            } else {
+                5
+            }
+        }
+        Value::Number(_) => 8,
+        Value::String(s) => s.len().saturating_add(2),
+        Value::Array(items) => items.iter().fold(2_usize, |acc, item| {
+            acc.saturating_add(estimate_json_bytes(item))
+                .saturating_add(1)
+        }),
+        Value::Object(map) => map.iter().fold(2_usize, |acc, (k, v)| {
+            acc.saturating_add(k.len())
+                .saturating_add(4)
+                .saturating_add(estimate_json_bytes(v))
+        }),
+    }
+}
+
+fn serialize_bounded_string(value: &Value, limit: usize) -> Result<String, rmcp::ErrorData> {
+    let hint = estimate_json_bytes(value).min(limit);
+    let mut writer = BoundedVecWriter {
+        buf: Vec::with_capacity(hint),
+        limit,
+        exceeded: false,
+    };
+    serde_json::to_writer(&mut writer, value).map_err(|_| serialization_error(writer.exceeded))?;
+    String::from_utf8(writer.buf).map_err(|_| serialization_error(false))
 }
 
 /// Counts serialized bytes without allocating, failing past `limit`.

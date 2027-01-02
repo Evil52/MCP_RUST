@@ -1,5 +1,5 @@
 mod request_context;
-use request_context::{authenticated_actor, request_headers, request_registry};
+use request_context::{RequestRegistry, authenticated_actor, request_headers, request_registry};
 mod inputs_read_coverage;
 mod privacy;
 mod readiness;
@@ -921,21 +921,6 @@ impl OzonMcp {
     }
 }
 
-#[derive(Debug, Clone)]
-enum RequestRegistry {
-    Loaded(Arc<AccessRegistry>),
-    Failed(String),
-}
-
-impl RequestRegistry {
-    async fn load(source: &RegistrySource) -> Self {
-        match source.load_async().await {
-            Ok(registry) => Self::Loaded(registry),
-            Err(error) => Self::Failed(config_error(&error)),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct RequestIdentity {
     actor_id: Option<String>,
@@ -1084,24 +1069,27 @@ impl ServerHandler for OzonMcp {
             .get(&request.name)
             .ok_or_else(|| rmcp::ErrorData::invalid_params("tool not found", None))?
             .name
-            .to_string();
-        let (actor_id, account_id, marketplace) =
-            self.tool_telemetry_dimensions(&request, &context);
-        let telemetry_receipt = match self
-            .tool_telemetry
-            .begin(&actor_id, &tool_name, account_id.as_deref(), marketplace)
-            .await
-        {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                tracing::error!(%error, tool_name, actor_id, "tool call refused because telemetry could not start");
-                return Ok(tool_call_control_failure(
-                    "telemetry_unavailable",
-                    "Журнал вызовов временно недоступен; инструмент не был запущен.",
-                ));
+            .clone();
+        let (telemetry_receipt, telemetry_meta) = if self.tool_telemetry.is_enabled() {
+            let (actor_id, account_id, marketplace) =
+                self.tool_telemetry_dimensions(&request, &context);
+            match self
+                .tool_telemetry
+                .begin(&actor_id, &tool_name, account_id.as_deref(), marketplace)
+                .await
+            {
+                Ok(receipt) => (receipt, Some((actor_id, Instant::now()))),
+                Err(error) => {
+                    tracing::error!(%error, %tool_name, actor_id, "tool call refused because telemetry could not start");
+                    return Ok(tool_call_control_failure(
+                        "telemetry_unavailable",
+                        "Журнал вызовов временно недоступен; инструмент не был запущен.",
+                    ));
+                }
             }
+        } else {
+            (None, None)
         };
-        let telemetry_started = Instant::now();
 
         // Authentication deliberately precedes admission control so an
         // unauthenticated caller cannot use the response to observe whether
@@ -1116,18 +1104,20 @@ impl ServerHandler for OzonMcp {
         let (result, final_permit) = self
             .run_tool_call_with_admission_held(cancellation, Box::pin(dispatch))
             .await;
-        let (outcome, error_code) = classify_tool_call_result(&result);
-        if let Err(error) = self
-            .tool_telemetry
-            .finish(
-                telemetry_receipt,
-                outcome,
-                telemetry_started.elapsed(),
-                error_code,
-            )
-            .await
-        {
-            tracing::error!(%error, tool_name, actor_id, "tool call finished but terminal telemetry could not be recorded");
+        if let Some((actor_id, telemetry_started)) = telemetry_meta {
+            let (outcome, error_code) = classify_tool_call_result(&result);
+            if let Err(error) = self
+                .tool_telemetry
+                .finish(
+                    telemetry_receipt,
+                    outcome,
+                    telemetry_started.elapsed(),
+                    error_code,
+                )
+                .await
+            {
+                tracing::error!(%error, %tool_name, actor_id, "tool call finished but terminal telemetry could not be recorded");
+            }
         }
         drop(final_permit);
         result

@@ -162,19 +162,14 @@ impl ReadinessGate {
 
 #[derive(Debug, Clone)]
 struct SessionOwners {
-    owners: Arc<tokio::sync::Mutex<HashMap<String, SessionOwner>>>,
+    owners: Arc<tokio::sync::RwLock<HashMap<Box<str>, Box<str>>>>,
     sessions: Arc<LocalSessionManager>,
-}
-
-#[derive(Debug)]
-struct SessionOwner {
-    subject: String,
 }
 
 impl SessionOwners {
     fn new(sessions: Arc<LocalSessionManager>) -> Self {
         Self {
-            owners: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            owners: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             sessions,
         }
     }
@@ -182,10 +177,10 @@ impl SessionOwners {
     /// Checks only the presented session: an expired one still gets the transport's 404,
     /// which clears its owner, and `bind_created` prunes the rest once per new session.
     async fn authorize(&self, session_id: &str, subject: &str) -> bool {
-        let owners = self.owners.lock().await;
+        let owners = self.owners.read().await;
         let authorized = owners
             .get(session_id)
-            .is_some_and(|owner| owner.subject == subject);
+            .is_some_and(|owner| owner.as_ref() == subject);
         drop(owners);
         authorized
     }
@@ -194,19 +189,14 @@ impl SessionOwners {
         // Lock sessions before owners. Keep the live map stable through pruning
         // so an older initializer cannot erase a newly registered owner.
         let sessions = self.sessions.sessions.read().await;
-        let mut owners = self.owners.lock().await;
-        owners.retain(|id, _| sessions.contains_key(id.as_str()));
+        let mut owners = self.owners.write().await;
+        owners.retain(|id, _| sessions.contains_key(id.as_ref()));
         let bound = if !sessions.contains_key(session_id) {
             false
         } else if let Some(owner) = owners.get(session_id) {
-            owner.subject == subject
+            owner.as_ref() == subject
         } else {
-            owners.insert(
-                session_id.to_owned(),
-                SessionOwner {
-                    subject: subject.to_owned(),
-                },
-            );
+            owners.insert(session_id.into(), subject.into());
             true
         };
         drop(owners);
@@ -215,7 +205,7 @@ impl SessionOwners {
     }
 
     async fn remove(&self, session_id: &str) {
-        self.owners.lock().await.remove(session_id);
+        self.owners.write().await.remove(session_id);
     }
 }
 
@@ -1220,7 +1210,7 @@ where
         )
         .nest("/mcp", mcp_router);
     if let Some(metadata) = protected_resource_metadata {
-        router = discovery::publish(router, metadata);
+        router = discovery::publish(router, &metadata);
     }
     router.layer(middleware::from_fn_with_state(
         http_measurements,

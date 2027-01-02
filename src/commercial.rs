@@ -196,7 +196,8 @@ impl Profile {
                 o.scopes.clone(),
             )?;
         }
-        cfg.registry.tenant_stop = Some(self.state_dir.join("DISABLED").into());
+        cfg.registry
+            .set_tenant_stop(self.state_dir.join("DISABLED").into());
         Ok((cfg, registry))
     }
     fn location(&self) -> vault::Location<'_> {
