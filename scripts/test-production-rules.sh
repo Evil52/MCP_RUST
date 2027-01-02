@@ -10,6 +10,7 @@ cat >"$work/gh" <<'MOCK'
 set -euo pipefail
 [[ "$1" == api && "$2" == --paginate && $# == 3 ]] || exit 64
 case "$3" in
+  repos/Evil52/MCP_RUST) jq '{private: (.private // false)}' "$FIXTURE" ;;
   repos/Evil52/MCP_RUST/rules/branches/master) jq '.rules' "$FIXTURE" ;;
   repos/Evil52/MCP_RUST/collaborators?per_page=100) jq '.writers[]' "$FIXTURE" ;;
   repos/Evil52/MCP_RUST/environments?per_page=100) jq '{environments}' "$FIXTURE" ;;
@@ -121,4 +122,22 @@ check rejected '.environments[1].deployment_branch_policy=null'
 check rejected '.branch_policies[0].name="*"'
 check rejected '.branch_policies[0].type="tag"'
 check rejected '.branch_policies+=[{"type":"branch","name":"other"}]'
+
+# Private repositories without GitHub Advanced Security replace CodeQL and
+# Dependency review with mandatory Semgrep Rust and Sonar Quality Gate checks.
+private_base='.private=true | .rules[1].parameters.required_status_checks=[
+  {"context":"Production Readiness Gate","integration_id":15368},
+  {"context":"Quality"},
+  {"context":"Core library source lines"},
+  {"context":"Dependency security"},
+  {"context":"Hardened container"},
+  {"context":"Semgrep Rust"},
+  {"context":"Sonar Quality Gate"}
+]'
+check accepted "$private_base"
+for index in {0..6}; do
+  check rejected "$private_base | del(.rules[1].parameters.required_status_checks[$index])"
+done
+check rejected "$private_base | .rules[1].parameters.required_status_checks[0].integration_id=57789"
+check rejected "$private_base | .environments[1].can_admins_bypass=true"
 echo "GitHub production rules fixtures passed"

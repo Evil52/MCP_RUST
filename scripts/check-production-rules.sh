@@ -33,6 +33,7 @@ if [[ "${1:-}" == --production-environment ]]; then
   exit "$status"
 fi
 
+repo_private="$(gh api --paginate repos/Evil52/MCP_RUST | jq -r 'if (.private | type) == "boolean" then .private else error("unexpected repository visibility") end')"
 rules="$(read_pages rules/branches/master | jq -ces 'add')"
 writers="$(read_pages 'collaborators?per_page=100' | jq -es '
   [.[][] | select(.type == "User" and .permissions.push == true)] | length
@@ -44,10 +45,17 @@ fi
 
 # These are the GitHub App IDs of github-actions and github-advanced-security.
 # Rules from every active ruleset on master apply cumulatively.
-problems="$(jq -r --argjson writers "$writers" '
+# Private repositories without GitHub Advanced Security enforce Semgrep Rust and
+# Sonar Quality Gate directly on master instead of CodeQL and Dependency review.
+problems="$(jq -r --argjson writers "$writers" --argjson repo_private "$repo_private" '
   [.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] as $checks |
-  ["Quality", "Core library source lines", "Dependency security", "Hardened container",
-   "Analyze (rust)", "Analyze (actions)", "Dependency review"] as $required |
+  (if $repo_private then
+    ["Quality", "Core library source lines", "Dependency security", "Hardened container",
+     "Semgrep Rust", "Sonar Quality Gate"]
+   else
+    ["Quality", "Core library source lines", "Dependency security", "Hardened container",
+     "Analyze (rust)", "Analyze (actions)", "Dependency review"]
+   end) as $required |
   [
     ((["required_linear_history", "deletion", "non_fast_forward"] - map(.type))[]
       | "master must enforce the \(.) rule"),
@@ -60,7 +68,7 @@ problems="$(jq -r --argjson writers "$writers" '
     (($required - ($checks | map(.context)))[] | "master must require \(.)"),
     if any($checks[]; .context == "Production Readiness Gate" and .integration_id == 15368) then empty
       else "master must require Production Readiness Gate from GitHub Actions" end,
-    if any($checks[]; .context == "CodeQL" and .integration_id == 57789) then empty
+    if $repo_private or any($checks[]; .context == "CodeQL" and .integration_id == 57789) then empty
       else "master must require CodeQL from GitHub Code Scanning" end
   ] | .[]
 ' <<<"$rules")"

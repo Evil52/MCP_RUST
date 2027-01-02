@@ -67,7 +67,7 @@ for image_id in "$@"; do
 
   echo "==> pulling immutable $image_id image" >&2
   if ! "$docker_bin" pull "$reference" >&2; then
-    echo "public GHCR pull failed; verify package visibility and registry availability" >&2
+    echo "GHCR pull failed; verify package visibility, registry credentials (docker login ghcr.io for private packages), and availability" >&2
     exit 1
   fi
   actual_release_sha="$(

@@ -133,6 +133,54 @@ exit "$STATUS"
                     else:
                         self.assertFalse(arguments.exists())
 
+    def test_private_visibility_flag_enforces_private_metadata_only(self):
+        script = ROOT / "scripts/check-release-package.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gh = root / "gh"
+            gh.write_text("""#!/bin/sh
+printf '%s\\n' "$@" > arguments
+printf '%s\\n' "$METADATA"
+exit "$STATUS"
+""")
+            gh.chmod(0o700)
+            private = '{"visibility":"private"}'
+            for case, extra_args, body, status, ok in (
+                ("private matches", ["--visibility", "private"], private, 0, True),
+                ("private rejects public", ["--visibility", "private"], '{"visibility":"public"}', 0, False),
+                ("private rejects denied", ["--visibility", "private"], private, 1, False),
+                ("private rejects ambiguous", ["--visibility", "private"], private + "\n" + private, 0, False),
+                ("invalid visibility", ["--visibility", "internal"], private, 0, False),
+                ("missing flag value", ["--visibility"], private, 0, False),
+            ):
+                with self.subTest(case=case):
+                    result = subprocess.run(
+                        ["bash", script, *extra_args], cwd=root,
+                        env={"PATH": f"{root}:{os.environ['PATH']}", "GH_TOKEN": "job-fixture",
+                             "METADATA": body, "STATUS": str(status)},
+                        capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+                    self.assertNotIn("job-fixture", result.stdout + result.stderr)
+
+    def test_workflows_gate_ghas_jobs_and_package_visibility_on_repo_privacy(self):
+        jobs = ci_jobs()
+        self.assertIn("github.event.repository.private == false", jobs["analyze"])
+        self.assertIn("github.event.repository.private == false", jobs["dependency-review"])
+        readiness = jobs["readiness"]
+        self.assertIn("github.event.repository.private == false", readiness)
+        self.assertIn("REPO_PRIVATE: ${{ github.event.repository.private }}", readiness)
+        self.assertIn("EXPECTED_VISIBILITY: ${{ github.event.repository.private && 'private' || 'public' }}", readiness)
+        self.assertIn('--visibility "$EXPECTED_VISIBILITY"', readiness)
+
+        release_jobs = ci_jobs("release")
+        for name in ("verify-tested-tree", "publish-platform-images", "verify-images"):
+            with self.subTest(job=name):
+                self.assertIn(
+                    "EXPECTED_VISIBILITY: ${{ github.event.repository.private && 'private' || 'public' }}",
+                    release_jobs[name],
+                )
+                self.assertIn('--visibility "$EXPECTED_VISIBILITY"', release_jobs[name])
+
 
 class ClientRelease(unittest.TestCase):
     def test_native_image_policy_distinguishes_macos_clients_from_linux_images(self):

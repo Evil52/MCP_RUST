@@ -9,19 +9,25 @@ branch advances, `Release CD` verifies that the release tree matches the merged
 pull request tree and that every required PR check succeeded. Production
 never builds release images locally.
 
-- The package must remain `public`. The PR readiness gate uses the same
-  metadata check as Release CD with `packages: read`, without a registry
-  login or push. Release CD checks visibility before and after each image
-  push and stops if it cannot confirm that state.
+- The package visibility must match the repository visibility (`public` for a
+  public repository, `private` for a private repository). Both the PR readiness
+  gate and Release CD pass `--visibility` derived from
+  `github.event.repository.private` to `scripts/check-release-package.sh` with
+  `packages: read`, and Release CD re-checks visibility before and after each
+  image push so a private repository can never accidentally publish to a public
+  package (or vice versa).
 - Release CD uses the automatic [`GITHUB_TOKEN`](https://docs.github.com/en/actions/tutorials/authenticate-with-github_token)
   through `github.token`. The `verify-tested-tree` job requests `packages: read`
   for package metadata. Only `publish-platform-images` and `verify-images`
   request `packages: write` to publish images and signatures. Both log in to
   GHCR with `github.actor` and the job token.
-- Production pulls immutable image digests anonymously and stores no GHCR
-  credential. Public visibility is irreversible. Anyone can read image layers,
-  configuration and metadata. Supply secrets only at runtime through protected
-  environment files or bind mounts.
+- For a **public** repository, production pulls immutable image digests
+  anonymously and stores no GHCR credential (anyone can read public image
+  layers and metadata). For a **private** repository and private GHCR package,
+  deploy hosts authenticate with `gh auth setup-git` and `docker login ghcr.io`
+  using a dedicated read-only token (`contents:read`, `actions:read`,
+  `attestations:read`, `packages:read`). Supply runtime secrets only through
+  protected environment files or bind mounts.
 - GitHub-hosted AMD64 runners build and scan every image for `linux/amd64`.
   Trivy must pass for each digest. The server digest must also pass the
   two-tenant SaaS startup check. Only then does Release CD issue GitHub build
