@@ -590,7 +590,7 @@ async fn client_transport_uses_the_hardened_client_and_exposes_only_safe_error_k
         (OzonReportSourceError::InvalidResponse, "invalid_response"),
         (
             OzonReportSourceError::InvalidSalesResponse {
-                shape: "bounded".to_owned(),
+                shape: Box::new("bounded".to_owned()),
             },
             "invalid_sales_response",
         ),

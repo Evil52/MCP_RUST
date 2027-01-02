@@ -60,7 +60,7 @@ async fn analytics_429_without_header_fails_fast_and_installs_exponential_cooldo
             request_id: Some(request_id),
             retry_after: None,
             local_cooldown: Some(delay),
-        } if request_id == "analytics-limited"
+        } if request_id.as_ref() == "analytics-limited"
             && *delay == ANALYTICS_RATE_LIMIT_BASE_COOLDOWN
     ));
     assert!(
@@ -111,7 +111,7 @@ async fn analytics_vendor_retry_after_is_not_relabelled_as_the_local_cooldown() 
             request_id: Some(request_id),
             retry_after: Some(vendor_delay),
             local_cooldown: Some(local_delay),
-        } if request_id == "analytics-vendor-delay"
+        } if request_id.as_ref() == "analytics-vendor-delay"
             && *vendor_delay == Duration::from_secs(1)
             && *local_delay == ANALYTICS_REQUEST_INTERVAL
     ));

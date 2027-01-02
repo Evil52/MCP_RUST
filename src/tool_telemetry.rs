@@ -34,7 +34,7 @@ pub enum ToolTelemetryError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolCallReceipt {
-    id: i64,
+    id: std::num::NonZeroI64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,9 +165,9 @@ impl ToolTelemetryService {
             .try_get(0)
             .map_err(|_| ToolTelemetryError::InvalidData)?;
         drop(client);
-        if id <= 0 {
-            return Err(ToolTelemetryError::InvalidData);
-        }
+        let id = std::num::NonZeroI64::new(id)
+            .filter(|value| value.get() > 0)
+            .ok_or(ToolTelemetryError::InvalidData)?;
         Ok(Some(ToolCallReceipt { id }))
     }
 
@@ -198,7 +198,7 @@ impl ToolTelemetryService {
             .query_one(
                 "SELECT daily_reporting.finish_mcp_tool_call($1, $2, $3, $4)",
                 &[
-                    &receipt.id,
+                    &receipt.id.get(),
                     &outcome_name(outcome),
                     &duration_ms,
                     &error_code,

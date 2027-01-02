@@ -276,7 +276,7 @@ async fn final_attempt_retry_after_still_extends_the_shared_client_gate() {
             request_id: Some(request_id),
             retry_after: Some(delay),
             local_cooldown: None,
-        } if request_id == "final-cooldown" && *delay == Duration::from_secs(1)
+        } if request_id.as_ref() == "final-cooldown" && *delay == Duration::from_secs(1)
     ));
     let shared_limiter = Arc::clone(&client.rate_limiters[&StoreId::from("primary")]);
     assert!(
@@ -363,7 +363,7 @@ async fn logical_deadline_preserves_the_preceding_upstream_error_and_releases_pe
             request_id: Some(request_id),
             retry_after: None,
             body,
-        } if request_id == "deadline-cause" && body.contains("temporary")
+        } if request_id.as_ref() == "deadline-cause" && body.contains("temporary")
     ));
     assert_eq!(
         client.global_in_flight.available_permits(),
@@ -439,7 +439,7 @@ async fn retry_reacquire_overload_keeps_the_original_upstream_error() {
             request_id: Some(request_id),
             retry_after: Some(delay),
             body,
-        } if request_id == "causal-request-id" && body.contains("temporary")
+        } if request_id.as_ref() == "causal-request-id" && body.contains("temporary")
             && *delay == Duration::from_secs(1)
     ));
     assert_eq!(error.kind(), OzonErrorKind::Server);

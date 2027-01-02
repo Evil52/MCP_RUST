@@ -98,7 +98,7 @@ async fn the_error_diagnostic_marks_truncation_exactly_at_the_cap() {
             .unwrap_err();
         assert_request_count(&requests, 1);
         match error {
-            OzonError::Server { body, .. } => Some(body),
+            OzonError::Server { body, .. } => Some(body.into_string()),
             _ => None,
         }
     }

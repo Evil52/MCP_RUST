@@ -124,15 +124,13 @@ fn financial_credentials_require_an_explicit_matching_seller_binding() {
 fn fresh_resolution_detects_revocation_and_same_seller_key_rotation_without_network() {
     let fixture = Fixture::new("revocation");
     let before = access::resolve(&fixture.arguments).unwrap();
+    assert!(access::verify_identity(&fixture.arguments).unwrap() == before.identity);
     fixture.token(SID, 1);
-    let rotated = access::resolve(&fixture.arguments).unwrap();
-    assert!(before.identity != rotated.identity);
-    assert_ne!(
-        before.identity.fingerprint(),
-        rotated.identity.fingerprint()
-    );
+    let rotated = access::verify_identity(&fixture.arguments).unwrap();
+    assert!(before.identity != rotated);
+    assert_ne!(before.identity.fingerprint(), rotated.fingerprint());
     fixture.registry(Some(SID), "manager");
     fs::remove_file(fixture.arguments.credentials_dir.join("WB_TEST_TOKEN")).unwrap();
-    let error = access::resolve(&fixture.arguments).err().unwrap();
+    let error = access::verify_identity(&fixture.arguments).err().unwrap();
     assert_eq!(error.to_string(), "finance or admin role is required");
 }

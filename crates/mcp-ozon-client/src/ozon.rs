@@ -206,14 +206,14 @@ enum RetryOwner {
 }
 
 struct AttemptFailure {
-    error: OzonError,
+    error: Box<OzonError>,
     retry_delay: Option<Duration>,
 }
 
 impl AttemptFailure {
-    const fn terminal(error: OzonError) -> Self {
+    fn terminal(error: OzonError) -> Self {
         Self {
-            error,
+            error: Box::new(error),
             retry_delay: None,
         }
     }
@@ -461,7 +461,7 @@ impl OzonClient {
             .await?;
         if let Some((key, _guard)) = pending {
             // A delayed cache write must not turn a successful response into a timeout.
-            let _ = timeout_at(deadline, self.analytics_cache.insert(key, &value)).await;
+            self.analytics_cache.insert(key, &value);
         }
         Ok(value)
     }
@@ -514,6 +514,7 @@ impl OzonClient {
                 Ok(Err(failure)) => failure,
             };
             let AttemptFailure { error, retry_delay } = failure;
+            let error = *error;
             let Some(delay) = retry_delay else {
                 // Preserve the upstream diagnostic if a subsequent admission
                 // or connection failure prevents its recovery attempt.
@@ -747,15 +748,15 @@ fn classify_http_error(
         StatusCode::FORBIDDEN => OzonError::Forbidden { request_id },
         StatusCode::NOT_FOUND => OzonError::NotFound { request_id },
         StatusCode::TOO_MANY_REQUESTS => OzonError::RateLimited {
-            request_id,
+            request_id: request_id.map(String::into_boxed_str),
             retry_after,
             local_cooldown,
         },
         status if status.is_server_error() => OzonError::Server {
             status,
-            request_id,
+            request_id: request_id.map(String::into_boxed_str),
             retry_after,
-            body,
+            body: body.into_boxed_str(),
         },
         status => OzonError::Api {
             status,

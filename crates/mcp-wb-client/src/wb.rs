@@ -203,7 +203,10 @@ struct AttemptContext<'a> {
 enum AttemptOutcome {
     Complete(Value),
     NoContent,
-    Retry { delay: Duration, error: WbError },
+    Retry {
+        delay: Duration,
+        error: Box<WbError>,
+    },
 }
 
 impl WbClient {
@@ -311,8 +314,7 @@ impl WbClient {
             .tcp_keepalive(TCP_KEEPALIVE)
             .http2_adaptive_window(true)
             .http2_keep_alive_interval(HTTP2_KEEP_ALIVE_INTERVAL)
-            .http2_keep_alive_while_idle(true)
-            .no_proxy();
+            .http2_keep_alive_while_idle(true);
         let http = match explicit_https_proxy {
             Some(proxy_url) => http.proxy(Proxy::https(proxy_url)?),
             None => http,
@@ -852,6 +854,7 @@ impl WbClient {
                 AttemptOutcome::Complete(value) => return Ok(Some(value)),
                 AttemptOutcome::NoContent => return Ok(None),
                 AttemptOutcome::Retry { delay, error } => {
+                    let error = *error;
                     // A timed-out quota-state read means no retry can fit. Map
                     // it to an impossible wait so the shared fit check below
                     // preserves the causal upstream error through one path.
@@ -937,7 +940,7 @@ fn transport_failure_outcome(
     if will_retry {
         Ok(AttemptOutcome::Retry {
             delay: retry_delay(attempt, None, policy),
-            error,
+            error: Box::new(error),
         })
     } else {
         Err(error)

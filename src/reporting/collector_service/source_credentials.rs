@@ -54,6 +54,16 @@ impl ReportCollectorConfig {
             "advertising uses a separate credential binding"
         );
         let (account, directory) = self.source_account(claim)?;
+        // Scope/lease validation precedes cache access. Reusing the client
+        // preserves HTTP/2 connection pools, rate limiters, and AnalyticsCache
+        // across page quanta; there are at most 64 policy accounts.
+        let mut clients = self
+            .seller_source_clients
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Seller source cache unavailable"))?;
+        if let Some(client) = clients.get(claim.account_id()) {
+            return Ok(client.clone());
+        }
         let binding = account
             .ozon
             .as_ref()
@@ -69,7 +79,10 @@ impl ReportCollectorConfig {
             BTreeMap::from([(binding.store_id.clone(), credentials)]),
             REPORT_EGRESS_PROXY,
         )?;
-        Ok((client, binding.store_id.clone()))
+        let result = (client, binding.store_id.clone());
+        clients.insert(claim.account_id().to_owned(), result.clone());
+        drop(clients);
+        Ok(result)
     }
 
     pub fn source_performance(

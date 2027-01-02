@@ -913,14 +913,24 @@ fn classify_snapshot_insert_code(code: Option<&SqlState>) -> PostgresCollectorEr
     }
 }
 
-fn collect_i64(values: impl Iterator<Item = u64>) -> Result<Vec<i64>, PostgresCollectorError> {
-    values.map(as_i64).collect()
+fn collect_i64(
+    values: impl ExactSizeIterator<Item = u64>,
+) -> Result<Vec<i64>, PostgresCollectorError> {
+    let mut out = Vec::with_capacity(values.len());
+    for value in values {
+        out.push(as_i64(value)?);
+    }
+    Ok(out)
 }
 
 fn collect_optional_i64(
-    values: impl Iterator<Item = Option<u64>>,
+    values: impl ExactSizeIterator<Item = Option<u64>>,
 ) -> Result<Vec<Option<i64>>, PostgresCollectorError> {
-    values.map(|value| value.map(as_i64).transpose()).collect()
+    let mut out = Vec::with_capacity(values.len());
+    for value in values {
+        out.push(value.map(as_i64).transpose()?);
+    }
+    Ok(out)
 }
 
 fn ensure_unique<'a, T, K: Ord>(

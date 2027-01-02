@@ -63,7 +63,7 @@ pub enum OzonError {
         "Ozon API ограничил частоту запросов (HTTP 429, request-id: {request_id:?}, vendor-retry-after: {retry_after:?}, local-cooldown: {local_cooldown:?})"
     )]
     RateLimited {
-        request_id: Option<String>,
+        request_id: Option<Box<str>>,
         /// Delay explicitly supplied by Ozon in `Retry-After`.
         retry_after: Option<Duration>,
         /// Adaptive delay enforced locally. This is intentionally separate
@@ -78,10 +78,10 @@ pub enum OzonError {
     #[error("временная ошибка Ozon API (HTTP {status}, request-id: {request_id:?})")]
     Server {
         status: StatusCode,
-        request_id: Option<String>,
+        request_id: Option<Box<str>>,
         /// Original vendor delay, independent of the bounded quota cooldown.
         retry_after: Option<Duration>,
-        body: String,
+        body: Box<str>,
     },
     #[error("Ozon API вернул неожиданный HTTP {status} (request-id: {request_id:?})")]
     Api {
@@ -167,13 +167,14 @@ impl OzonError {
             Self::Unauthorized { request_id }
             | Self::Forbidden { request_id }
             | Self::NotFound { request_id }
-            | Self::RateLimited { request_id, .. }
-            | Self::Server { request_id, .. }
             | Self::Api { request_id, .. }
             | Self::Timeout { request_id, .. }
             | Self::Network { request_id, .. }
             | Self::InvalidJson { request_id, .. }
             | Self::ResponseTooLarge { request_id, .. } => request_id.as_deref(),
+            Self::RateLimited { request_id, .. } | Self::Server { request_id, .. } => {
+                request_id.as_deref()
+            }
         }
     }
 }

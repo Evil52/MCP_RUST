@@ -87,12 +87,12 @@ async fn execute(arguments: &Arguments) -> Result<Value> {
                 Err(CheckpointError::Deferred) => return deferred(arguments, &journal),
                 Err(_) => anyhow::bail!("financial quota reservation failed; no request was sent"),
             }
-            let fresh = access::resolve(arguments)?;
+            let fresh_identity = access::verify_identity(arguments)?;
             ensure!(
-                fresh.identity == scoped.identity,
+                fresh_identity == scoped.identity,
                 "financial credential binding changed before request"
             );
-            let result = fresh
+            let result = scoped
                 .client
                 .financial_report_page(&arguments.account, arguments.from, arguments.to, 1, 0)
                 .await;
@@ -135,6 +135,7 @@ async fn execute(arguments: &Arguments) -> Result<Value> {
             let writer = PostgresFinanceLedger::connect(&config).await?;
             let transport = AuthorizedTransport {
                 arguments,
+                client: &scoped.client,
                 identity: &scoped.identity,
                 journal: &journal,
             };
@@ -156,9 +157,9 @@ async fn execute(arguments: &Arguments) -> Result<Value> {
                 }
                 Err(error) => return Err(error.into()),
             };
-            let fresh = access::resolve(arguments)?;
+            let fresh_identity = access::verify_identity(arguments)?;
             ensure!(
-                fresh.identity == scoped.identity,
+                fresh_identity == scoped.identity,
                 "financial credential binding changed before publication"
             );
             let publication = writer.publish_wb(&batch).await?;
@@ -175,7 +176,9 @@ async fn execute(arguments: &Arguments) -> Result<Value> {
         Command::ListReportsWb
         | Command::ReconcileReportWb
         | Command::PublishReportWb
-        | Command::SyncReportsWb => reports::execute(arguments, &scoped.identity, &journal).await,
+        | Command::SyncReportsWb => {
+            reports::execute(arguments, &scoped.client, &scoped.identity, &journal).await
+        }
         Command::MigratePersonalQuota => {
             journal.migrate_personal_legacy(&arguments.actor, &scoped.identity.seller_scope)?;
             Ok(
@@ -228,6 +231,7 @@ fn deferred(arguments: &Arguments, journal: &LocalJournal) -> Result<Value> {
 
 struct AuthorizedTransport<'a> {
     arguments: &'a Arguments,
+    client: &'a mcp_ozon::wb::WbClient,
     identity: &'a access::CredentialIdentity,
     journal: &'a LocalJournal,
 }
@@ -241,12 +245,12 @@ impl WbFinanceTransport for AuthorizedTransport<'_> {
         rrd_id: u64,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, WbReportSourceError>> + Send + 'a>> {
         Box::pin(async move {
-            let fresh = access::resolve(self.arguments)
+            let fresh_identity = access::verify_identity(self.arguments)
                 .map_err(|_| WbReportSourceError::Upstream(WbErrorKind::Forbidden))?;
-            if &fresh.identity != self.identity {
+            if &fresh_identity != self.identity {
                 return Err(WbReportSourceError::Upstream(WbErrorKind::Forbidden));
             }
-            let response = fresh
+            let response = self
                 .client
                 .financial_report_page(&self.arguments.account, start, end, limit, rrd_id)
                 .await;

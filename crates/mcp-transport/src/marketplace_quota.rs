@@ -5,7 +5,7 @@
 //! This module schedules traffic; it never authorizes a marketplace operation.
 
 use std::{
-    fmt::{self, Write as _},
+    fmt,
     str::FromStr,
     sync::{
         Arc, LazyLock,
@@ -61,8 +61,8 @@ pub enum QuotaError {
 }
 
 /// An opaque identity scoped to a vendor account and a method group.
-#[derive(Clone, PartialEq, Eq)]
-pub struct QuotaKey(String);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct QuotaKey([u8; 64]);
 
 impl fmt::Debug for QuotaKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -70,7 +70,13 @@ impl fmt::Debug for QuotaKey {
     }
 }
 
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
 impl QuotaKey {
+    pub(crate) fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or("")
+    }
+
     /// WB service limits are shared across seller accounts and token rotations.
     pub fn wb_service(asid: &str, bucket: &str) -> Result<Self, QuotaError> {
         if !canonical_sid(asid) {
@@ -93,8 +99,8 @@ impl QuotaKey {
     /// boundaries. This decoded claim can only group/throttle requests.
     pub fn wb(token: &str, bucket: &str) -> Result<Self, QuotaError> {
         #[derive(Deserialize)]
-        struct Claims {
-            sid: String,
+        struct Claims<'a> {
+            sid: &'a str,
         }
 
         if token.len() > 16_384 {
@@ -109,15 +115,26 @@ impl QuotaKey {
         if header.is_empty() || signature.is_empty() || segments.next().is_some() {
             return Err(QuotaError::InvalidIdentity);
         }
-        let bytes = URL_SAFE_NO_PAD
-            .decode(payload)
-            .map_err(|_| QuotaError::InvalidIdentity)?;
-        let claims: Claims =
-            serde_json::from_slice(&bytes).map_err(|_| QuotaError::InvalidIdentity)?;
-        if !canonical_sid(&claims.sid) {
+        // Fast zero-allocation decode path for standard JWT payloads (<= 2 KiB).
+        let mut stack_buf = [0_u8; 2048];
+        let heap_buf;
+        let bytes: &[u8] = if payload.len() <= 2048 {
+            let decoded_len = URL_SAFE_NO_PAD
+                .decode_slice(payload.as_bytes(), &mut stack_buf)
+                .map_err(|_| QuotaError::InvalidIdentity)?;
+            &stack_buf[..decoded_len]
+        } else {
+            heap_buf = URL_SAFE_NO_PAD
+                .decode(payload)
+                .map_err(|_| QuotaError::InvalidIdentity)?;
+            &heap_buf
+        };
+        let claims: Claims<'_> =
+            serde_json::from_slice(bytes).map_err(|_| QuotaError::InvalidIdentity)?;
+        if !canonical_sid(claims.sid) {
             return Err(QuotaError::InvalidIdentity);
         }
-        Self::new("wildberries", &claims.sid, bucket)
+        Self::new("wildberries", claims.sid, bucket)
     }
 
     fn new(vendor: &str, identity: &str, bucket: &str) -> Result<Self, QuotaError> {
@@ -139,9 +156,10 @@ impl QuotaKey {
             hash.update(part.as_bytes());
             hash.update([0]);
         }
-        let mut encoded = String::with_capacity(64);
-        for byte in hash.finalize() {
-            let _ = write!(&mut encoded, "{byte:02x}");
+        let mut encoded = [0_u8; 64];
+        for (index, byte) in hash.finalize().into_iter().enumerate() {
+            encoded[index * 2] = HEX_LOWER[usize::from(byte >> 4)];
+            encoded[index * 2 + 1] = HEX_LOWER[usize::from(byte & 0x0f)];
         }
         Ok(Self(encoded))
     }
@@ -405,7 +423,7 @@ async fn acquire_slot(
     let row = db
         .query_one(
             "SELECT marketplace_quota.try_acquire($1, $2)",
-            &[&key.0, &millis],
+            &[&key.as_str(), &millis],
         )
         .await
         .map_err(|_| QuotaError::Unavailable)?;
@@ -429,7 +447,7 @@ async fn extend_slot(
 ) -> Result<(), QuotaError> {
     db.query_one(
         "SELECT marketplace_quota.extend_cooldown($1, $2)",
-        &[&key.0, &millis],
+        &[&key.as_str(), &millis],
     )
     .await
     .map_err(|_| QuotaError::Unavailable)?;

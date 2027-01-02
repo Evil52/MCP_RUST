@@ -51,6 +51,28 @@ pub struct ScopedClient {
 }
 
 pub fn resolve(arguments: &Arguments) -> Result<ScopedClient> {
+    let (token, identity) = resolve_token_and_identity(arguments)?;
+    let credentials = BTreeMap::from([(arguments.account.clone(), WbCredentials { token })]);
+    let client = match arguments.egress {
+        Egress::Direct => WbClient::new(Duration::from_secs(45), credentials),
+        Egress::CollectorProxy => WbClient::new_with_https_proxy(
+            Duration::from_secs(45),
+            credentials,
+            "http://ozon-egress:3128",
+        )
+        .map_err(|_| anyhow::anyhow!("collector proxy configuration is unavailable"))?,
+    };
+    Ok(ScopedClient { client, identity })
+}
+
+/// Re-verifies registry, actor, secret file, JWT claims, expiry, and seller SID
+/// without constructing a fresh HTTP client or resetting connection pools.
+pub fn verify_identity(arguments: &Arguments) -> Result<CredentialIdentity> {
+    let (_token, identity) = resolve_token_and_identity(arguments)?;
+    Ok(identity)
+}
+
+fn resolve_token_and_identity(arguments: &Arguments) -> Result<(String, CredentialIdentity)> {
     let registry = RegistrySource::new(&arguments.registry)
         .map_err(|_| anyhow::anyhow!("access registry is invalid"))?
         .load()
@@ -106,17 +128,7 @@ pub fn resolve(arguments: &Arguments) -> Result<ScopedClient> {
         binding: binding.api_token_env.clone(),
         fingerprint: sha256(token.as_bytes()),
     };
-    let credentials = BTreeMap::from([(arguments.account.clone(), WbCredentials { token })]);
-    let client = match arguments.egress {
-        Egress::Direct => WbClient::new(Duration::from_secs(45), credentials),
-        Egress::CollectorProxy => WbClient::new_with_https_proxy(
-            Duration::from_secs(45),
-            credentials,
-            "http://ozon-egress:3128",
-        )
-        .map_err(|_| anyhow::anyhow!("collector proxy configuration is unavailable"))?,
-    };
-    Ok(ScopedClient { client, identity })
+    Ok((token, identity))
 }
 
 fn read_secret(directory: &Path, name: &str) -> Result<String> {

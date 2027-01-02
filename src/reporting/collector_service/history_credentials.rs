@@ -1,7 +1,6 @@
 use super::{
-    BTreeMap, Context, REPORT_EGRESS_PROXY, REPORT_REQUEST_TIMEOUT, ReportCollectorConfig,
-    ReportCollectorMode, Result, Utc, WbClient, WbCredentials, ensure, required_secret,
-    validate_wb_token_type,
+    Context, ReportCollectorConfig, ReportCollectorMode, Result, Utc, WbClient, ensure,
+    required_secret, validate_wb_token_type,
 };
 use crate::reporting::{
     advertising_history::worker::HistoryClaim,
@@ -44,11 +43,7 @@ impl ReportCollectorConfig {
             "WB advertising history",
         )?;
         validate_wb_token_type(&token, &binding.api_token_env)?;
-        WbClient::new_with_https_proxy(
-            REPORT_REQUEST_TIMEOUT,
-            BTreeMap::from([(account.id.clone(), WbCredentials { token })]),
-            REPORT_EGRESS_PROXY,
-        )
-        .context("history WB read client unavailable")
+        self.cached_wb_client(&account.id, token)
+            .context("history WB read client unavailable")
     }
 }
