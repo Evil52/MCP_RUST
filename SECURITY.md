@@ -306,7 +306,7 @@ bytes traverse only the dedicated internal proxy network; Control itself has no 
   claims must never select an actor. Verify POST, GET and DELETE cannot use another subject's MCP
   session ID and return the same 404 as an unknown session. Saturate and time out readiness probes,
   confirm only one dependency probe runs, and confirm `/livez` plus MCP traffic remain responsive.
-- Verify the Analytics MCP tool list for this release contains exactly 138 stable tools, no preview tools,
+- Verify the Analytics MCP tool list for this release contains exactly 140 stable tools, no preview tools,
   and every tool advertises `destructiveHint=false` and the expected OAuth/noauth policy.
   `ofk_request_ozon_sales_refresh`, `ofk_request_marketplace_sales_refresh` and
   `wb_advertising_history_sync` have
@@ -314,6 +314,10 @@ bytes traverse only the dedicated internal proxy network; Control itself has no 
   internal PostgreSQL queue row but has no marketplace egress. History tools require
   finance/admin and current account authorization. Every other Analytics tool has
   `readOnlyHint=true`. This count never includes Control MCP tools.
+- Check that `marketplace_morning_pulse` requires finance/admin and filters by account before
+  reading snapshots. Verify that `marketplace_doctor` makes external calls only for an explicit
+  live probe through enabled read routes. Check that `reporting_only` rejects live probes.
+  The six static prompts must never invoke tools or include store data.
 - Verify the separate Control MCP registry contains exactly 21 tools. Its twelve original tools are
   `ozon_ads_control_status`, `ozon_ads_control_scope`,
   `ozon_performance_preview_campaign_launch`, `ozon_performance_prepare_campaign_launch`,
