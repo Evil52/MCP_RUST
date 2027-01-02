@@ -38,31 +38,45 @@ pub trait Admission: Send + Sync + 'static {
 #[must_use]
 pub struct Reservation {
     reverse: Option<Box<dyn FnOnce() -> bool + Send>>,
-    writer: Option<Writer>,
+    lane: Option<Arc<Lane>>,
 }
 
 impl Reservation {
     pub(crate) const fn unmetered() -> Self {
         Self {
             reverse: None,
-            writer: None,
+            lane: None,
         }
     }
 
     pub fn reversible(reverse: impl FnOnce() -> bool + Send + 'static) -> Self {
         Self {
             reverse: Some(Box::new(reverse)),
-            writer: None,
+            lane: None,
         }
     }
 
-    /// Consumes the only reversal capability. The writer stays occupied even
-    /// if the caller is cancelled during the compensating fsync.
+    /// Consumes the only reversal capability. The writer is re-acquired for the
+    /// compensating fsync and stays occupied even if the caller is cancelled
+    /// once that write has started.
     pub async fn cancel_before_send(self) -> bool {
         let Some(reverse) = self.reverse else {
             return true;
         };
-        let writer = self.writer;
+        let writer = if let Some(lane) = self.lane {
+            let permit = Arc::clone(&lane.writer).lock_owned().await;
+            let Ok(mut started) = lane.started.lock() else {
+                return false;
+            };
+            *started = Some(Instant::now());
+            drop(started);
+            Some(Writer {
+                lane,
+                _permit: permit,
+            })
+        } else {
+            None
+        };
         tokio::task::spawn_blocking(move || {
             let _writer = writer;
             reverse()
@@ -169,12 +183,15 @@ impl WriteJob {
     pub(crate) async fn persist(self) -> Option<Reservation> {
         *self.writer.lane.started.lock().ok()? = Some(Instant::now());
         tokio::task::spawn_blocking(move || {
-            let mut receipt = Arc::clone(&self.writer.lane.policy).prepare(
-                self.market,
-                self.account,
-                self.endpoint,
-            )?;
-            receipt.writer = Some(self.writer);
+            let writer = self.writer;
+            let lane = Arc::clone(&writer.lane);
+            let mut receipt =
+                Arc::clone(&lane.policy).prepare(self.market, self.account, self.endpoint)?;
+            receipt.lane = Some(lane);
+            // Release the tenant writer lane as soon as the local fsync
+            // completes so database settlement and pre-send checks run without
+            // blocking sibling reservations.
+            drop(writer);
             Some(receipt)
         })
         .await
@@ -376,5 +393,53 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(slow.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn active_reservation_releases_writer_before_settlement_and_reacquires_for_reversal() {
+        struct ReversiblePolicy {
+            reversals: AtomicUsize,
+        }
+        impl Admission for ReversiblePolicy {
+            fn admit(&self, _: &str, _: &str, _: &str) -> bool {
+                true
+            }
+            fn prepare(
+                self: Arc<Self>,
+                _: &'static str,
+                _: Box<str>,
+                _: &'static str,
+            ) -> Option<Reservation> {
+                Some(Reservation::reversible(move || {
+                    self.reversals.fetch_add(1, Ordering::SeqCst);
+                    true
+                }))
+            }
+        }
+
+        let policy = Arc::new(ReversiblePolicy {
+            reversals: AtomicUsize::new(0),
+        });
+        let budget = Budget::new(Arc::clone(&policy) as Arc<dyn Admission>);
+
+        // First caller holds Reservation while settling in PG or checking pre-send veto.
+        let held = budget
+            .charge("wb", "one", "/test")
+            .prepare()
+            .await
+            .expect("first reservation should succeed");
+
+        // Second caller must not be blocked behind `held` waiting for its own persist.
+        let second = timeout(
+            Duration::from_millis(250),
+            budget.charge("wb", "two", "/test").prepare(),
+        )
+        .await
+        .expect("second reservation should not block on an already-persisted reservation")
+        .expect("second reservation should succeed");
+        drop(second);
+
+        assert!(held.cancel_before_send().await);
+        assert_eq!(policy.reversals.load(Ordering::SeqCst), 1);
     }
 }

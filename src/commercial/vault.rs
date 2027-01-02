@@ -10,6 +10,7 @@ use std::{
     io::{ErrorKind, Read as _, Write as _},
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 use zeroize::{Zeroize as _, Zeroizing};
 
@@ -28,11 +29,20 @@ pub(super) struct Location<'a> {
     pub(super) key_file: &'a Path,
 }
 
+/// Precomputed on-disk coordinates and AEAD AAD for a hot vault slot.
+pub(super) struct SlotSpec {
+    name: Box<str>,
+    path: PathBuf,
+    aad: Box<str>,
+}
+
 /// Only a Vault<File> has the exclusive writer lease. A snapshot can only read.
 pub(super) struct Vault<Lease = File> {
     tenant: String,
     dir: PathBuf,
+    dir_fd: File,
     keys: Vec<LessSafeKey>,
+    token_generation: AtomicU64,
     _lease: Lease,
 }
 fn private(path: &Path, directory: bool) -> Result<fs::Metadata> {
@@ -93,10 +103,13 @@ impl<Lease> Vault<Lease> {
             keys.push(LessSafeKey::new(key));
         }
         ensure!((1..=4).contains(&keys.len()), "expected one to four keys");
+        let dir_fd = File::open(dir)?;
         Ok(Self {
             tenant: tenant.to_owned(),
             dir: dir.to_owned(),
+            dir_fd,
             keys,
+            token_generation: AtomicU64::new(1),
             _lease: lease,
         })
     }
@@ -182,9 +195,20 @@ impl Vault {
             .encode(Sha256::digest(slot.as_bytes()));
         format!("{id}.sealed")
     }
+    pub(super) fn slot_spec(&self, slot: &str) -> SlotSpec {
+        let name = Self::name(slot);
+        let path = self.dir.join(&name);
+        let aad = self.aad(&name);
+        SlotSpec {
+            name: name.into_boxed_str(),
+            path,
+            aad: aad.into_boxed_str(),
+        }
+    }
+
     /// Metadata only. A complete authenticated read is still required on open.
-    pub(super) fn record_size(&self, slot: &str) -> Result<usize> {
-        let metadata = private(&self.dir.join(Self::name(slot)), false)?;
+    pub(super) fn record_size_spec(spec: &SlotSpec) -> Result<usize> {
+        let metadata = private(&spec.path, false)?;
         let len = usize::try_from(metadata.len())?;
         let overhead = NONCE + AES_256_GCM.tag_len();
         ensure!(
@@ -218,24 +242,57 @@ impl Vault {
             !value.is_empty() && value.len() <= MAX_RECORD,
             "invalid record size"
         );
+        let mut buf = Zeroizing::new(Vec::with_capacity(value.len() + AES_256_GCM.tag_len()));
+        buf.extend_from_slice(value);
+        let aad = self.aad(name);
+        let target = self.dir.join(name);
+        self.seal_in_place(name, &target, &aad, &mut buf, publish)
+    }
+
+    /// Encrypts `buf` in place (overwriting plaintext with ciphertext + tag)
+    /// and atomically commits it with `fsync` of both file and directory.
+    pub(super) fn put_spec_in_place(
+        &self,
+        spec: &SlotSpec,
+        buf: &mut Zeroizing<Vec<u8>>,
+    ) -> Result<()> {
+        self.seal_in_place(&spec.name, &spec.path, &spec.aad, buf, false)
+            .map(drop)
+    }
+
+    fn seal_in_place(
+        &self,
+        name: &str,
+        target: &Path,
+        aad: &str,
+        buf: &mut Zeroizing<Vec<u8>>,
+        publish: bool,
+    ) -> Result<File> {
+        ensure!(
+            !buf.is_empty() && buf.len() <= MAX_RECORD,
+            "invalid record size"
+        );
         let mut nonce = [0; NONCE];
         getrandom::fill(&mut nonce)
             .ok()
             .context("nonce generation failed")?;
-        let mut buf = Zeroizing::new(Vec::with_capacity(value.len() + AES_256_GCM.tag_len()));
-        buf.extend_from_slice(value);
         self.keys[0]
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce),
-                Aad::from(self.aad(name).as_bytes()),
-                &mut *buf,
+                Aad::from(aad.as_bytes()),
+                &mut **buf,
             )
             .ok()
             .context("record encryption failed")?;
-        let temp = self.dir.join(format!(
-            ".{name}.{}",
-            getrandom::u64().ok().context("randomness unavailable")?
-        ));
+        let suffix = getrandom::u64().ok().context("randomness unavailable")?;
+        let mut temp = self.dir.as_os_str().to_os_string();
+        temp.push("/.");
+        temp.push(name);
+        temp.push(".");
+        let mut digits = [0_u8; 20];
+        let temp_suffix = format_u64(suffix, &mut digits);
+        temp.push(temp_suffix);
+        let temp = PathBuf::from(temp);
         let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -248,30 +305,34 @@ impl Vault {
                 file.try_lock()?;
             }
             file.write_all(&nonce)?;
-            file.write_all(&buf)?;
+            file.write_all(buf)?;
             file.sync_all()?;
-            fs::rename(&temp, self.dir.join(name))?;
-            File::open(&self.dir)?.sync_all()?;
+            fs::rename(&temp, target)?;
+            self.dir_fd.sync_all()?;
             Ok(())
         })();
         if result.is_err() {
-            let _ = fs::remove_file(temp);
+            let _ = fs::remove_file(&temp);
         }
         result?;
         Ok(file)
     }
     pub(super) fn put(&self, slot: &str, value: &[u8]) -> Result<()> {
-        self.seal(&Self::name(slot), value, false).map(drop)
+        let res = self.seal(&Self::name(slot), value, false).map(drop);
+        self.token_generation.fetch_add(1, Ordering::AcqRel);
+        res
     }
     pub(super) fn publish(&self, slot: &str, value: &[u8]) -> Result<File> {
         self.seal(&Self::name(slot), value, true)
     }
     pub(super) fn remove(&self, slot: &str) -> Result<()> {
-        match fs::remove_file(self.dir.join(Self::name(slot))) {
+        let res = match fs::remove_file(self.dir.join(Self::name(slot))) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
-            Ok(()) => Ok(File::open(&self.dir)?.sync_all()?),
-        }
+            Ok(()) => Ok(self.dir_fd.sync_all()?),
+        };
+        self.token_generation.fetch_add(1, Ordering::AcqRel);
+        res
     }
     pub(super) fn rewrap(&self) -> Result<()> {
         for entry in fs::read_dir(&self.dir)? {
@@ -280,8 +341,23 @@ impl Vault {
                 self.seal(record, &self.unseal(record)?, false)?;
             }
         }
+        self.token_generation.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
+}
+
+fn format_u64(mut value: u64, out: &mut [u8; 20]) -> &str {
+    let mut pos = out.len();
+    loop {
+        pos -= 1;
+        out[pos] = b'0' + u8::try_from(value % 10).unwrap_or(0);
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    // SAFETY-free ASCII decimal slice.
+    std::str::from_utf8(&out[pos..]).unwrap_or("0")
 }
 
 /// Transfer the plaintext allocation to its new owner, erasing rejected input.
@@ -309,6 +385,9 @@ impl TokenStore for Vault {
                 |data| self.put(&name, data.as_bytes()),
             )
             .map_err(|_| OAuthError::Storage)
+    }
+    fn version(&self, _key: &str) -> Option<u64> {
+        Some(self.token_generation.load(Ordering::Acquire))
     }
 }
 

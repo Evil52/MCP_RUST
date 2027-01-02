@@ -1,4 +1,7 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{
+    borrow::Cow,
+    sync::{Arc, PoisonError},
+};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
@@ -11,6 +14,12 @@ use super::{OAuthError, SellerGrant, valid_value};
 
 const REFRESH_SKEW: i64 = 60;
 const MAX_TOKEN_BODY: usize = 64 * 1024;
+
+pub(super) struct CachedAccessToken {
+    version: u64,
+    expires_at: i64,
+    token: Arc<SecretToken>,
+}
 
 /// Move-only bearer. The last owner clears its allocation on drop.
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -141,11 +150,47 @@ impl SellerGrant {
         .map_err(|_| OAuthError::Storage)?
     }
 
+    fn cached_if_fresh(&self, version: u64, now: i64) -> Option<Arc<SecretToken>> {
+        let guard = self
+            .0
+            .cached_token
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = guard.as_ref()?;
+        let token = (entry.version == version && entry.expires_at > now + REFRESH_SKEW)
+            .then(|| Arc::clone(&entry.token));
+        drop(guard);
+        token
+    }
+
+    fn store_cached(&self, version: u64, expires_at: i64, token: &Arc<SecretToken>) {
+        let mut guard = self
+            .0
+            .cached_token
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(CachedAccessToken {
+            version,
+            expires_at,
+            token: Arc::clone(token),
+        });
+    }
+
+    fn clear_cache(&self) {
+        let mut guard = self
+            .0
+            .cached_token
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = None;
+    }
+
     pub(super) async fn persist(
         &self,
         rotation: OwnedMutexGuard<()>,
         data: Option<Zeroizing<String>>,
     ) -> Result<OwnedMutexGuard<()>, OAuthError> {
+        self.clear_cache();
         let (rotation, ()) = self
             .storage_io(rotation, move |grant| {
                 grant
@@ -170,7 +215,7 @@ impl SellerGrant {
         &self,
         rotation: OwnedMutexGuard<()>,
         flow: Exchange<'_>,
-    ) -> Result<SecretToken, OAuthError> {
+    ) -> Result<Arc<SecretToken>, OAuthError> {
         let app = &self.0.app;
         let mut form = vec![
             ("client_id", app.client_id.as_str()),
@@ -214,8 +259,9 @@ impl SellerGrant {
                 .checked_add(reply.expires_in)
                 .ok_or(OAuthError::InvalidToken)?,
         };
+        let validated_expires_at = self.validate(&record)?;
         if !reply.token_type.eq_ignore_ascii_case("bearer")
-            || self.validate(&record)? <= Utc::now().timestamp() + REFRESH_SKEW
+            || validated_expires_at <= Utc::now().timestamp() + REFRESH_SKEW
         {
             return Err(OAuthError::InvalidToken);
         }
@@ -223,15 +269,44 @@ impl SellerGrant {
             self.check_scopes(scopes)?;
         }
         self.save(rotation, &record).await?;
-        Ok(record.access_token)
+        let token = Arc::new(record.access_token);
+        if let Some(version) = self.0.storage.version(&self.0.key) {
+            self.store_cached(version, validated_expires_at, &token);
+        }
+        Ok(token)
     }
 
-    pub(crate) async fn access_token(&self) -> Result<SecretToken, OAuthError> {
-        let (rotation, record) = self
-            .storage_io(self.lock_rotation().await, Self::load)
-            .await?;
-        if self.validate(&record)? > Utc::now().timestamp() + REFRESH_SKEW {
-            return Ok(record.access_token);
+    pub(crate) async fn access_token(&self) -> Result<Arc<SecretToken>, OAuthError> {
+        if let Some(version) = self.0.storage.version(&self.0.key)
+            && let Some(token) = self.cached_if_fresh(version, Utc::now().timestamp())
+        {
+            return Ok(token);
+        }
+        self.load_or_refresh_token(self.lock_rotation().await).await
+    }
+
+    async fn load_or_refresh_token(
+        &self,
+        rotation: OwnedMutexGuard<()>,
+    ) -> Result<Arc<SecretToken>, OAuthError> {
+        if let Some(version) = self.0.storage.version(&self.0.key)
+            && let Some(token) = self.cached_if_fresh(version, Utc::now().timestamp())
+        {
+            drop(rotation);
+            return Ok(token);
+        }
+        let version_before = self.0.storage.version(&self.0.key);
+        let (rotation, record) = self.storage_io(rotation, Self::load).await?;
+        let validated_expires_at = self.validate(&record)?;
+        if validated_expires_at > Utc::now().timestamp() + REFRESH_SKEW {
+            let token = Arc::new(record.access_token);
+            if let Some(version) = version_before
+                && self.0.storage.version(&self.0.key) == Some(version)
+            {
+                self.store_cached(version, validated_expires_at, &token);
+            }
+            drop(rotation);
+            return Ok(token);
         }
         // A rotating refresh token may be consumed even on a timeout or
         // cancellation. Retire it durably before sending, never replay it.
@@ -241,6 +316,7 @@ impl SellerGrant {
     }
 
     pub(crate) async fn invalidate(&self, used: &str) -> Result<(), OAuthError> {
+        self.clear_cache();
         let (rotation, mut record) = self
             .storage_io(self.lock_rotation().await, Self::load)
             .await?;

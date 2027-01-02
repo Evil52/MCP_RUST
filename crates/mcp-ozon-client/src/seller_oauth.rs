@@ -13,7 +13,7 @@ use crate::origin::Origin;
 use std::{
     collections::BTreeMap,
     fmt::{self, Write as _},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 
@@ -53,6 +53,15 @@ pub enum OAuthError {
 pub trait TokenStore: Send + Sync {
     fn load(&self, key: &str) -> Result<Option<String>, OAuthError>;
     fn save(&self, key: &str, value: Option<&str>) -> Result<(), OAuthError>;
+
+    /// Monotonic generation counter for exclusive single-writer stores.
+    ///
+    /// Returning `Some(gen)` lets [`SellerGrant`] serve validated access tokens
+    /// from an in-memory cache while immediately invalidating on any `save` or
+    /// external revocation that increments the generation.
+    fn version(&self, _key: &str) -> Option<u64> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -76,6 +85,7 @@ struct Binding {
     storage: Arc<dyn TokenStore>,
     pending: Mutex<Option<(Zeroizing<String>, Instant)>>,
     rotation: Arc<tokio::sync::Mutex<()>>,
+    cached_token: RwLock<Option<token::CachedAccessToken>>,
 }
 
 /// One tenant's authorization for one seller. Clones serialize code exchange,
@@ -187,6 +197,7 @@ impl OAuthApp {
             storage,
             pending: Mutex::new(None),
             rotation: Arc::default(),
+            cached_token: RwLock::new(None),
         })))
     }
 }

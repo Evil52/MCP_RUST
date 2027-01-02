@@ -425,4 +425,82 @@ async fn cooldown_arriving_during_oauth_refresh_prevents_dispatch() {
     assert_eq!(auth.try_iter().count(), 2);
 }
 
+#[tokio::test]
+async fn versioned_token_store_caches_valid_tokens_and_invalidates_on_revoke() {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    struct VersionedStore {
+        entries: Mutex<BTreeMap<String, String>>,
+        generation: AtomicU64,
+        loads: AtomicUsize,
+    }
+    impl TokenStore for VersionedStore {
+        fn load(&self, key: &str) -> Result<Option<String>, OAuthError> {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            Ok(self.entries.lock().unwrap().get(key).cloned())
+        }
+        fn save(&self, key: &str, value: Option<&str>) -> Result<(), OAuthError> {
+            let mut map = self.entries.lock().unwrap();
+            match value {
+                Some(v) => {
+                    map.insert(key.to_owned(), v.to_owned());
+                }
+                None => {
+                    map.remove(key);
+                }
+            }
+            drop(map);
+            self.generation.fetch_add(1, Ordering::AcqRel);
+            Ok(())
+        }
+        fn version(&self, _key: &str) -> Option<u64> {
+            Some(self.generation.load(Ordering::Acquire))
+        }
+    }
+
+    let (url, _mock) = mock_http(vec![success(1)]);
+    let storage = Arc::new(VersionedStore {
+        entries: Mutex::new(BTreeMap::new()),
+        generation: AtomicU64::new(1),
+        loads: AtomicUsize::new(0),
+    });
+    let oauth = app(&url);
+    let primary = oauth
+        .grant(
+            "north",
+            store(),
+            "123",
+            Arc::clone(&storage) as Arc<dyn TokenStore>,
+        )
+        .unwrap();
+    let sibling = oauth
+        .grant(
+            "north",
+            store(),
+            "123",
+            Arc::clone(&storage) as Arc<dyn TokenStore>,
+        )
+        .unwrap();
+    primary.exchange(&state(&primary), "code").await.unwrap();
+
+    // Repeated concurrent reads must hit the in-memory cache without re-reading storage.
+    let first = primary.access_token().await.unwrap();
+    for _ in 0..8 {
+        let next = primary.access_token().await.unwrap();
+        assert_eq!(next.as_str(), first.as_str());
+    }
+    assert!(
+        storage.loads.load(Ordering::SeqCst) <= 1,
+        "expected <= 1 storage load for cached valid token, got {}",
+        storage.loads.load(Ordering::SeqCst)
+    );
+
+    // Revoking through a sibling grant sharing the same store must immediately invalidate.
+    sibling.revoke().await.unwrap();
+    assert_eq!(
+        primary.access_token().await,
+        Err(OAuthError::ConsentRequired)
+    );
+}
+
 mod storage;

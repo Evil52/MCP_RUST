@@ -329,6 +329,7 @@ fn concurrent_usage_sees_a_whole_nonempty_ledger_across_each_replacement() {
 }
 
 mod departure;
+mod perf;
 
 #[test]
 fn cold_restore_preserves_paid_reservations_without_reviving_the_old_writer() {

@@ -58,7 +58,6 @@ impl PerformanceClient {
             return grant
                 .access_token()
                 .await
-                .map(Arc::new)
                 .map_err(|_| PerformanceError::ConsentUnavailable);
         }
         let mut slot = state.token.lock().await;
