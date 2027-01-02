@@ -5,7 +5,7 @@ on:
     paths:
       - "windows/**"
       - ".github/workflows/windows-setup.yml"
-      - ".github/workflows/client-binaries.yml"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:

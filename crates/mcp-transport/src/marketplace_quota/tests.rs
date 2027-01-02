@@ -34,6 +34,10 @@ fn token_rotation_and_different_tokens_share_seller_quota() {
     let first = QuotaKey::wb(&wb_token(sid, "signature1"), "analytics").unwrap();
     let rotated = QuotaKey::wb(&wb_token(sid, "signature2"), "analytics").unwrap();
     assert_eq!(first, rotated);
+    assert_eq!(
+        QuotaKey::wb_service("not-a-service-id", "analytics"),
+        Err(QuotaError::InvalidIdentity)
+    );
     assert_ne!(
         first,
         QuotaKey::wb(
@@ -49,6 +53,7 @@ fn token_rotation_and_different_tokens_share_seller_quota() {
         wb_token("not-a-sid", "sig"),
         wb_token("00000000-0000-0000-0000-000000000000", "sig"),
         wb_token(sid, ""),
+        wb_token(sid, &"s".repeat(16_384)),
     ] {
         assert_eq!(
             QuotaKey::wb(&token, "analytics"),
@@ -85,6 +90,18 @@ async fn only_absent_optional_configuration_can_disable_coordination() {
         );
         assert!(!format!("{gate:?}").contains("secret"));
     }
+}
+
+#[test]
+fn invalid_wait_cannot_be_confused_with_an_available_slot() {
+    assert_eq!(check_wait(-1), Err(QuotaError::Unavailable));
+    assert_eq!(check_wait(0), Ok(()));
+    assert_eq!(
+        check_wait(1),
+        Err(QuotaError::Limited {
+            retry_after: Duration::from_millis(1)
+        })
+    );
 }
 
 #[test]
@@ -147,6 +164,103 @@ mod metered {
     }
 
     const LONG: Duration = Duration::from_secs(60);
+
+    async fn session(quota: &SharedQuota) -> &SupervisedClient {
+        quota
+            .database()
+            .expect("valid configuration")
+            .expect("database enabled")
+            .connection()
+            .await
+            .expect("test session")
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated reporting PostgreSQL fixture"]
+    async fn busy_quota_session_times_out_before_charging_and_recovers() {
+        let quota = database();
+        let key = QuotaKey::ozon_seller("busy-session", "api").expect("valid identity");
+        let counter = Arc::new(Counter::default());
+        let budget = Budget::new(Arc::clone(&counter) as Arc<dyn Admission>);
+        let slots = [(&key, LONG)];
+        let charge = || budget.charge("ozon", "a", "/test");
+        let held = session(&quota)
+            .await
+            .acquire()
+            .await
+            .expect("exclusive session");
+        // Freeze time only after real PostgreSQL I/O has completed.
+        tokio::time::pause();
+        let start = Instant::now();
+        let (probe, admit, defer, metered) = tokio::join!(
+            quota.preflight(),
+            quota.admit(&key, LONG),
+            quota.defer(&key, LONG),
+            quota.admit_metered(&slots, charge())
+        );
+        drop(held);
+        assert!(start.elapsed() >= OPERATION_TIMEOUT);
+        tokio::time::resume();
+        for result in [probe, admit, defer] {
+            assert_eq!(result, Err(QuotaError::Unavailable));
+        }
+        assert_eq!(metered, Err(QuotaError::Unavailable));
+        assert_eq!(counter.0.load(Ordering::Relaxed), 0);
+        assert_eq!(quota.admit_metered(&slots, charge()).await, Ok(true));
+        assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated reporting PostgreSQL fixture"]
+    async fn read_only_quota_session_cannot_charge_or_publish_a_departure() {
+        let quota = database();
+        session(&quota)
+            .await
+            .acquire()
+            .await
+            .expect("exclusive session")
+            .batch_execute("SET default_transaction_read_only = on")
+            .await
+            .expect("make only this test session read-only");
+        let key = QuotaKey::ozon_seller("read-only-session", "api").expect("valid identity");
+        let counter = Arc::new(Counter::default());
+        let budget = Budget::new(Arc::clone(&counter) as Arc<dyn Admission>);
+        assert_eq!(quota.admit(&key, LONG).await, Err(QuotaError::Unavailable));
+        assert_eq!(quota.defer(&key, LONG).await, Err(QuotaError::Unavailable));
+        assert_eq!(
+            quota
+                .admit_metered(&[(&key, LONG)], budget.charge("ozon", "a", "/test"))
+                .await,
+            Err(QuotaError::Unavailable)
+        );
+        assert_eq!(counter.0.load(Ordering::Relaxed), 0);
+        assert_eq!(database().admit(&key, LONG).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn local_policy_still_admits_and_releases_the_writer_without_shared_quota() {
+        use std::env::VarError::NotPresent;
+
+        let quota = SharedQuota::from_settings(Err(NotPresent), &Err(NotPresent));
+        let counter = Arc::new(Counter::default());
+        let budget = Budget::new(Arc::clone(&counter) as Arc<dyn Admission>);
+        assert!(budget.preflight().await);
+        assert_eq!(counter.0.load(Ordering::Relaxed), 0);
+        let charge = || budget.charge("ozon", "private-account", "/test");
+        let cancelled = quota
+            .prepare_metered(&[], charge())
+            .await
+            .expect("shared quota is disabled")
+            .expect("stateless policy allows the request")
+            .cancel_before_send()
+            .await;
+        assert!(cancelled);
+        assert_eq!(
+            timeout(OPERATION_TIMEOUT, quota.admit_metered(&[], charge())).await,
+            Ok(Ok(true))
+        );
+        assert_eq!(counter.0.load(Ordering::Relaxed), 2);
+    }
 
     #[tokio::test]
     async fn broken_backend_refuses_before_charging() {

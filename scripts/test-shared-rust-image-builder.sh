@@ -80,7 +80,11 @@ for required_line in \
   fi
 done
 
-if grep -Eq 'arm64|ubuntu-24\.04-arm|docker/setup-qemu-action@' "$release_workflow"; then
+# The client matrix includes Apple Silicon archives. Keep architecture
+# variables in all other jobs subject to the native image policy.
+server_jobs="$(sed '/^  client-binaries:$/,/^  [a-z0-9_-]*:$/d' "$release_workflow")"
+if grep -Eq 'linux/(arm|aarch64)|ubuntu-24\.04-arm|docker/setup-qemu-action@' "$release_workflow" \
+  || grep -Eq 'arm64|aarch64' <<<"$server_jobs"; then
   echo "the release workflow must build only native linux/amd64 images" >&2
   exit 1
 fi

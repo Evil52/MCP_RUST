@@ -2,7 +2,8 @@
 
 set -euo pipefail
 
-project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+checkout="${1-$script_dir/..}"
 evidence="${MCP_RELEASE_EVIDENCE:?MCP_RELEASE_EVIDENCE must point to CI release.json}"
 image_lock="${MCP_RELEASE_IMAGE_LOCK:?MCP_RELEASE_IMAGE_LOCK must point to release-images.json}"
 
@@ -66,10 +67,15 @@ if [[ "$actual_image_lock_sha256" != "$expected_image_lock_sha256" ]]; then
   echo "release image lock does not match CI release evidence" >&2
   exit 1
 fi
-"$project_root/scripts/validate-release-image-lock.sh" \
+"$script_dir/validate-release-image-lock.sh" \
   "$image_lock" "$git_sha" "$repository"
 
-cd "$project_root"
+cd -- "${checkout:?Expected a checkout directory}"
+prefix="$(git rev-parse --show-prefix)"
+if [[ -n "$prefix" ]]; then
+  echo "Expected the root of the release checkout" >&2
+  exit 1
+fi
 head_sha="$(git rev-parse HEAD)"
 head_tree="$(git rev-parse 'HEAD^{tree}')"
 if [[ "$head_sha" != "$git_sha" || "$head_tree" != "$source_tree" ]]; then

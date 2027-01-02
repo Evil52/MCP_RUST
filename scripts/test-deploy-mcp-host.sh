@@ -15,9 +15,11 @@ OLD_EDGE="caddy:2-alpine@sha256:$(printf '3%.0s' {1..64})"
 NEW_EDGE="caddy:2-alpine@sha256:$(printf '4%.0s' {1..64})"
 
 mkdir -p "$work/bin"
+cp "$project_root/scripts/deploy-mcp-host.sh" "$work/bin/"
 cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -eu
+[[ ! -e "$MCP_DEPLOY_ROOT/live" ]] || exit 91
 if [[ "$1 $2" == 'run download' ]]; then
   [[ "$3" == 22 && "$7" == "mcp-ozon-release-$NEW_SHA" && "$8" == --dir ]] || exit 1
   echo '{"run_id":22}' >"$9/release.json"
@@ -36,19 +38,25 @@ EOF
 cat >"$work/bin/git" <<'EOF'
 #!/usr/bin/env bash
 set -eu
+[[ ! -e "$MCP_DEPLOY_ROOT/live" ]] || exit 91
 [[ "$2" == fetch || "$2" == merge-base ]] || exit 1
 EOF
-cat >"$work/verify" <<'EOF'
+cat >"$work/bin/verify-release-images.sh" <<'EOF'
 #!/usr/bin/env bash
 set -eu
-[[ "$1" == server ]] || exit 1
+[[ ! -e "$MCP_DEPLOY_ROOT/live" ]] || exit 91
+[[ "$1" == --checkout && "$3" == server ]] || exit 1
 run="$(jq -er .run_id "$MCP_RELEASE_EVIDENCE")"
 case "$run" in
   11) sha="$OLD_SHA"; image="$OLD_IMAGE" ;;
   22) sha="$NEW_SHA"; image="$NEW_IMAGE" ;;
   *) exit 97 ;;
 esac
-[[ "$0" == "$MCP_DEPLOY_ROOT/releases/$sha/scripts/verify-release-images.sh" ]] || exit 1
+[[ "$2" == "$MCP_DEPLOY_ROOT/releases/$sha" ]] || exit 1
+if [[ "$SCENARIO" == "unsigned_$run" ]]; then
+  echo "unverified signature $run" >>"$TRACE"
+  exit 1
+fi
 [[ "$(cat "$MCP_RELEASE_IMAGE_LOCK")" == "$run" ]] || exit 1
 echo "verified $run" >>"$TRACE"
 jq -cn --arg sha "$sha" --arg image "$image" '{git_sha:$sha,images:{server:$image}}'
@@ -65,6 +73,7 @@ if [[ "$1" == image || "$1" == pull ]]; then
   if [[ "$1 $2" == 'image inspect' ]]; then
     [[ -e "$MCP_DEPLOY_ROOT/edge-$run" ]] || exit 1
   else
+    [[ ! -e "$MCP_DEPLOY_ROOT/live" ]] || exit 91
     echo "pull $run" >>"$TRACE"
     case "$SCENARIO" in
       pull_edges) : >"$MCP_DEPLOY_ROOT/edge-$run" ;;
@@ -153,7 +162,8 @@ test_host() {
     esac
     mkdir -p "$root/releases/$sha/scripts" "$root/releases/$sha/deploy"
     (umask 077; printf '# fixture\n' >"$root/releases/$sha/deploy/Caddyfile")
-    cp "$work/verify" "$root/releases/$sha/scripts/verify-release-images.sh"
+    # An archived checkout may predate the signature requirement.
+    printf 'echo "historical verifier invoked" >&2\nexit 94\n' >"$root/releases/$sha/scripts/verify-release-images.sh"
     if [[ "$scenario" == bootstrap ]]; then continue; fi
     mkdir -p "$root/archive/$run"
     printf '{"run_id":%s}\n' "$run" >"$root/archive/$run/release.json"
@@ -175,10 +185,13 @@ test_host() {
     OLD_SHA="$OLD_SHA" NEW_SHA="$NEW_SHA" OLD_IMAGE="$OLD_IMAGE" NEW_IMAGE="$NEW_IMAGE" \
     OLD_EDGE="$OLD_EDGE" NEW_EDGE="$NEW_EDGE" \
     SCENARIO="$scenario" SSH_ORIGINAL_COMMAND="deploy-mcp $NEW_SHA 22" \
-    bash "$project_root/scripts/deploy-mcp-host.sh" >"$root/log" 2>&1 || rc=$?
+    bash "$work/bin/deploy-mcp-host.sh" >"$root/log" 2>&1 || rc=$?
   printf 'testing %s (exit %s)\n' "$scenario" "$rc"
   if [[ "$expected" != "$rc" ]]; then cat "$root/log" >&2; return 1; fi
   case "$scenario" in
+    unsigned_*)
+      [[ "$(cat "$root/current")" == "$OLD_SHA 11" && ! -e "$root/live" ]] || return 1
+      grep -qx "unverified signature ${scenario#unsigned_}" "$root/trace" ;;
     unpinned_edge|wrong_server)
       [[ "$(cat "$root/current")" == "$OLD_SHA 11" && ! -e "$root/live" ]] || return 1
       grep -q 'digest' "$root/log" ;;
@@ -223,6 +236,8 @@ test_host() {
   esac
 }
 
+test_host unsigned_11 1
+test_host unsigned_22 1
 test_host success 0
 test_host wrong_server 1
 test_host pull_edges 0

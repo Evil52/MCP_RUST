@@ -2,13 +2,36 @@
 # Read effective rules, not a local snapshot or a single named ruleset.
 set -euo pipefail
 
-if (( $# != 0 )); then
-  echo "usage: $0" >&2
+if (( $# > 1 )) || [[ $# -eq 1 && "$1" != --production-environment ]]; then
+  echo "usage: $0 [--production-environment]" >&2
   exit 64
 fi
 read_pages() {
   gh api --paginate "repos/Evil52/MCP_RUST/$1"
 }
+
+environments="$(read_pages 'environments?per_page=100' | jq -ces '[.[].environments[]]')"
+status=0
+if ! jq -e 'any(.[]; .name == "production" and .can_admins_bypass == false)' \
+    <<<"$environments" >/dev/null; then
+  echo "production must explicitly disable administrator bypass" >&2
+  status=1
+fi
+
+if ! jq -e '
+  any(.[] | select(.name == "production") | .protection_rules[]?;
+      .type == "wait_timer" and
+      (.wait_timer | type == "number" and . == floor and . >= 1 and . <= 43200))
+' <<<"$environments" >/dev/null; then
+  echo "production must require a wait timer of 1 to 43200 whole minutes" >&2
+  status=1
+fi
+
+# Release CD needs only Actions read access. Full governance audits also
+# require visibility into collaborators, rulesets and branch policies.
+if [[ "${1:-}" == --production-environment ]]; then
+  exit "$status"
+fi
 
 rules="$(read_pages rules/branches/master | jq -ces 'add')"
 writers="$(read_pages 'collaborators?per_page=100' | jq -es '
@@ -42,8 +65,6 @@ problems="$(jq -r --argjson writers "$writers" '
   ] | .[]
 ' <<<"$rules")"
 
-environments="$(read_pages 'environments?per_page=100' | jq -ces '[.[].environments[]]')"
-status=0
 if [[ -n "$problems" ]]; then
   printf '%s\n' "$problems" >&2
   status=1
@@ -64,7 +85,7 @@ for target in staging production; do
 done
 
 if (( writers > 1 )) && ! jq -e '
-  any(.[] | select(.name == "production") | .protection_rules[];
+  any(.[] | select(.name == "production") | .protection_rules[]?;
       .type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length) > 0)
 ' <<<"$environments" >/dev/null; then
   echo "production must require an independent deployment review" >&2
