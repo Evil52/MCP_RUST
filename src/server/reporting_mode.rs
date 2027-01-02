@@ -18,9 +18,12 @@ impl OzonMcp {
         self.wb_client = WbClient::empty(Duration::from_secs(30));
         self.performance_client = PerformanceClient::empty(Duration::from_secs(30));
         let mut directory = Self::directory_router();
-        directory
-            .map
-            .retain(|name, _| matches!(name.as_ref(), "marketplace_accounts" | "list_members"));
+        directory.map.retain(|name, _| {
+            matches!(
+                name.as_ref(),
+                "marketplace_accounts" | "list_members" | "marketplace_doctor"
+            )
+        });
         self.tool_router = Self::configure_tool_router(
             Self::reporting_router()
                 + Self::advertising_history_router()
@@ -40,7 +43,7 @@ impl OzonMcp {
     }
 
     pub(super) fn reporting_only_info() -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_prompts().build())
                 .with_server_info(
                     Implementation::new("mcp-ozon", env!("CARGO_PKG_VERSION"))
                         .with_title("OFK Prepared Analytics"),

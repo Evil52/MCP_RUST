@@ -11,7 +11,7 @@ use super::{
     dataset::{DatasetError, ReportDataset},
     postgres_snapshot::PublishedReportFacts,
     report_cutoff, reporting_interval,
-    rules::{PriorityProblem, RuleError, RuleInput, StockScope, priority_problems},
+    rules::{PriorityProblem, ReportRules, RuleError, RuleInput, StockScope, priority_problems},
     snapshot::{FrozenSnapshotManifest, SnapshotSource},
 };
 
@@ -45,14 +45,29 @@ pub fn render_published_preview(
     manifest: &FrozenSnapshotManifest,
     facts: PublishedReportFacts,
 ) -> Result<ReportPreview, PreviewError> {
+    render_published_preview_with_rules(
+        key,
+        manager_name,
+        generated_at,
+        manifest,
+        facts,
+        &ReportRules::default(),
+    )
+}
+
+pub fn render_published_preview_with_rules(
+    key: &ReportKey,
+    manager_name: &str,
+    generated_at: DateTime<Utc>,
+    manifest: &FrozenSnapshotManifest,
+    facts: PublishedReportFacts,
+    rules: &ReportRules,
+) -> Result<ReportPreview, PreviewError> {
     validate_manifest_period(key, generated_at, manifest)?;
     let dataset = ReportDataset::from_published(manifest, facts).map_err(map_dataset)?;
-    let inputs = rule_inputs(&dataset)?;
-    // Until a target-CPO/minimum-spend policy is approved, the maximum value
-    // suppresses spend-without-order actions. Campaign-level Ozon Performance
-    // rows also use `N/D` for SKU and are never attributed to a product here.
-    let problems = priority_problems(&inputs, manifest.recommendations_allowed(), u64::MAX)
-        .map_err(map_rules)?;
+    let inputs = rule_inputs(&dataset, rules)?;
+    let problems =
+        priority_problems(&inputs, manifest.recommendations_allowed()).map_err(map_rules)?;
     let bundle = render_bundle(ReportBundleRequest {
         key,
         manager_name,
@@ -69,7 +84,7 @@ pub fn render_published_preview(
     })
 }
 
-fn validate_manifest_period(
+pub(super) fn validate_manifest_period(
     key: &ReportKey,
     generated_at: DateTime<Utc>,
     manifest: &FrozenSnapshotManifest,
@@ -96,13 +111,17 @@ struct RuleAccumulator {
     stock: Option<u64>,
     sold: u64,
     sales_gmv: u64,
+    ad_observed: bool,
     ad_clicks: u64,
     ad_spend: u64,
     attributed_orders: u64,
     attributed_revenue: u64,
 }
 
-pub(crate) fn rule_inputs(dataset: &ReportDataset) -> Result<Vec<RuleInput>, PreviewError> {
+pub(crate) fn rule_inputs(
+    dataset: &ReportDataset,
+    rules: &ReportRules,
+) -> Result<Vec<RuleInput>, PreviewError> {
     let mut rows = BTreeMap::<(String, u64), RuleAccumulator>::new();
     for inventory in &dataset.inventory {
         if !inventory.stock_observed {
@@ -133,40 +152,43 @@ pub(crate) fn rule_inputs(dataset: &ReportDataset) -> Result<Vec<RuleInput>, Pre
         let row = rows
             .entry((advertising.account_id.clone(), sku))
             .or_default();
+        row.ad_observed = true;
         row.ad_clicks = checked_add(row.ad_clicks, advertising.clicks)?;
         row.ad_spend = checked_add(row.ad_spend, advertising.spend_minor)?;
         row.attributed_orders = checked_add(row.attributed_orders, advertising.attributed_orders)?;
         row.attributed_revenue =
             checked_add(row.attributed_revenue, advertising.attributed_revenue_minor)?;
     }
-    rows.into_iter()
-        // A stock recommendation is only safe when the published inventory
-        // source actually produced an observation for this account/SKU.
-        .filter_map(|((account_id, sku), row)| {
-            row.stock.map(|stock| {
-                Ok(RuleInput {
-                    stock_scope: dataset
-                        .stock_scopes
-                        .get(&account_id)
-                        .copied()
-                        .unwrap_or(StockScope::Unknown),
-                    account_id,
-                    sku,
-                    sellable_stock: stock,
-                    sold_units: row.sold,
-                    sales_window_days: 1,
-                    sales_gmv_minor: row.sales_gmv,
-                    lead_time_days: None,
-                    ad_clicks: row.ad_clicks,
-                    ad_spend_minor: row.ad_spend,
-                    attributed_orders: row.attributed_orders,
-                    attributed_revenue_minor: row.attributed_revenue,
-                    target_cpo_minor: None,
-                    target_drr_bps: None,
-                })
-            })
+    // Advertising evidence is independent of SKU-level stock coverage.
+    Ok(rows
+        .into_iter()
+        .filter(|(_, row)| row.stock.is_some() || row.ad_observed)
+        .map(|((account_id, sku), row)| {
+            let limits = rules.for_account(&account_id);
+            RuleInput {
+                stock_scope: row
+                    .stock
+                    .and_then(|_| dataset.stock_scopes.get(&account_id).copied())
+                    .unwrap_or(StockScope::Unknown),
+                account_id,
+                sku,
+                sellable_stock: row.stock,
+                sold_units: row.sold,
+                sales_window_days: 1,
+                sales_gmv_minor: row.sales_gmv,
+                lead_time_days: limits.and_then(|r| r.lead_time_days).map(Into::into),
+                ad_clicks: row.ad_clicks,
+                ad_spend_minor: row.ad_spend,
+                attributed_orders: row.attributed_orders,
+                attributed_revenue_minor: row.attributed_revenue,
+                store_min_ad_spend_minor: limits
+                    .and_then(|r| r.store_min_ad_spend_minor)
+                    .map(Into::into),
+                target_cpo_minor: limits.and_then(|r| r.target_cpo_minor).map(Into::into),
+                target_drr_bps: limits.and_then(|r| r.target_drr_bps).map(Into::into),
+            }
         })
-        .collect()
+        .collect())
 }
 
 fn checked_add(left: u64, right: u64) -> Result<u64, PreviewError> {
@@ -352,12 +374,13 @@ mod tests {
             let mut input = facts(ad_sku);
             input.stocks[0].warehouse_id = "wb:1".to_owned();
             input.stocks[0].sellable_units = units;
-            let preview = render_published_preview(
+            let preview = render_published_preview_with_rules(
                 &key(ReportKind::Morning),
                 "Анна",
                 utc(17, 4),
                 &wb_manifest(),
                 input,
+                &ReportRules::parse(r#"[{"account_id":"store","lead_time_days":3}]"#).unwrap(),
             )
             .unwrap();
             assert_eq!(preview.problems.len(), 1);
@@ -494,19 +517,90 @@ mod tests {
     }
 
     #[test]
+    fn ad_facts_survive_missing_sku_stock_without_inventing_a_stockout() {
+        let dataset = ReportDataset::from_published(
+            &manifest(ReportKind::Morning, SnapshotStatus::Succeeded),
+            facts(22),
+        )
+        .unwrap();
+        let inputs = rule_inputs(&dataset, &ReportRules::default()).unwrap();
+        let ads = inputs
+            .iter()
+            .find(|row| row.sku == 22)
+            .expect("ad-only SKU");
+        assert_eq!(ads.ad_spend_minor, 1000);
+        assert_eq!(ads.stock_scope, StockScope::Unknown);
+    }
+
+    #[test]
+    fn ad_rules_require_independent_explicit_account_thresholds_and_complete_data() {
+        use super::super::rules::{ProblemKind, ReportRules};
+        let limits = ReportRules::parse(
+            r#"[{"account_id":"store","target_drr_bps":1000,"store_min_ad_spend_minor":1000}]"#,
+        )
+        .unwrap();
+        let other = ReportRules::parse(
+            r#"[{"account_id":"other","target_drr_bps":1000,"store_min_ad_spend_minor":1000}]"#,
+        )
+        .unwrap();
+        for invalid in [
+            r#"[{"account_id":"store","lead_time_days":0}]"#,
+            r#"[{"account_id":"store","target_drr_bps":0}]"#,
+            r#"[{"account_id":"store","store_min_ad_spend_minor":0}]"#,
+            r#"[{"account_id":"store"},{"account_id":"store"}]"#,
+            r#"[{"account_id":"store","typo":1}]"#,
+            r#"[{"account_id":""}]"#,
+        ] {
+            assert!(ReportRules::parse(invalid).is_err());
+        }
+        for (orders, revenue, kind) in [
+            (0, 0, ProblemKind::SpendWithoutOrders),
+            (1, 5000, ProblemKind::HighDrr),
+        ] {
+            let mut input = facts(22);
+            input.advertising[0].attributed_orders = orders;
+            input.advertising[0].attributed_revenue_minor = revenue;
+            let dataset = ReportDataset::from_published(
+                &manifest(ReportKind::Morning, SnapshotStatus::Succeeded),
+                input,
+            )
+            .unwrap();
+            let rows = rule_inputs(&dataset, &limits).unwrap();
+            assert!(priority_problems(&rows, false).unwrap().is_empty());
+            assert!(
+                priority_problems(&rows, true)
+                    .unwrap()
+                    .iter()
+                    .any(|item| item.sku == 22 && item.kind == kind)
+            );
+            let rows = rule_inputs(&dataset, &other).unwrap();
+            assert!(
+                priority_problems(&rows, true)
+                    .unwrap()
+                    .iter()
+                    .all(|item| item.sku != 22)
+            );
+        }
+    }
+
+    #[test]
     fn campaign_level_ads_are_not_assigned_to_a_product() {
         let dataset = ReportDataset::from_published(
             &manifest(ReportKind::Morning, SnapshotStatus::Succeeded),
             facts(0),
         )
         .unwrap();
-        let rows = rule_inputs(&dataset).unwrap();
+        let rows = rule_inputs(&dataset, &ReportRules::default()).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].ad_clicks, 0);
         assert_eq!(rows[0].ad_spend_minor, 0);
         let mut price_only = dataset;
         price_only.inventory[0].stock_observed = false;
-        assert!(rule_inputs(&price_only).unwrap().is_empty());
+        assert!(
+            rule_inputs(&price_only, &ReportRules::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -517,7 +611,10 @@ mod tests {
         )
         .unwrap();
         dataset.inventory.push(dataset.inventory[0].clone());
-        assert_eq!(rule_inputs(&dataset), Err(PreviewError::InvalidRules));
+        assert_eq!(
+            rule_inputs(&dataset, &ReportRules::default()),
+            Err(PreviewError::InvalidRules)
+        );
         assert_eq!(checked_add(u64::MAX, 1), Err(PreviewError::InvalidRules));
     }
 

@@ -16,7 +16,7 @@ use mcp_ozon::reporting::{
         GenerationErrorClass, GenerationStatus, PostgresOutboxRepository, ReconciliationDecision,
     },
     postgres_snapshot::PostgresSnapshotRepository,
-    preview::render_published_preview,
+    preview::render_published_preview_with_rules,
     report_cutoff,
     service::{ReportPreviewScope, ReportWorkerConfig, ReportWorkerMode},
 };
@@ -194,8 +194,14 @@ async fn main() -> Result<()> {
             .load_manifest(cutoff, scope.accounts.clone())
             .await?;
         let facts = snapshots.load_report_facts(&manifest).await?;
-        let preview =
-            render_published_preview(&key, &scope.manager_name, Utc::now(), &manifest, facts)?;
+        let preview = render_published_preview_with_rules(
+            &key,
+            &scope.manager_name,
+            Utc::now(),
+            &manifest,
+            facts,
+            config.rules(),
+        )?;
         let (html_path, xlsx_path) = write_preview(Path::new(output_dir), &scope, &key, &preview)?;
         tracing::info!(
             audience_id = scope.audience_id,
@@ -479,12 +485,13 @@ async fn generate_batch(
         outbox.start_generation(candidate.batch_id).await?;
         candidate = outbox.generation_candidate(batch_id, Utc::now()).await?;
     }
-    let report = render_published_preview(
+    let report = render_published_preview_with_rules(
         &candidate.key,
         &scope.report_name,
         candidate.generated_at,
         &manifest,
         facts,
+        config.rules(),
     )?;
     let receipt = persist_and_mark_ready(
         config.artifact_store(),

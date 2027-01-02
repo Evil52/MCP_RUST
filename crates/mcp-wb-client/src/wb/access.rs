@@ -238,6 +238,33 @@ impl WbAccess {
 }
 
 impl WbClient {
+    /// Local expiry and missing category bits only. These claims cannot grant
+    /// privileges, confirm a subscription or replace marketplace authentication.
+    #[must_use]
+    pub fn token_diagnostics(
+        &self,
+        account: &str,
+    ) -> Option<(chrono::DateTime<Utc>, Vec<&'static str>)> {
+        use super::ApiHost;
+        let policy = self.access.get(account)?;
+        let expiry = chrono::DateTime::from_timestamp(policy.expires_at, 0)?;
+        let missing = [
+            (ApiHost::Content, "content"),
+            (ApiHost::Analytics, "analytics"),
+            (ApiHost::Prices, "prices"),
+            (ApiHost::Marketplace, "marketplace"),
+            (ApiHost::Promotion, "promotion"),
+            (ApiHost::Feedbacks, "feedbacks"),
+            (ApiHost::Supplies, "supplies"),
+            (ApiHost::Returns, "returns"),
+            (ApiHost::Finance, "finance"),
+        ]
+        .into_iter()
+        .filter_map(|(host, label)| (policy.mask & dispatch::category(host) == 0).then_some(label))
+        .collect();
+        Some((expiry, missing))
+    }
+
     pub fn from_access(
         timeout: Duration,
         accounts: BTreeMap<String, WbAccess>,

@@ -20,7 +20,9 @@ async fn wb_manager_actions_scope_stock_signals_and_withhold_legacy_mixed_invent
     ) else {
         return;
     };
-    let reader = ReportingReader::connect_optional(Some(&reader_url))
+    let rules = mcp_ozon::reporting::rules::ReportRules::parse(&format!(
+        r#"[{{"account_id":"wb_stock_actions_{0}_false","lead_time_days":3}},{{"account_id":"wb_stock_actions_{0}_true","lead_time_days":3}}]"#, std::process::id())).unwrap();
+    let reader = ReportingReader::connect_with_rules(Some(&reader_url), rules)
         .await
         .unwrap();
     let writer = PostgresSnapshotWriter::connect(&Config::from_str(&collector_url).unwrap())
@@ -131,6 +133,16 @@ async fn wb_manager_actions_scope_stock_signals_and_withhold_legacy_mixed_invent
             .unwrap();
         assert_eq!(result.state, DataState::Complete);
         assert!(result.recommendations_allowed);
+        let morning = reader.morning_snapshot(&account, date, true).await.unwrap();
+        assert_eq!(morning.completeness.state, DataState::Complete);
+        assert_eq!(morning.kpis.unwrap().ordered_units, 12);
+        assert_eq!(morning.actions, result.actions);
+        let missing = reader
+            .morning_snapshot(&account, date.pred_opt().unwrap(), false)
+            .await
+            .unwrap();
+        assert_eq!(missing.completeness.state, DataState::Unavailable);
+        assert!(missing.kpis.is_none() && missing.actions.is_empty());
         if legacy {
             assert!(result.actions.is_empty());
         } else {

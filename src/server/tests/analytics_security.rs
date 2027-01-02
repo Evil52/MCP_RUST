@@ -13,6 +13,8 @@ fn reporting_only_registry_contains_only_prepared_data_and_directory_tools() {
         "wb_advertising_history_status",
         "wb_advertising_history_stats",
         "marketplace_accounts",
+        "marketplace_doctor",
+        "marketplace_morning_pulse",
         "list_members",
         "ofk_collection_status",
         "ofk_wb_financial_ledger",

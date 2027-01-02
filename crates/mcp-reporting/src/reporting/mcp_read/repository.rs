@@ -71,6 +71,15 @@ pub trait ReportingReadRepository: Send + Sync {
         cutoff: Option<DateTime<Utc>>,
     ) -> ReportingReadFuture<'a, DataCompletenessResult>;
 
+    fn morning_snapshot<'a>(
+        &'a self,
+        _account: &'a AccountScope,
+        _day: NaiveDate,
+        _with_actions: bool,
+    ) -> ReportingReadFuture<'a, super::MorningSnapshot> {
+        Box::pin(async { Err(ReportingReadError::Disabled) })
+    }
+
     fn metrics_history<'a>(
         &'a self,
         account: &'a AccountScope,
@@ -95,6 +104,15 @@ pub trait ReportingReadRepository: Send + Sync {
 }
 
 impl ReportingReadRepository for PostgresReportingRepository {
+    fn morning_snapshot<'a>(
+        &'a self,
+        account: &'a AccountScope,
+        day: NaiveDate,
+        with_actions: bool,
+    ) -> ReportingReadFuture<'a, super::MorningSnapshot> {
+        Box::pin(self.morning_snapshot_impl(account, day, with_actions))
+    }
+
     fn wb_report_reconciliation<'a>(
         &'a self,
         account: &'a AccountScope,

@@ -217,6 +217,7 @@ services:
       REPORT_WORKER_DATABASE_URL: postgresql://report_worker:${REPORT_WORKER_DB_PASSWORD:?REPORT_WORKER_DB_PASSWORD is required}@position-db:5432/${POSITION_DB_NAME:-ozon_positions}
       MCP_ACCESS_CONFIG: /etc/mcp-ozon/access.json
       DAILY_REPORT_POLICY: /etc/mcp-ozon/daily-report-policy.json
+      MCP_REPORT_RULES: '${MCP_REPORT_RULES:-[]}'
       REPORT_ARTIFACT_ROOT: /var/lib/mcp-ozon/report-artifacts
       RUST_LOG: mcp_ozon::reporting=info
     volumes:

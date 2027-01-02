@@ -16,6 +16,7 @@ use super::{
     policy::DailyReportPolicy,
     postgres_outbox::PostgresOutboxRepository,
     postgres_snapshot::PostgresSnapshotRepository,
+    rules::ReportRules,
     snapshot::{AccountScope, Marketplace},
 };
 
@@ -46,6 +47,7 @@ pub struct ReportWorkerConfig {
     database: Config,
     mode: ReportWorkerMode,
     policy: DailyReportPolicy,
+    rules: ReportRules,
     registry: Arc<AccessRegistry>,
     artifact_store: LocalArtifactStore,
     mail_provider: Option<GmailProvider>,
@@ -140,6 +142,7 @@ impl ReportWorkerConfig {
             database,
             mode,
             policy,
+            rules: ReportRules::parse(lookup("MCP_REPORT_RULES").as_deref().unwrap_or("[]"))?,
             registry: snapshot,
             artifact_store,
             mail_provider,
@@ -150,6 +153,11 @@ impl ReportWorkerConfig {
     #[must_use]
     pub const fn mode(&self) -> ReportWorkerMode {
         self.mode
+    }
+
+    #[must_use]
+    pub const fn rules(&self) -> &ReportRules {
+        &self.rules
     }
 
     #[must_use]

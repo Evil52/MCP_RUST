@@ -482,8 +482,8 @@ verify_server() {
     --arg restart "$expected_restart" '.restart == $restart'
 }
 
-# The reporting-reader overlay may add restricted database URLs and required
-# shared quota coordination, and attach the existing
+# The reporting-reader overlay may add restricted database URLs, required
+# shared quota coordination and explicit rule thresholds, and attach the
 # internal database network. Everything else, including the outbound bridge,
 # mounts, published port, filesystem and resource hardening, must remain byte-
 # for-byte equivalent after Compose has merged the files.
@@ -497,7 +497,7 @@ verify_reporting_reader() {
   expected_refresh_database_url='postgresql://report_refresh_requester:verify-only-refresh-requester-not-a-secret@position-db:5432/ozon_positions'
 
   check "reporting reader: server service exists" "$service" 'type == "object"'
-  check "reporting reader: only the URLs and network attachment differ from main" "$service" \
+  check "reporting reader: only database, quota, empty rules and network settings differ from main" "$service" \
     --argjson base "$base_service" \
     'del(.environment.MCP_REPORTING_DATABASE_URL,
          .environment.MCP_REPORT_REFRESH_DATABASE_URL,
@@ -505,8 +505,9 @@ verify_reporting_reader() {
          .environment.MCP_MARKETPLACE_QUOTA_REQUIRED, .networks)
      == ($base | del(.environment.MCP_REPORTING_DATABASE_URL,
                      .environment.MCP_REPORT_REFRESH_DATABASE_URL,
-         .environment.MCP_MARKETPLACE_QUOTA_DATABASE_URL,
-         .environment.MCP_MARKETPLACE_QUOTA_REQUIRED, .networks))'
+                     .environment.MCP_MARKETPLACE_QUOTA_DATABASE_URL,
+                     .environment.MCP_MARKETPLACE_QUOTA_REQUIRED, .networks)
+         | .environment.MCP_REPORT_RULES = "[]")'
   check "reporting reader: only the restricted reader and requester URLs are added" "$service" \
     --arg database_url "$expected_database_url" \
     --arg refresh_database_url "$expected_refresh_database_url" \
@@ -838,7 +839,7 @@ verify_reporting_service() {
   if [[ "$service_name" == "report-worker" ]]; then
     # The jq expression intentionally references variables supplied with --arg.
     # shellcheck disable=SC2016
-    check "$service_name: disabled environment includes only the isolated artifact root" "$service" \
+    check "$service_name: disabled environment has empty rules and an isolated artifact root" "$service" \
       --arg mode_name "$mode_name" \
       --arg database_name "$database_name" \
       --arg database_url "$expected_database_url" \
@@ -847,6 +848,7 @@ verify_reporting_service() {
          ($database_name): $database_url,
          "MCP_ACCESS_CONFIG": "/etc/mcp-ozon/access.json",
          "DAILY_REPORT_POLICY": "/etc/mcp-ozon/daily-report-policy.json",
+         "MCP_REPORT_RULES": "[]",
          "REPORT_ARTIFACT_ROOT": "/var/lib/mcp-ozon/report-artifacts",
          "RUST_LOG": "mcp_ozon::reporting=info"
        }'
@@ -1135,6 +1137,7 @@ verify_reporting_mail_canary() {
        "REPORT_WORKER_DATABASE_URL": $database_url,
        "MCP_ACCESS_CONFIG": "/etc/mcp-ozon/access.json",
        "DAILY_REPORT_POLICY": "/etc/mcp-ozon/daily-report-policy.json",
+       "MCP_REPORT_RULES": "[]",
        "REPORT_ARTIFACT_ROOT": "/var/lib/mcp-ozon/report-artifacts",
        "REPORT_MAIL_ROUTING": "/run/mcp-ozon/mail-routing.json",
        "REPORT_GMAIL_OAUTH_DIR": "/run/mcp-ozon/gmail-oauth",
@@ -1703,6 +1706,8 @@ verify_control_ozon_guards() {
      and .logging == {"driver":"json-file","options":{"max-file":"2","max-size":"1m"}}'
 }
 
+# Test the shipped defaults independently of operator-supplied thresholds.
+unset MCP_REPORT_RULES
 main_rendered="$(render_compose "$project_dir/compose.yaml")"
 canary_rendered="$(render_compose "$project_dir/compose.canary.yaml")"
 position_rendered="$(render_position_compose)"
@@ -2310,6 +2315,13 @@ verify_server \
   "no" \
   "mcp-ozon-canary-outbound"
 verify_reporting_reader "$reporting_reader_rendered" "$main_rendered"
+rules_fixture='[{"account_id":"verify_shop","target_drr_bps":1500,"store_min_ad_spend_minor":50000,"lead_time_days":7}]'
+check "reporting reader: explicit rules survive Compose interpolation" \
+  "$(MCP_REPORT_RULES="$rules_fixture" render_reporting_reader_compose)" \
+  --arg rules "$rules_fixture" '.services.server.environment.MCP_REPORT_RULES == $rules'
+check "report-worker: explicit rules survive Compose interpolation" \
+  "$(MCP_REPORT_RULES="$rules_fixture" render_position_compose)" \
+  --arg rules "$rules_fixture" '.services["report-worker"].environment.MCP_REPORT_RULES == $rules'
 verify_position "$position_rendered"
 verify_position_collector "$position_rendered"
 verify_wb_automation_shadow "$wb_automation_shadow_rendered"

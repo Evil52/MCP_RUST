@@ -1,15 +1,33 @@
 //! Authorized directory MCP tools.
 
-use super::super::OzonMcp;
 use super::super::{
     AccountStatus, AccountsResult, EmptyInput, Json, MemberAccountStatus, MemberStatus,
     MembersResult, Parameters, RequestIdentity, Role, StoreStatus, StoresResult, WbStoreStatus,
     WbStoresResult, tool,
 };
+use super::super::{
+    OzonMcp,
+    doctor::{DoctorInput, DoctorResult},
+};
 use rmcp::tool_router;
 
 #[tool_router(router = directory_router, vis = "pub(in crate::server)")]
 impl OzonMcp {
+    /// Диагностика доступных кабинетов, свежести снимков и ошибок сборщиков.
+    /// Локальные признаки токена WB не подтверждают права на сервере. Только с `probe_live=true`
+    /// читает роли ключа Ozon или первую страницу ошибок карточек WB. Секреты и тексты ошибок не выдаются.
+    #[tool(
+        name = "marketplace_doctor",
+        annotations(title = "Диагностика кабинетов", read_only_hint = true)
+    )]
+    pub(in crate::server) async fn marketplace_doctor(
+        &self,
+        identity: RequestIdentity,
+        Parameters(input): Parameters<DoctorInput>,
+    ) -> Result<Json<DoctorResult>, String> {
+        self.diagnose(&identity, input.probe_live).await.map(Json)
+    }
+
     /// Показывает локально настроенные магазины и наличие ключей, не раскрывая секреты. Не проверяет сеть или авторизацию Ozon API.
     #[tool(
         name = "ozon_stores_status",

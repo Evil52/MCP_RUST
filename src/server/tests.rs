@@ -357,6 +357,30 @@ impl ReportingReadRepository for FakeReportingRepository {
         })
     }
 
+    fn morning_snapshot<'a>(
+        &'a self,
+        account: &'a AccountScope,
+        _day: NaiveDate,
+        _with_actions: bool,
+    ) -> ReportingReadFuture<'a, crate::reporting::mcp_read::MorningSnapshot> {
+        Box::pin(async move {
+            let completeness = self.data_completeness(account, None).await?;
+            let kpis = self
+                .metrics_history(account, None, None, 1)
+                .await?
+                .points
+                .pop()
+                .unwrap()
+                .kpis;
+            let actions = self.manager_actions(account, None).await?.actions;
+            Ok(crate::reporting::mcp_read::MorningSnapshot {
+                completeness,
+                kpis,
+                actions,
+            })
+        })
+    }
+
     fn metrics_history<'a>(
         &'a self,
         account: &'a AccountScope,
@@ -881,36 +905,9 @@ fn loopback_client() -> reqwest::Client {
         .expect("a loopback client always builds")
 }
 
-async fn call_tool_over_http(server: OzonMcp, name: &str, arguments: Value) -> String {
-    let server = Arc::new(server);
-    let service: StreamableHttpService<OzonMcp, LocalSessionManager> = StreamableHttpService::new(
-        move || Ok((*server).clone()),
-        Arc::default(),
-        StreamableHttpServerConfig::default()
-            .with_legacy_session_mode(false)
-            .with_json_response(true),
-    );
-    let router = axum::Router::new().nest_service("/mcp", service);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let response = loopback_client()
-        .post(format!("http://{address}/mcp"))
-        .header("accept", "application/json, text/event-stream")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": name, "arguments": arguments}
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert!(response.status().is_success());
-    let body = response.text().await.unwrap();
-    task.abort();
-    body
-}
+mod rpc;
+use rpc::call_tool_over_http;
+mod director;
 
 fn request_path_and_body(request: &str) -> (&str, Value) {
     let path = request
