@@ -206,9 +206,9 @@ impl SellerGrant {
         &self,
         rotation: OwnedMutexGuard<()>,
         record: &Record<'_>,
-    ) -> Result<(), OAuthError> {
+    ) -> Result<OwnedMutexGuard<()>, OAuthError> {
         let data = Zeroizing::new(serde_json::to_string(record).map_err(|_| OAuthError::Storage)?);
-        self.persist(rotation, Some(data)).await.map(drop)
+        self.persist(rotation, Some(data)).await
     }
 
     pub(super) async fn issue(
@@ -268,11 +268,15 @@ impl SellerGrant {
         if let Some(scopes) = reply.scope {
             self.check_scopes(scopes)?;
         }
-        self.save(rotation, &record).await?;
+        let version_before = self.0.storage.version(&self.0.key);
+        let rotation = self.save(rotation, &record).await?;
         let token = Arc::new(record.access_token);
-        if let Some(version) = self.0.storage.version(&self.0.key) {
-            self.store_cached(version, validated_expires_at, &token);
+        if let (Some(before), Some(after)) = (version_before, self.0.storage.version(&self.0.key))
+            && after == before.saturating_add(1)
+        {
+            self.store_cached(after, validated_expires_at, &token);
         }
+        drop(rotation);
         Ok(token)
     }
 
@@ -295,6 +299,7 @@ impl SellerGrant {
             drop(rotation);
             return Ok(token);
         }
+        self.clear_cache();
         let version_before = self.0.storage.version(&self.0.key);
         let (rotation, record) = self.storage_io(rotation, Self::load).await?;
         let validated_expires_at = self.validate(&record)?;
@@ -323,7 +328,7 @@ impl SellerGrant {
         self.validate(&record)?;
         if record.access_token.as_str() == used {
             record.expires_at = 0;
-            self.save(rotation, &record).await?;
+            let _ = self.save(rotation, &record).await?;
         }
         Ok(())
     }

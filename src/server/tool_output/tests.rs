@@ -319,3 +319,40 @@ fn tool_output_json_avoids_repeated_growth_allocations() {
         stats.count_total
     );
 }
+
+#[test]
+fn oversized_typed_struct_is_rejected_before_full_traversal_in_json_mode() {
+    use serde::ser::SerializeSeq;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct OversizedSeq {
+        items: usize,
+        visited: Arc<AtomicUsize>,
+    }
+    impl Serialize for OversizedSeq {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut seq = serializer.serialize_seq(Some(self.items))?;
+            for _ in 0..self.items {
+                self.visited.fetch_add(1, Ordering::Relaxed);
+                seq.serialize_element("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789")?;
+            }
+            seq.end()
+        }
+    }
+
+    let visited = Arc::new(AtomicUsize::new(0));
+    let result = Json(OversizedSeq {
+        items: 100_000,
+        visited: Arc::clone(&visited),
+    })
+    .into_call_tool_result();
+    assert!(result.is_err());
+    let seen = visited.load(Ordering::Relaxed);
+    assert!(
+        seen < 50_000,
+        "oversized typed struct must stop before full traversal, visited {seen} items"
+    );
+}

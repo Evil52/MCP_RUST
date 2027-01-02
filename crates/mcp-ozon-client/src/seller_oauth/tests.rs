@@ -495,12 +495,59 @@ async fn versioned_token_store_caches_valid_tokens_and_invalidates_on_revoke() {
         storage.loads.load(Ordering::SeqCst)
     );
 
-    // Revoking through a sibling grant sharing the same store must immediately invalidate.
+    // Revoking through a sibling grant sharing the same store must immediately invalidate
+    // and drop the cached Arc<SecretToken> on the failed lookup so it is zeroized.
+    let weak = Arc::downgrade(&first);
+    drop(first);
     sibling.revoke().await.unwrap();
     assert_eq!(
         primary.access_token().await,
         Err(OAuthError::ConsentRequired)
     );
+    assert!(
+        weak.upgrade().is_none(),
+        "revoked SecretToken must be evicted from cached_token on miss"
+    );
+}
+
+#[tokio::test]
+async fn issue_does_not_cache_token_when_concurrent_revocation_advances_version() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct RacingRevokeStore {
+        generation: AtomicU64,
+    }
+    impl TokenStore for RacingRevokeStore {
+        fn load(&self, _key: &str) -> Result<Option<String>, OAuthError> {
+            Ok(None)
+        }
+        fn save(&self, _key: &str, _value: Option<&str>) -> Result<(), OAuthError> {
+            // Simulate save (+1) immediately followed by a concurrent external revoke (+1).
+            self.generation.fetch_add(2, Ordering::AcqRel);
+            Ok(())
+        }
+        fn version(&self, _key: &str) -> Option<u64> {
+            Some(self.generation.load(Ordering::Acquire))
+        }
+    }
+
+    let (url, _mock) = mock_http(vec![success(1)]);
+    let storage = Arc::new(RacingRevokeStore {
+        generation: AtomicU64::new(1),
+    });
+    let grant = app(&url)
+        .grant(
+            "north",
+            store(),
+            "123",
+            Arc::clone(&storage) as Arc<dyn TokenStore>,
+        )
+        .unwrap();
+    grant.exchange(&state(&grant), "code").await.unwrap();
+
+    // Because an external revocation raced with save(), the token must not be
+    // cached under the post-revocation generation.
+    assert_eq!(grant.access_token().await, Err(OAuthError::ConsentRequired));
 }
 
 mod storage;

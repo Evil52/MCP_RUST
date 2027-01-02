@@ -90,7 +90,16 @@ impl<T: Serialize + 'static> IntoCallToolResult for Json<T> {
     fn into_call_tool_result(self) -> Result<CallToolResponse, rmcp::ErrorData> {
         let mode = ToolTextContent::current();
         if mode == ToolTextContent::Json {
-            let value = into_structured_value(self.0).map_err(|_| serialization_error(false))?;
+            let mut inner = self.0;
+            let moved = take_owned_trees(&mut inner);
+            // Only already-materialized Value-tree wrappers bypass the pre-pass;
+            // arbitrary typed structs must still enforce MAX_STRUCTURED_CONTENT_BYTES
+            // before allocating a Value tree.
+            if moved[0].is_none() && moved[1].is_none() {
+                let _ = serialized_len(&inner, MAX_STRUCTURED_CONTENT_BYTES)?;
+            }
+            let value = with_moved_fields(serde_json::to_value(&inner), moved)
+                .map_err(|_| serialization_error(false))?;
             let text = serialize_bounded_string(&value, MAX_STRUCTURED_CONTENT_BYTES)?;
             let structured_bytes = text.len();
             let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
@@ -220,7 +229,7 @@ impl io::Write for BoundedVecWriter {
     }
 }
 
-fn estimate_json_bytes(value: &Value) -> usize {
+fn estimate_json_bytes_bounded(value: &Value, limit: usize) -> usize {
     match value {
         Value::Null => 4,
         Value::Bool(b) => {
@@ -231,21 +240,37 @@ fn estimate_json_bytes(value: &Value) -> usize {
             }
         }
         Value::Number(_) => 8,
-        Value::String(s) => s.len().saturating_add(2),
-        Value::Array(items) => items.iter().fold(2_usize, |acc, item| {
-            acc.saturating_add(estimate_json_bytes(item))
-                .saturating_add(1)
-        }),
-        Value::Object(map) => map.iter().fold(2_usize, |acc, (k, v)| {
-            acc.saturating_add(k.len())
-                .saturating_add(4)
-                .saturating_add(estimate_json_bytes(v))
-        }),
+        Value::String(s) => s.len().saturating_add(2).min(limit),
+        Value::Array(items) => {
+            let mut acc = 2_usize;
+            for item in items {
+                acc = acc
+                    .saturating_add(estimate_json_bytes_bounded(item, limit))
+                    .saturating_add(1);
+                if acc >= limit {
+                    return limit;
+                }
+            }
+            acc
+        }
+        Value::Object(map) => {
+            let mut acc = 2_usize;
+            for (k, v) in map {
+                acc = acc
+                    .saturating_add(k.len())
+                    .saturating_add(4)
+                    .saturating_add(estimate_json_bytes_bounded(v, limit));
+                if acc >= limit {
+                    return limit;
+                }
+            }
+            acc
+        }
     }
 }
 
 fn serialize_bounded_string(value: &Value, limit: usize) -> Result<String, rmcp::ErrorData> {
-    let hint = estimate_json_bytes(value).min(limit);
+    let hint = estimate_json_bytes_bounded(value, limit).min(limit);
     let mut writer = BoundedVecWriter {
         buf: Vec::with_capacity(hint),
         limit,

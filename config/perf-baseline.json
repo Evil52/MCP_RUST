@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "baseline_revision": "6c566547c9bb09e0ec31274500b31952ef751e61",
+  "measured_pre_merge_revision": "d9afc3c2aa4783c594159410bd56d6fe13d93d39",
+  "reference_platform": "darwin-arm64-apple-m4-rustc-1.100.1-release",
+  "deterministic_budgets": {
+    "billing_reserve_1000_max_allocs": 8,
+    "registry_load_unchanged_max_allocs": 0,
+    "quota_key_wb_max_allocs": 0,
+    "quota_key_ozon_seller_max_allocs": 0,
+    "tool_output_json_2000_max_allocs": 16,
+    "wb_validate_items_1000x1000_max_allocs": 16
+  },
+  "release_reference_metrics": {
+    "billing_reserve_10_buckets": { "allocs_before": 27, "allocs_after": 2, "bytes_before": 7080, "bytes_after": 249 },
+    "billing_reserve_100_buckets": { "allocs_before": 30, "allocs_after": 2, "bytes_before": 47722, "bytes_after": 249 },
+    "billing_reserve_1000_buckets": { "allocs_before": 34, "allocs_after": 2, "bytes_before": 658942, "bytes_after": 249 },
+    "billing_reserve_10000_buckets": { "allocs_before": 37, "allocs_after": 2, "bytes_before": 5525958, "bytes_after": 249, "p95_ms_before": 12.82, "p95_ms_after": 10.07 },
+    "registry_load_unchanged_100": { "allocs_before": 11, "allocs_after": 0, "p50_us_before": 31.58, "p50_us_after": 26.67, "p99_us_before": 58.33, "p99_us_after": 45.54 },
+    "quota_key_wb": { "allocs_before": 3, "allocs_after": 0, "p50_us_before": 1.08, "p50_us_after": 0.46 },
+    "quota_key_ozon_seller": { "allocs_before": 1, "allocs_after": 0, "p50_us_before": 0.71, "p50_us_after": 0.12 },
+    "tool_output_json_2000_items": { "allocs_before": 25, "allocs_after": 13, "p50_us_before": 1255.4, "p50_us_after": 852.4, "p95_us_before": 1774.1, "p95_us_after": 1076.2 },
+    "wb_validate_items_1000x1000": { "allocs_before": 167, "allocs_after": 3, "p50_us_before": 231.9, "p50_us_after": 52.8, "p95_us_before": 278.2, "p95_us_after": 55.2 },
+    "analytics_cache_hit": { "p50_us_before": 0.12, "p50_us_after": 0.08 }
+  }
+}

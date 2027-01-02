@@ -576,4 +576,100 @@ mod tests {
             source.load_count()
         );
     }
+
+    #[tokio::test]
+    async fn load_async_recovers_when_coalesced_leader_is_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("access.json");
+        let initial = json!({
+            "version": 1,
+            "actors": [{"id": "admin", "name": "Admin", "role": "admin"}],
+            "accounts": []
+        });
+        std::fs::write(&path, serde_json::to_vec(&initial).unwrap()).unwrap();
+        let source = RegistrySource::new(&path).unwrap();
+
+        let block = source.block_next_load();
+        let first_source = source.clone();
+        let first = tokio::spawn(async move { first_source.load_async().await });
+        block.wait_until_entered().await;
+
+        let updated = json!({
+            "version": 1,
+            "actors": [
+                {"id": "admin", "name": "Admin", "role": "admin"},
+                {"id": "alice", "name": "Alice", "role": "manager"}
+            ],
+            "accounts": []
+        });
+        std::fs::write(&path, serde_json::to_vec(&updated).unwrap()).unwrap();
+
+        // First queued task becomes the next-batch leader and awaits async_load_gate.
+        let leader_source = source.clone();
+        let leader = tokio::spawn(async move { leader_source.load_async().await });
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+
+        // Followers subscribe to the leader's batch.
+        let mut followers = Vec::with_capacity(4);
+        for _ in 0..4 {
+            let s = source.clone();
+            followers.push(tokio::spawn(async move { s.load_async().await }));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+
+        // Cancel the leader while still blocked on async_load_gate.
+        leader.abort();
+        let _ = leader.await;
+        block.release();
+
+        let _ = first.await.unwrap().unwrap();
+        for follower in followers {
+            let reg = tokio::time::timeout(std::time::Duration::from_secs(5), follower)
+                .await
+                .expect("followers must not hang when coalesced leader is cancelled")
+                .unwrap()
+                .unwrap();
+            assert!(reg.actor("alice").is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn load_async_broadcasts_config_errors_to_coalesced_followers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("access.json");
+        let initial = json!({
+            "version": 1,
+            "actors": [{"id": "admin", "name": "Admin", "role": "admin"}],
+            "accounts": []
+        });
+        std::fs::write(&path, serde_json::to_vec(&initial).unwrap()).unwrap();
+        let source = RegistrySource::new(&path).unwrap();
+
+        let block = source.block_next_load();
+        let first_source = source.clone();
+        let first = tokio::spawn(async move { first_source.load_async().await });
+        block.wait_until_entered().await;
+
+        // Corrupt access.json while the first load is in flight.
+        std::fs::write(&path, b"{not valid json").unwrap();
+
+        let mut waiters = Vec::with_capacity(4);
+        for _ in 0..4 {
+            let s = source.clone();
+            waiters.push(tokio::spawn(async move { s.load_async().await }));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        block.release();
+
+        assert!(
+            first.await.unwrap().is_err(),
+            "in-flight load must fail closed on invalid configuration"
+        );
+        for waiter in waiters {
+            assert!(
+                waiter.await.unwrap().is_err(),
+                "coalesced callers must fail closed on invalid configuration"
+            );
+        }
+    }
 }

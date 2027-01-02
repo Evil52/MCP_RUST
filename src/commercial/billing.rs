@@ -167,7 +167,7 @@ struct Ledger {
     #[serde(skip)]
     stable_count: usize,
     #[serde(skip)]
-    stable_prefix: Vec<u8>,
+    stable_prefix: Zeroizing<Vec<u8>>,
     /// Reusable serialization + in-place AEAD buffer, wiped when `Meter` drops.
     #[serde(skip)]
     scratch: Zeroizing<Vec<u8>>,
@@ -212,7 +212,7 @@ impl Ledger {
                 if idx > 0 {
                     self.stable_prefix.push(b',');
                 }
-                serde_json::to_writer(&mut self.stable_prefix, row)?;
+                serde_json::to_writer(&mut *self.stable_prefix, row)?;
             }
             self.stable_count = stable;
         }
@@ -303,14 +303,6 @@ impl Ledger {
     }
 
     fn totals_cached(&mut self, date: NaiveDate) -> Option<(Totals, Totals)> {
-        if self.max_day.is_some_and(|max| max > date) {
-            return None;
-        }
-        if let Some((cached_date, daily, monthly)) = self.totals_cache
-            && cached_date == date
-        {
-            return Some((daily, monthly));
-        }
         let (daily, monthly) = self.totals(date)?;
         self.totals_cache = Some((date, daily, monthly));
         Some((daily, monthly))

@@ -27,12 +27,14 @@ struct Entry {
     value: Arc<Value>,
     expires_at: Instant,
     bytes: usize,
+    seq: u64,
 }
 
 #[derive(Debug, Default)]
 struct CacheEntries {
     map: HashMap<String, Entry>,
     total_bytes: usize,
+    next_seq: u64,
 }
 
 #[derive(Debug, Default)]
@@ -117,7 +119,7 @@ impl AnalyticsCache {
             let Some(oldest) = entries
                 .map
                 .iter()
-                .min_by_key(|(_, entry)| entry.expires_at)
+                .min_by_key(|(_, entry)| (entry.expires_at, entry.seq))
                 .map(|(k, _)| k.clone())
             else {
                 break;
@@ -127,12 +129,15 @@ impl AnalyticsCache {
             }
         }
         entries.total_bytes = entries.total_bytes.saturating_add(bytes);
+        let seq = entries.next_seq;
+        entries.next_seq = entries.next_seq.wrapping_add(1);
         entries.map.insert(
             key,
             Entry {
                 value,
                 expires_at: now + TTL,
                 bytes,
+                seq,
             },
         );
         drop(entries);

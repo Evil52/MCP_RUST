@@ -145,7 +145,7 @@ jobs:
           name: perf-regression-report
           retention-days: 14
           if-no-files-found: error
-          path: target/perf-report.txt
+          path: target/perf-*-report.txt
 
   coverage:
     name: Core library source lines

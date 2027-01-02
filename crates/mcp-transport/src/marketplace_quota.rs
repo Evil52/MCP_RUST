@@ -100,7 +100,8 @@ impl QuotaKey {
     pub fn wb(token: &str, bucket: &str) -> Result<Self, QuotaError> {
         #[derive(Deserialize)]
         struct Claims<'a> {
-            sid: &'a str,
+            #[serde(borrow)]
+            sid: std::borrow::Cow<'a, str>,
         }
 
         if token.len() > 16_384 {
@@ -131,10 +132,10 @@ impl QuotaKey {
         };
         let claims: Claims<'_> =
             serde_json::from_slice(bytes).map_err(|_| QuotaError::InvalidIdentity)?;
-        if !canonical_sid(claims.sid) {
+        if !canonical_sid(claims.sid.as_ref()) {
             return Err(QuotaError::InvalidIdentity);
         }
-        Self::new("wildberries", claims.sid, bucket)
+        Self::new("wildberries", claims.sid.as_ref(), bucket)
     }
 
     fn new(vendor: &str, identity: &str, bucket: &str) -> Result<Self, QuotaError> {

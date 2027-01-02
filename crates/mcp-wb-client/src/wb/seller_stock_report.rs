@@ -132,8 +132,7 @@ mod perf_tests {
     use super::*;
     use std::time::Instant;
 
-    #[test]
-    fn profile_validate_items_1000x1000_filters() {
+    fn synthetic_stock_fixture() -> (Vec<u64>, Vec<u64>, Vec<Value>) {
         let nm_ids: Vec<u64> = (1..=1_000).map(|i| 100_000 + i).collect();
         let chrt_ids: Vec<u64> = (1..=1_000).map(|i| 200_000 + i).collect();
         let items: Vec<Value> = (0..1_000)
@@ -148,6 +147,12 @@ mod perf_tests {
                 })
             })
             .collect();
+        (nm_ids, chrt_ids, items)
+    }
+
+    #[test]
+    fn profile_validate_items_1000x1000_filters() {
+        let (nm_ids, chrt_ids, items) = synthetic_stock_fixture();
         let iters = if cfg!(debug_assertions) { 3 } else { 50 };
         let mut samples = Vec::with_capacity(iters);
         for _ in 0..iters {
@@ -175,19 +180,7 @@ mod perf_tests {
     #[cfg(feature = "allocation-profiling")]
     #[test]
     fn validate_items_1000x1000_avoids_btree_node_churn() {
-        let nm_ids: Vec<u64> = (1..=1_000).map(|i| 100_000 + i).collect();
-        let chrt_ids: Vec<u64> = (1..=1_000).map(|i| 200_000 + i).collect();
-        let items: Vec<Value> = (0..1_000)
-            .map(|i| {
-                let idx = 999 - i;
-                json!({
-                    "nmId": nm_ids[idx],
-                    "chrtId": chrt_ids[idx],
-                    "warehouseId": 500 + (i % 10),
-                    "quantity": i as u64,
-                })
-            })
-            .collect();
+        let (nm_ids, chrt_ids, items) = synthetic_stock_fixture();
         let stats = allocation_counter::measure(|| {
             validate_items(&items, &nm_ids, &chrt_ids).unwrap();
         });

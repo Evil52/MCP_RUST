@@ -125,7 +125,7 @@ pub struct ReportCollectorConfig {
     collection_plan: Vec<CollectionTarget>,
     replenishment_enabled: bool,
     credential_directory: Option<CredentialDirectory>,
-    seller_source_clients: std::sync::Mutex<BTreeMap<String, (OzonClient, StoreId)>>,
+    seller_source_clients: std::sync::Mutex<BTreeMap<String, (String, OzonClient, StoreId)>>,
     performance_source_clients: std::sync::Mutex<BTreeMap<String, (PerformanceClient, StoreId)>>,
     wb_clients: std::sync::Mutex<BTreeMap<String, (String, WbClient)>>,
 }
@@ -727,6 +727,17 @@ mod tests {
             scheduled.source_seller(&sales).is_ok(),
             "Seller data must not require advertising credentials"
         );
+        // Repeat call hits the fingerprint-validated cache.
+        assert!(scheduled.source_seller(&sales).is_ok());
+        // Rotating or deleting the Seller API key on disk must be detected immediately.
+        fs::write(credential_directory.join("KEY"), "rotated-key").unwrap();
+        assert!(scheduled.source_seller(&sales).is_ok());
+        fs::remove_file(credential_directory.join("KEY")).unwrap();
+        assert!(
+            scheduled.source_seller(&sales).is_err(),
+            "deleting Seller API key on disk must fail closed immediately"
+        );
+        file(&credential_directory, "KEY", "key");
         assert!(scheduled.source_performance(&sales).is_err());
 
         let mut optional_values = values.clone();

@@ -380,4 +380,27 @@ mod metered {
     }
 }
 
+#[test]
+fn wb_quota_key_accepts_json_escaped_sid() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256"}"#);
+    let plain = URL_SAFE_NO_PAD.encode(r#"{"sid":"550e8400-e29b-41d4-a716-446655440000"}"#);
+    let escaped = URL_SAFE_NO_PAD.encode(r#"{"sid":"550e8400\u002de29b-41d4-a716-446655440000"}"#);
+    let plain_token = format!("{header}.{plain}.sig");
+    let escaped_token = format!("{header}.{escaped}.sig");
+
+    let expected = QuotaKey::wb(&plain_token, "wb_prices").unwrap();
+    let actual = QuotaKey::wb(&escaped_token, "wb_prices").unwrap();
+    assert_eq!(actual, expected);
+
+    // Payloads exceeding the 2 KiB stack decode buffer must fall back to heap decoding.
+    let pad = "x".repeat(2_100);
+    let large_payload = URL_SAFE_NO_PAD.encode(format!(
+        r#"{{"sid":"550e8400-e29b-41d4-a716-446655440000","pad":"{pad}"}}"#
+    ));
+    let large_token = format!("{header}.{large_payload}.sig");
+    assert_eq!(QuotaKey::wb(&large_token, "wb_prices").unwrap(), expected);
+}
+
 mod postgres;

@@ -460,7 +460,6 @@ impl OzonClient {
             .request_within_deadline(store, path, Some(payload), deadline, pacing_mode)
             .await?;
         if let Some((key, _guard)) = pending {
-            // A delayed cache write must not turn a successful response into a timeout.
             self.analytics_cache.insert(key, &value);
         }
         Ok(value)

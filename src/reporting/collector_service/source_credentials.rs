@@ -54,33 +54,40 @@ impl ReportCollectorConfig {
             "advertising uses a separate credential binding"
         );
         let (account, directory) = self.source_account(claim)?;
-        // Scope/lease validation precedes cache access. Reusing the client
-        // preserves HTTP/2 connection pools, rate limiters, and AnalyticsCache
-        // across page quanta; there are at most 64 policy accounts.
-        let mut clients = self
-            .seller_source_clients
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Seller source cache unavailable"))?;
-        if let Some(client) = clients.get(claim.account_id()) {
-            return Ok(client.clone());
-        }
         let binding = account
             .ozon
             .as_ref()
             .context("Ozon Seller binding unavailable")?;
         let mut lookup = |name: &str| directory.read(name);
-        let credentials = StoreCredentials {
-            client_id: required_secret(&mut lookup, &binding.client_id_env, "Seller source")?,
-            api_key: required_secret(&mut lookup, &binding.api_key_env, "Seller source")?,
-        };
+        let client_id = required_secret(&mut lookup, &binding.client_id_env, "Seller source")?;
+        let api_key = required_secret(&mut lookup, &binding.api_key_env, "Seller source")?;
+        let fingerprint =
+            credential_sha256(&zeroize::Zeroizing::new(format!("{client_id}\0{api_key}")));
+        // Scope/lease and disk credential fingerprint validation precede cache
+        // hits. Reusing the client preserves HTTP/2 pools, rate limiters, and
+        // AnalyticsCache across page quanta while failing closed on deletion or
+        // rotation of the on-disk secrets.
+        let mut clients = self
+            .seller_source_clients
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Seller source cache unavailable"))?;
+        if let Some((cached_fp, client, store_id)) = clients.get(claim.account_id())
+            && cached_fp == &fingerprint
+        {
+            return Ok((client.clone(), store_id.clone()));
+        }
+        let credentials = StoreCredentials { client_id, api_key };
         let client = OzonClient::new_with_https_proxy(
             OZON_SELLER_API_BASE_URL,
             REPORT_REQUEST_TIMEOUT,
             BTreeMap::from([(binding.store_id.clone(), credentials)]),
             REPORT_EGRESS_PROXY,
         )?;
-        let result = (client, binding.store_id.clone());
-        clients.insert(claim.account_id().to_owned(), result.clone());
+        let result = (client.clone(), binding.store_id.clone());
+        clients.insert(
+            claim.account_id().to_owned(),
+            (fingerprint, client, binding.store_id.clone()),
+        );
         drop(clients);
         Ok(result)
     }

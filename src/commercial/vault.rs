@@ -36,14 +36,18 @@ pub(super) struct SlotSpec {
     aad: Box<str>,
 }
 
-/// Only a Vault<File> has the exclusive writer lease. A snapshot can only read.
-pub(super) struct Vault<Lease = File> {
+pub(super) struct WriterLease {
+    _lock: File,
+    dir_fd: File,
+}
+
+/// Only a `Vault<WriterLease>` has the exclusive writer lease. A snapshot can only read.
+pub(super) struct Vault<Lease = WriterLease> {
     tenant: String,
     dir: PathBuf,
-    dir_fd: File,
     keys: Vec<LessSafeKey>,
     token_generation: AtomicU64,
-    _lease: Lease,
+    lease: Lease,
 }
 fn private(path: &Path, directory: bool) -> Result<fs::Metadata> {
     let metadata = fs::symlink_metadata(path)?;
@@ -103,14 +107,12 @@ impl<Lease> Vault<Lease> {
             keys.push(LessSafeKey::new(key));
         }
         ensure!((1..=4).contains(&keys.len()), "expected one to four keys");
-        let dir_fd = File::open(dir)?;
         Ok(Self {
             tenant: tenant.to_owned(),
             dir: dir.to_owned(),
-            dir_fd,
             keys,
             token_generation: AtomicU64::new(1),
-            _lease: lease,
+            lease,
         })
     }
     fn aad(&self, name: &str) -> String {
@@ -232,7 +234,17 @@ impl Vault {
             .mode(0o600)
             .open(location.dir.join("worker.lock"))?;
         match lease.try_lock() {
-            Ok(()) => Self::with_lease(location, lease).map(Some),
+            Ok(()) => {
+                let dir_fd = File::open(location.dir)?;
+                Self::with_lease(
+                    location,
+                    WriterLease {
+                        _lock: lease,
+                        dir_fd,
+                    },
+                )
+                .map(Some)
+            }
             Err(fs::TryLockError::WouldBlock) => Ok(None),
             Err(fs::TryLockError::Error(err)) => Err(err.into()),
         }
@@ -256,8 +268,11 @@ impl Vault {
         spec: &SlotSpec,
         buf: &mut Zeroizing<Vec<u8>>,
     ) -> Result<()> {
-        self.seal_in_place(&spec.name, &spec.path, &spec.aad, buf, false)
-            .map(drop)
+        let res = self
+            .seal_in_place(&spec.name, &spec.path, &spec.aad, buf, false)
+            .map(drop);
+        self.token_generation.fetch_add(1, Ordering::AcqRel);
+        res
     }
 
     fn seal_in_place(
@@ -308,7 +323,7 @@ impl Vault {
             file.write_all(buf)?;
             file.sync_all()?;
             fs::rename(&temp, target)?;
-            self.dir_fd.sync_all()?;
+            self.lease.dir_fd.sync_all()?;
             Ok(())
         })();
         if result.is_err() {
@@ -329,7 +344,7 @@ impl Vault {
         let res = match fs::remove_file(self.dir.join(Self::name(slot))) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
-            Ok(()) => Ok(self.dir_fd.sync_all()?),
+            Ok(()) => Ok(self.lease.dir_fd.sync_all()?),
         };
         self.token_generation.fetch_add(1, Ordering::AcqRel);
         res
