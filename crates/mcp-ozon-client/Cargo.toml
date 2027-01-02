@@ -10,6 +10,7 @@ workspace = true
 
 [features]
 test-support = []
+allocation-profiling = []
 
 [dependencies]
 base64 = "0.23"
@@ -35,6 +36,7 @@ tokio = { version = "1", features = ["rt", "sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]
+allocation-counter.workspace = true
 mcp-transport = { version = "=0.1.0", path = "../mcp-transport", features = ["test-support"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
 tracing-subscriber = "0.3"

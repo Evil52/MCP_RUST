@@ -47,7 +47,7 @@ tempfile.workspace = true
 mcp-wb-client = { version = "=0.2.1", path = "../mcp-wb-client", features = ["test-support"] }
 mcp-ozon-client = { version = "=0.2.1", path = "../mcp-ozon-client", features = ["test-support"] }
 mcp-transport = { version = "=0.1.0", path = "../mcp-transport", features = ["test-support"] }
-allocation-counter = "0.8.1"
+allocation-counter.workspace = true
 flate2 = "1"
 # Paused/advanced clocks exist only for tests; production builds keep tokio's
 # plain clock path.

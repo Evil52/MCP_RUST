@@ -10,6 +10,7 @@ workspace = true
 
 [features]
 test-support = []
+allocation-profiling = []
 
 [dependencies]
 base64 = "0.23"
@@ -24,6 +25,7 @@ tokio-postgres = "0.7"
 tracing = "0.1"
 
 [dev-dependencies]
+allocation-counter.workspace = true
 axum = "0.8"
 http-body = "1"
 tokio = { version = "1", features = ["macros", "rt", "test-util"] }
