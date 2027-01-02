@@ -251,6 +251,30 @@ fn wait_for_listener(worker: &mut Worker, addr: SocketAddr) -> TcpStream {
 }
 
 #[test]
+fn worker_and_standby_reject_legacy_rates_before_binding() {
+    let (mut t, addr, _) = provision_worker();
+    // Keep an old worker from hanging this test if it reaches bind.
+    let _occupied = TcpListener::bind(addr).unwrap();
+    t.cfg["billing"]["rates"]["wb:analytics:/api/v2/nm-report/downloads"] =
+        json!({"units_per_request": 1, "kopecks_per_unit": 0});
+    for args in [&[][..], &["--standby"][..]] {
+        let output = t.server().args(args).output().unwrap();
+        assert!(!output.status.success());
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        for method in ["GET", "POST"] {
+            assert!(
+                diagnostic.contains(&format!(
+                    "wb:analytics:{method}:/api/v2/nm-report/downloads"
+                )),
+                "missing rate migration advice for {args:?}"
+            );
+        }
+        t.run(&["rewrap"], true);
+        t.run(&["usage"], true);
+    }
+}
+
+#[test]
 fn malformed_standby_never_falls_back_to_on_premise() {
     let temp = Temp::new();
     for args in [["--standby", "extra"], ["extra", "--standby"]] {
@@ -313,6 +337,39 @@ fn terminate(worker: &mut Worker) {
         }
         assert!(start.elapsed() < Duration::from_secs(5), "SIGTERM timeout");
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn worker_emits_filtered_json_lifecycle_events_without_credentials() {
+    let (t, addr, token) = provision_worker();
+    for (filter, emits_info) in [("mcp_ozon=info", true), ("warn", false)] {
+        let log = t.root.join("worker.log");
+        let mut worker = Worker(
+            t.server()
+                .env("RUST_LOG", filter)
+                .env("MCP_LOG_FORMAT", "json")
+                .stderr(fs::File::create(&log).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        drop(wait_for_listener(&mut worker, addr));
+        terminate(&mut worker);
+        let records = fs::read_to_string(log).unwrap();
+        assert!(!records.contains(&token));
+        let events: Vec<Value> = records
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for event in ["http_started", "http_stopped"] {
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|entry| entry["level"] == "INFO" && entry["fields"]["event"] == event),
+                emits_info,
+                "{event}"
+            );
+        }
     }
 }
 
@@ -430,4 +487,52 @@ fn wb_only_worker_refuses_unauthenticated_http_and_respects_stop() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("tenant disabled"));
     t.run(&["revoke-wb", "north_wb"], true);
+}
+
+#[test]
+fn offline_tenant_restore_checks_the_registry_usage_and_readiness_before_traffic() {
+    let (source, addr, _) = provision_worker();
+    let before: Value = serde_json::from_slice(&source.run(&["usage"], true).stdout).unwrap();
+    let mut restored = Temp::new();
+    let read =
+        |name| serde_json::from_slice::<Value>(&fs::read(source.root.join(name)).unwrap()).unwrap();
+    let mut profile = read("tenant.json");
+    for key in ["key_file", "state_dir", "registry"] {
+        profile[key] = restored.cfg[key].take();
+    }
+    restored.cfg = profile;
+    restored.access = read("access.json");
+    for entry in fs::read_dir(source.root.join("north")).unwrap() {
+        let file = entry.unwrap();
+        fs::copy(
+            file.path(),
+            restored.root.join("north").join(file.file_name()),
+        )
+        .unwrap();
+    }
+    let separate_key = fs::read(source.root.join("key")).unwrap();
+    drop(source);
+    restored.run(&["check"], true);
+    restored.write_secret("key", &STANDARD.encode([3u8; 32]));
+    restored.run(&["usage"], false);
+    restored.write_secret("key", std::str::from_utf8(&separate_key).unwrap());
+    let after: Value = serde_json::from_slice(&restored.run(&["usage"], true).stdout).unwrap();
+    assert_eq!(after["reservations"], before["reservations"]);
+    assert_eq!(after["monthly"], before["monthly"]);
+    let mut worker = Worker(restored.server().spawn().unwrap());
+    let mut stream = wait_for_listener(&mut worker, addr);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    write!(
+        stream,
+        "GET /readyz HTTP/1.1\r\nHost: north.example.org\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert_probe_status(&response, StatusCode::OK);
+    restored.run(&["rewrap"], false);
+    terminate(&mut worker);
+    restored.run(&["rewrap"], true);
 }

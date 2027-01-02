@@ -19,6 +19,7 @@ use crate::{
 };
 
 use authorization::ControlIdentity;
+mod assembly;
 mod authorization;
 mod campaign;
 mod contract;
@@ -178,11 +179,18 @@ impl ControlMcp {
         self.authenticator.as_ref()
     }
 
-    /// Verifies the hot-reloaded registry and, when enabled, the durable plan
-    /// store. The WB read/write APIs are deliberately outside readiness.
+    /// Verifies the hot-reloaded registry, configured shared quota and durable
+    /// plan stores without making requests to either marketplace.
     pub(crate) async fn readiness(&self) -> Result<(), ()> {
         if let Err(error) = self.registry.load_async().await {
             tracing::warn!(%error, "Control readiness failed: access registry is invalid");
+            return Err(());
+        }
+        if let Err(error) = crate::marketplace_quota::SharedQuota::from_env()
+            .preflight()
+            .await
+        {
+            tracing::warn!(%error, "Control readiness failed: shared quota is unavailable");
             return Err(());
         }
         if let Some(services) = &self.wb

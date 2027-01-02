@@ -108,7 +108,8 @@ struct AccessTokenClaims {
 
 #[derive(Debug, Clone)]
 pub struct JwtAuthenticator {
-    config: JwtConfig,
+    config: Arc<JwtConfig>,
+    validation: Arc<Validation>,
     registry: RegistrySource,
     client: reqwest::Client,
     cache: Arc<RwLock<JwksCacheState>>,
@@ -128,7 +129,8 @@ impl JwtAuthenticator {
             .no_proxy()
             .build()?;
         Ok(Self {
-            config,
+            validation: Arc::new(jwks::validation(&config)),
+            config: Arc::new(config),
             registry,
             client,
             cache: Arc::new(RwLock::new(JwksCacheState::default())),
@@ -229,17 +231,7 @@ impl JwtAuthenticator {
         }
         let kid = header.kid.ok_or(JwtAuthenticationFailure::InvalidToken)?;
         let key = self.decoding_key(&kid).await?;
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_issuer(&[self.config.issuer.as_str()]);
-        validation.set_audience(&[self.config.audience.as_str()]);
-        validation.validate_exp = true;
-        validation.validate_nbf = true;
-        validation.leeway = JWT_CLOCK_SKEW_LEEWAY_SECONDS;
-        validation.required_spec_claims = ["exp", "iss", "aud", "sub"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let claims = decode::<AccessTokenClaims>(token, &key, &validation)
+        let claims = decode::<AccessTokenClaims>(token, &key, &self.validation)
             .map_err(|error| match error.kind() {
                 JwtErrorKind::ExpiredSignature => JwtAuthenticationFailure::ExpiredToken,
                 JwtErrorKind::InvalidAudience => JwtAuthenticationFailure::WrongAudience,
@@ -277,6 +269,7 @@ pub struct ProtectedResourceMetadata {
 
 #[cfg(test)]
 mod tests {
+    mod key_lifetime;
     mod scheme;
     mod session;
 
@@ -1015,33 +1008,6 @@ mod tests {
             .await
             .unwrap_err(),
             JwtAuthenticationFailure::VerifierUnavailable
-        );
-
-        assert!(requests.recv_timeout(Duration::from_secs(1)).is_ok());
-        assert!(requests.recv_timeout(Duration::from_secs(1)).is_ok());
-        assert!(requests.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn fresh_unknown_kid_refreshes_once_for_normal_key_rotation() {
-        const ROTATED_KID: &str = "rotated-test-key";
-        let (base_url, requests) =
-            mock_http(vec![(200, jwks()), (200, jwks_with_kid(ROTATED_KID))]);
-        let auth = JwtAuthenticator::new(config(base_url), registry()).unwrap();
-
-        assert_eq!(
-            auth.authenticate(&bearer(&token(Some(KID), "ozonofk-mcp", "admin")))
-                .await
-                .unwrap()
-                .actor_id,
-            "admin"
-        );
-        assert_eq!(
-            auth.authenticate(&bearer(&token(Some(ROTATED_KID), "ozonofk-mcp", "admin")))
-                .await
-                .unwrap()
-                .actor_id,
-            "admin"
         );
 
         assert!(requests.recv_timeout(Duration::from_secs(1)).is_ok());

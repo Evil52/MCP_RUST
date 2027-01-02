@@ -38,6 +38,12 @@ fn sandbox_host(endpoint: &EndpointPolicy) -> Result<&'static str, WbError> {
 }
 
 impl Policy {
+    pub(in crate::wb) fn can_probe_finance(&self) -> bool {
+        self.tier == Tier::Personal
+            && self.mask & category(ApiHost::Finance) != 0
+            && self.check_time().is_ok()
+    }
+
     fn check_time(&self) -> Result<(), WbError> {
         if self.expires_at <= Utc::now().timestamp() {
             return Err(invalid());

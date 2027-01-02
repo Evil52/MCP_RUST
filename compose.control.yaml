@@ -19,7 +19,8 @@ services:
       CONTROL_MCP_POLICY: /etc/mcp-ozon/control-policy.json
       CONTROL_MCP_MAX_SESSIONS: "64"
       CONTROL_MCP_SESSION_IDLE_TIMEOUT_SECONDS: "120"
-      RUST_LOG: mcp_ozon::control=info,rmcp=info
+      MCP_LOG_FORMAT: json
+      RUST_LOG: "warn,mcp_ozon=info"
     networks:
       - control_isolated
       - control_ingress_internal

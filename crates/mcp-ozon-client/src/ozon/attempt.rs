@@ -4,11 +4,11 @@
 use super::{
     ANALYTICS_DATA_PATH, AnalyticsPacingMode, AttemptFailure, AttemptInput, Duration, Instant,
     OzonClient, OzonError, OzonErrorKind, RETRY_POLICY, RateLimiter, RequestTrace, RetryOwner,
-    StatusCode, StoreCredentials, StoreId, TokioInstant, Utc, Value, analytics_queued_retry_plan,
+    StatusCode, StoreCredentials, StoreId, Utc, Value, analytics_queued_retry_plan,
     classify_http_error, classify_transport_error, decode_response,
     is_read_only_get_endpoint_allowed, is_retriable_transport, parse_retry_after, policy, quota,
-    read_bounded_diagnostic_body, retry_delay, retry_plan, safe_request_id, shared_retry_cooldown,
-    trace_response, trace_transport_failure,
+    read_bounded_diagnostic_body, retry_delay, retry_plan, safe_request_id, trace_response,
+    trace_transport_failure,
 };
 
 impl OzonClient {
@@ -28,7 +28,7 @@ impl OzonClient {
         if !self.is_get_endpoint_allowed(path) {
             return Err(OzonError::EndpointNotAllowed(path.to_owned()));
         }
-        let deadline = TokioInstant::now() + self.request_deadline;
+        let deadline = Instant::now() + self.request_deadline;
         self.request_within_deadline(store, path, None, deadline, AnalyticsPacingMode::FailFast)
             .await
     }
@@ -77,7 +77,7 @@ impl OzonClient {
             )
         };
         let (_permits, slot) = self
-            .acquire_request_permits(limiter, path, queue_analytics)
+            .acquire_request_permits(limiter, path, queue_analytics, retry_owner)
             .await
             .map_err(AttemptFailure::terminal)?;
         let charge = self.budget.charge("ozon", store.0.as_str(), path);
@@ -120,15 +120,6 @@ impl OzonClient {
         } else {
             None
         };
-
-        if path != ANALYTICS_DATA_PATH
-            && let Some(delay) = shared_retry_cooldown(status, retry_after)
-        {
-            // Install a vendor-directed cooldown before `_permits` is
-            // released, closing the window in which a same-Client-Id sibling
-            // could leave during Retry-After.
-            limiter.extend_cooldown(delay).await;
-        }
 
         if let Some((delay, kind)) = planned_retry {
             trace_response(&request_trace, status, request_id.as_deref(), true, kind);
@@ -220,7 +211,19 @@ impl OzonClient {
             // uncapped vendor delay is still returned and passed to shared quota.
             *next = (*next).max(Instant::now() + delay.min(Duration::from_hours(24)));
         }
-        if let Some(delay) = quota::response_cooldown(status, vendor_retry_after, local_cooldown) {
+        let cooldown = quota::response_cooldown(status, vendor_retry_after, local_cooldown);
+        // A vendor embargo applies to aliases even when the current request
+        // cannot retry it. Publish locally before fallible database work.
+        if path != ANALYTICS_DATA_PATH
+            && !policy::is_search_path(path)
+            && super::is_retriable(status)
+            && let Some(delay) = cooldown.or(vendor_retry_after)
+        {
+            limiter
+                .extend_cooldown(delay.min(Duration::from_hours(24)))
+                .await;
+        }
+        if let Some(delay) = cooldown {
             self.defer_shared_request(&credentials.client_id, path, delay)
                 .await
                 .map_err(AttemptFailure::terminal)?;

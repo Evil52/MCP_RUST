@@ -132,8 +132,11 @@ and remains separate debt. New code still inherits all other denied lints.
 Run workspace tests including PostgreSQL contracts, strict Clippy, rustdoc,
 formatting, the structural gate and shared Docker-builder contract. Require
 95.8% line and 95.5% function coverage for each package and the workspace.
+Keep both thresholds when moving code. Production rollout requires separate
+evidence.
 
-Local CI and GitHub Actions share `scripts/sonar-reports.sh --rust-ci`.
+Local CI and the required `Core library source lines` job share
+`scripts/sonar-reports.sh --rust-ci`.
 Collect profiles once with `cargo llvm-cov --workspace`. Version 0.8.7 accepts
 `--workspace` during collection. Its `report` subcommand selects packages
 via repeated `--package` arguments derived from `cargo metadata --no-deps`.
@@ -142,3 +145,14 @@ Exclude `test_support` and `test_files` from both report types. LCOV retains
 the runtime entrypoints for SonarQube. The LLVM thresholds use the default
 test filters and the existing entrypoint exclusions. Inline tests can still
 contribute to counts.
+
+Before the LLVM reports, `scripts/sonar-lcov-normalize.py` (Python 3.11+)
+merges duplicate LCOV paths and checks the Sonar input separately. It reads
+the child members from `Cargo.toml` and requires 95.8% line coverage in each
+member's `src/` directory, including test modules retained in LCOV. Missing
+or empty member coverage fails the job.
+
+The Semgrep and zizmor jobs validate their SARIF reports and keep the original
+artifacts for inspection even when validation fails. Findings, missing runs,
+failed invocations and error notifications block the gate. Before contacting
+the scanner, the Sonar job rechecks both artifacts from the same workflow run.

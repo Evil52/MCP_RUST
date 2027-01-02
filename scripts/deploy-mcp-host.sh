@@ -123,11 +123,19 @@ prepare_release() {
 }
 
 activate_release() {
+  local readiness
   compose_release "$1" "$2" up --detach --no-build --pull never --wait --wait-timeout 120 || return 1
   curl --fail --silent --show-error --max-time 10 --retry 5 --retry-all-errors \
     "https://$MCP_PUBLIC_HOST/.well-known/oauth-protected-resource" \
     | jq -se --arg resource "https://$MCP_PUBLIC_HOST/mcp" \
-      'length == 1 and .[0].resource == $resource' >/dev/null
+      'length == 1 and .[0].resource == $resource' >/dev/null || return 1
+  # The public route deliberately excludes diagnostics. Probe the running
+  # server from the edge network after the public TLS and metadata checks.
+  readiness="$(compose_release "$1" "$2" exec -T edge wget -T 5 -O - http://server:8787/readyz)" || return 1
+  if [[ "$readiness" != ready ]]; then
+    echo "Unexpected readiness response for $1." >&2
+    return 1
+  fi
 }
 
 recover_release() {

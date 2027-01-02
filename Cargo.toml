@@ -70,7 +70,6 @@ required-features = ["runtime-binaries"]
 [[bin]]
 name = "report-collector"
 path = "src/bin/report-collector.rs"
-test = false
 required-features = ["runtime-binaries"]
 
 [[bin]]
@@ -88,7 +87,6 @@ required-features = ["runtime-binaries"]
 [[bin]]
 name = "finance-collector"
 path = "src/bin/finance-collector.rs"
-test = false
 required-features = ["runtime-binaries"]
 
 [[bin]]
@@ -188,7 +186,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

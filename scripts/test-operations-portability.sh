@@ -17,12 +17,33 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 
 project, temporary = map(Path, sys.argv[1:])
 installer = project / 'scripts/install-operations-agents.sh'
 source = installer.read_text()
+# Only the input checks may run. A missing template stops even an installer
+# that incorrectly accepts the link, before any installation or backup.
+checkout = temporary / 'checkout'
+scripts = checkout / 'scripts'
+monitor = checkout / 'position-monitor'
+scripts.mkdir(parents=True)
+monitor.mkdir()
+for name in (installer.name, 'backup-position-stack.sh', 'verify-position-backup.sh',
+             'check-runtime-health.sh'):
+    shutil.copyfile(project / 'scripts' / name, scripts / name)
+shutil.copyfile(project / 'position-monitor/Dockerfile', monitor / 'Dockerfile')
+contract = monitor / 'quota-contract.sql'
+contract.symlink_to('Dockerfile')
+uname = scripts / 'uname'
+uname.write_text('#!/bin/sh\necho Darwin\n')
+uname.chmod(0o700)
+result = subprocess.run(['bash', str(scripts / installer.name)], capture_output=True,
+                        env={'HOME': str(temporary), 'PATH': f"{scripts}:{os.environ['PATH']}"})
+assert result.returncode == 1 and str(contract).encode() in result.stderr, result.stderr
+
 render_start = source.index('render() {')
 render_end = source.index('\n}\n', render_start) + 3
 render = source[render_start:render_end]

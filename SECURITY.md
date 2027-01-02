@@ -82,7 +82,10 @@ The following properties are treated as release gates:
    negative write-paths, retries, compression limits, and RBAC are covered by local mock tests. No
    live marketplace request is part of CI.
 9. The separate `mcp-ozon-control` process remains disabled and credentialless in base Compose. Its
-   twelve-tool registry contains the Ozon and WB status, scope, plan and reconciliation surfaces.
+   21-tool registry contains twelve Ozon and WB planning, execution and status tools plus nine
+   tools for one WB campaign profile. Do not mount that profile or its credentials in the
+   Ozon planner. It rejects WB account, profile, proxy and promotion credential settings before
+   reading the profile. The server also rejects a mixed configuration before opening stores.
    `wb_promotion_apply_bid_plan` can issue at most one
    `PATCH /api/advert/v1/bids` attempt. Ozon MCP `apply` has no marketplace writer: it only appends an
    approved request to the durable launch outbox. The separate `ozon-campaign-guard` executor owns
@@ -311,7 +314,7 @@ bytes traverse only the dedicated internal proxy network; Control itself has no 
   internal PostgreSQL queue row but has no marketplace egress. History tools require
   finance/admin and current account authorization. Every other Analytics tool has
   `readOnlyHint=true`. This count never includes Control MCP tools.
-- Verify the separate Control MCP registry contains exactly twelve tools:
+- Verify the separate Control MCP registry contains exactly 21 tools. Its twelve original tools are
   `ozon_ads_control_status`, `ozon_ads_control_scope`,
   `ozon_performance_preview_campaign_launch`, `ozon_performance_prepare_campaign_launch`,
   `ozon_performance_approve_campaign_launch`, `ozon_performance_apply_campaign_launch`,
@@ -323,8 +326,16 @@ bytes traverse only the dedicated internal proxy network; Control itself has no 
   reconcile are non-read-only because they persist Control state. Approval must be non-read-only,
   destructive, idempotent and closed-world because it grants execution authority. Both apply tools
   must be non-read-only, destructive and idempotent; Ozon apply is also closed-world because it only
-  enqueues the durable workflow. The combined implementation inventory is 99, but no release check
-  may treat it as one security boundary.
+  enqueues the durable workflow. Check each registry as a separate security boundary.
+- Check the nine [WB campaign tools](docs/ads-control-mcp.md#reusable-wb-campaign-setup)
+  through the authenticated binary assembly. Bind the private profile to a single admin,
+  seller SID and account. Use only profile-owned paths and opaque handles. Prepare, find,
+  preflight, export and reconcile cannot authorize a marketplace write. Create, initial bids,
+  funding and start require both an enabled policy and the process write gate. Verify that
+  either missing gate prevents dispatch, that no credentials appear in errors or logs, and
+  that a lost response leaves the journal available for reconciliation. Before arming the
+  profile, independently review its approval, endpoint allowlist, seller binding, journal
+  ownership and egress. Leave all writes off during automated verification.
 - Verify `ofk_collection_status`, `ofk_data_completeness`, `ofk_metrics_history`,
   `ofk_manager_actions`, `ofk_ozon_sales_analytics`, `ofk_ozon_sales_refresh_status`, and
   `ofk_reports`, `ofk_source_snapshot`, and `ofk_wb_financial_ledger` are internal read-only reporting tools with

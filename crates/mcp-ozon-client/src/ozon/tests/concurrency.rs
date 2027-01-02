@@ -361,6 +361,7 @@ async fn logical_deadline_preserves_the_preceding_upstream_error_and_releases_pe
         OzonError::Server {
             status: StatusCode::SERVICE_UNAVAILABLE,
             request_id: Some(request_id),
+            retry_after: None,
             body,
         } if request_id == "deadline-cause" && body.contains("temporary")
     ));
@@ -436,8 +437,10 @@ async fn retry_reacquire_overload_keeps_the_original_upstream_error() {
         OzonError::Server {
             status: StatusCode::SERVICE_UNAVAILABLE,
             request_id: Some(request_id),
+            retry_after: Some(delay),
             body,
         } if request_id == "causal-request-id" && body.contains("temporary")
+            && *delay == Duration::from_secs(1)
     ));
     assert_eq!(error.kind(), OzonErrorKind::Server);
     assert_eq!(error.request_id(), Some("causal-request-id"));

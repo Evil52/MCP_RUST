@@ -5,6 +5,8 @@ services:
     image: ${MCP_SERVER_IMAGE:?use the server digest from a verified release}
     environment:
       MCP_DEPLOYMENT_MODE: saas
+      MCP_LOG_FORMAT: "${MCP_LOG_FORMAT:-json}"
+      RUST_LOG: "${RUST_LOG:-warn,mcp_ozon=info}"
       MCP_TENANT_CONFIG: /run/mcp-tenant/profile.json
       MCP_HEALTH_PORT: "${MCP_TENANT_PORT:-9881}"
     volumes:

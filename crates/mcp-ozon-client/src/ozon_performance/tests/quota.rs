@@ -147,6 +147,8 @@ async fn check_late_429(quota: Option<SharedQuota>) {
         first_http: Notify,
         second_admit: Notify,
         allow_write: Mutex<mpsc::Receiver<()>>,
+        reversing: Notify,
+        allow_reversal: Mutex<mpsc::Receiver<()>>,
     }
     impl Admission for Probe {
         fn prepare(
@@ -157,6 +159,12 @@ async fn check_late_429(quota: Option<SharedQuota>) {
         ) -> Option<mcp_transport::meter::Reservation> {
             self.admit(market, &account, endpoint).then(|| {
                 mcp_transport::meter::Reservation::reversible(move || {
+                    self.reversing.notify_one();
+                    self.allow_reversal
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(8))
+                        .unwrap();
                     self.reservations.fetch_sub(1, SeqCst);
                     true
                 })
@@ -190,7 +198,9 @@ async fn check_late_429(quota: Option<SharedQuota>) {
             "{}",
         )
     }
+    let local = quota.is_none();
     let (release, rx) = mpsc::channel();
+    let (resume, reversal) = mpsc::channel();
     let probe = Arc::new(Probe {
         calls: AtomicUsize::new(0),
         reservations: AtomicUsize::new(0),
@@ -198,6 +208,8 @@ async fn check_late_429(quota: Option<SharedQuota>) {
         first_http: Notify::new(),
         second_admit: Notify::new(),
         allow_write: Mutex::new(rx),
+        reversing: Notify::new(),
+        allow_reversal: Mutex::new(reversal),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -231,9 +243,31 @@ async fn check_late_429(quota: Option<SharedQuota>) {
                 probe.first_http.notified().await;
                 client.limits(&store).await
             },
+            async {
+                probe.reversing.notified().await;
+                // A definite local veto releases the account and network
+                // capacity before waiting for a slow compensating write.
+                let state = &client.accounts[&store];
+                let available = (
+                    client.global_in_flight.available_permits(),
+                    state.in_flight.available_permits(),
+                );
+                let released = !local
+                    || tokio::time::timeout(Duration::from_secs(1), state.pacing.reserve_write())
+                        .await
+                        .is_ok();
+                resume.send(()).unwrap();
+                if local {
+                    assert_eq!(available, (MAX_GLOBAL_IN_FLIGHT, MAX_IN_FLIGHT_PER_CLIENT));
+                    assert!(
+                        released,
+                        "a refused read must not hold the departure slot during reversal"
+                    );
+                }
+            },
         )
     };
-    let (a, b) = tokio::time::timeout(Duration::from_secs(14), scenario)
+    let (a, b, ()) = tokio::time::timeout(Duration::from_secs(14), scenario)
         .await
         .unwrap();
     server.abort();

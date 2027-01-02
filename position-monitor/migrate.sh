@@ -148,6 +148,9 @@ if [ "$mode" = "--baseline-current" ]; then
   fi
   create_ledger
   refuse_unknown_migrations
+  # Construct the complete manifest before submitting any inserts. Keep the
+  # empty ledger as the stop signal for the normal migrator on interruption.
+  manifest=""
   for file in $migrations; do
     path="$migration_dir/$file"
     if [ ! -f "$path" ] || [ -L "$path" ]; then
@@ -155,29 +158,33 @@ if [ "$mode" = "--baseline-current" ]; then
       exit 1
     fi
     checksum="$(sha256sum "$path" | awk '{ print $1 }')"
-    psql_admin --set migration_id="$file" --set checksum="$checksum" <<'SQL'
+    printf '%s' "$checksum" | grep -Eq '^[0-9a-f]{64}$' || exit 1
+    manifest="${manifest}${manifest:+,}('$file','$checksum')"
+  done
+  psql_admin --set manifest="$manifest" <<'SQL'
 BEGIN;
 SELECT pg_advisory_xact_lock(731928461017004201);
+CREATE TEMP TABLE baseline (migration_id text PRIMARY KEY, sha256 text) ON COMMIT DROP;
+INSERT INTO baseline VALUES :manifest;
 INSERT INTO mcp_runtime.schema_migrations (
     migration_id, sha256, state, started_at, applied_at
-) VALUES (
-    :'migration_id', :'checksum', 'applied', clock_timestamp(), clock_timestamp()
 )
+SELECT migration_id, sha256, 'applied', clock_timestamp(), clock_timestamp()
+FROM baseline ORDER BY migration_id
 ON CONFLICT (migration_id) DO NOTHING;
-SELECT EXISTS (
-    SELECT 1 FROM mcp_runtime.schema_migrations
-    WHERE migration_id = :'migration_id'
-      AND sha256 = :'checksum'
-      AND state = 'applied'
-) AS ledger_entry_valid \gset
-\if :ledger_entry_valid
-\else
-  \echo 'migration baseline conflicts with existing ledger'
-  \quit 1
-\endif
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT FROM baseline AS expected
+        FULL JOIN mcp_runtime.schema_migrations AS actual USING (migration_id)
+        WHERE actual.sha256::text IS DISTINCT FROM expected.sha256
+           OR actual.state IS DISTINCT FROM 'applied'
+    ) THEN
+        RAISE EXCEPTION 'migration baseline conflicts with existing ledger';
+    END IF;
+END $$;
 COMMIT;
 SQL
-  done
   "$migration_dir/003_roles.sh"
   echo "migration ledger baselined at $latest_migration"
   exit 0
@@ -196,6 +203,24 @@ if [ "$known_schema_exists" = "t" ]; then
   if [ "$ledger_count" = "0" ]; then
     echo "existing schema has an empty migration ledger; complete the reviewed baseline" >&2
     echo "  migrate-position-db --baseline-current" >&2
+    exit 1
+  fi
+  # Older baselines committed each row separately. Objects introduced by
+  # later migrations must never precede their own ledger entry. An existing
+  # "applying" marker still follows the normal reconciliation path below.
+  ahead_of_ledger="$(psql_admin --tuples-only --no-align --command "
+    SELECT EXISTS (
+      SELECT FROM (VALUES
+        ('032_marketplace_shared_quotas.sql', to_regclass('marketplace_quota.departures') IS NOT NULL),
+        ('060_marketplace_quota_holds.sql', to_regprocedure('marketplace_quota.try_hold(text)') IS NOT NULL),
+        ('061_marketplace_quota_probes.sql', to_regprocedure('marketplace_quota.confirm_probe(text,text)') IS NOT NULL)
+      ) AS installed(migration_id, present)
+      WHERE present AND NOT EXISTS (
+        SELECT FROM mcp_runtime.schema_migrations m WHERE m.migration_id = installed.migration_id
+      )
+    )")"
+  if [ "$ahead_of_ledger" = "t" ]; then
+    echo "existing quota schema has an incomplete migration ledger; reconcile the baseline with its original image" >&2
     exit 1
   fi
 fi

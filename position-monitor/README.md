@@ -336,7 +336,7 @@ The image verifies the migration ledger in `mcp_runtime.schema_migrations`.
 Checksums, interrupted migrations and newer unknown migrations block startup.
 Use the normal migrator for an existing ledger. Follow the
 [coordinated database and WB Control upgrade](../docs/marketplace-shared-quotas.md#upgrade-and-rollback)
-for migration 060. Keep all clients paused until both checks pass.
+for migrations 060 and 061. Keep all clients paused until both checks pass.
 
 For an installation that predates the ledger, first confirm the recovery
 point and identify the exact schema revision. Only a matching ledger-capable
@@ -345,6 +345,14 @@ the image's migration checksums without replaying migration SQL files and
 then runs `003_roles.sh` to reconcile roles. If the deployed schema cannot be
 matched, stop and review the recovery plan. Do not mark
 pending migrations applied or edit the ledger by hand.
+
+The current baseline checks and inserts the complete manifest in one
+transaction. An interrupted insert leaves the original ledger unchanged.
+An empty ledger on an existing schema or installed quota objects ahead of
+their ledger entries block automatic migration. After checking the schema
+and backup, rerun the baseline with its matching image. Existing entries
+must match the checksum and be in the applied state. An interrupted older
+baseline can leave a committed prefix. Reconcile it before upgrading.
 
 The authenticated database healthcheck compares the exact migration ids and
 SHA-256 checksums against the SQL files packaged in its image. Missing, extra,

@@ -398,9 +398,20 @@ impl WbClient {
         quota_key: Option<&QuotaKey>,
     ) -> Result<AttemptOutcome, WbError> {
         let status = response.status();
-        let shared_cooldown = vendor_quota_cooldown(response.headers(), status);
         let request_id = extract_request_id(response.headers());
         let retry_after = parse_retry_delay(response.headers(), Utc::now());
+        // A successful Finance probe can carry an explicit Retry-After.
+        // Persist it before replacing the longer provisional interval.
+        let shared_cooldown = if context.request_class == RequestClass::FinanceReport
+            && status.is_success()
+            && response.headers().contains_key(RETRY_AFTER)
+        {
+            retry_after.duration()
+        } else {
+            vendor_quota_cooldown(response.headers(), status)
+        };
+        let finance_cooldown =
+            shared_cooldown.filter(|_| context.request_class == RequestClass::FinanceReport);
         let planned_retry = context
             .request_class
             .allows_automatic_retry()
@@ -415,14 +426,17 @@ impl WbClient {
                 .chain(cooldowns.shared_inventory)
                 .max(),
         ) {
-            self.shared_quota
-                .defer(key, delay)
-                .await
-                .map_err(read_quota_error)?;
+            if context.request_class == RequestClass::FinanceReport {
+                self.shared_quota.defer_probe(key, delay).await
+            } else {
+                self.shared_quota.defer(key, delay).await
+            }
+            .map_err(read_quota_error)?;
         }
         if let Some(delay) = planned_retry
             .into_iter()
             .chain(cooldowns.vendor)
+            .chain(finance_cooldown)
             .chain(cooldowns.inventory)
             .max()
         {

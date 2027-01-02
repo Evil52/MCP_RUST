@@ -8,6 +8,7 @@ COPY --chmod=0644 initdb/*.sql /opt/mcp-ozon/migrations/
 COPY --chmod=0755 initdb/003_roles.sh /opt/mcp-ozon/migrations/003_roles.sh
 COPY --chmod=0755 migrate.sh /usr/local/bin/migrate-position-db
 COPY --chmod=0755 migrate.sh /docker-entrypoint-initdb.d/001_migrate.sh
+COPY --chmod=0644 quota-contract.sql /opt/mcp-ozon/quota-contract.sql
 COPY --chmod=0755 healthcheck.sh /usr/local/bin/position-db-healthcheck
 
 # This image always runs as postgres, so the root-only privilege-drop helper is

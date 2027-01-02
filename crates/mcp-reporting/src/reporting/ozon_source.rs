@@ -237,22 +237,20 @@ where
                 attempt += 1;
                 tokio::time::sleep(OVERLOAD_RETRY_DELAY).await;
             }
-            Err(OzonReportSourceError::Upstream(kind)) => {
-                return Err(report_upstream_failure(path, kind));
+            Err(
+                error @ (OzonReportSourceError::Upstream(_)
+                | OzonReportSourceError::ServerRetryAfter { .. }),
+            ) => {
+                tracing::warn!(
+                    endpoint = path,
+                    error_code = error.code(),
+                    "Ozon daily-report request failed"
+                );
+                return Err(error);
             }
             Err(error) => return Err(error),
         }
     }
-}
-
-fn report_upstream_failure(path: &'static str, kind: OzonErrorKind) -> OzonReportSourceError {
-    let error_code = kind.code();
-    tracing::warn!(
-        endpoint = path,
-        error_code,
-        "Ozon daily-report request failed"
-    );
-    OzonReportSourceError::Upstream(kind)
 }
 
 pub struct OzonReportSource<T> {

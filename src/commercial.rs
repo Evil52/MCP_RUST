@@ -196,7 +196,7 @@ impl Profile {
                 o.scopes.clone(),
             )?;
         }
-        cfg.registry.tenant_stop = Some(self.state_dir.join("DISABLED"));
+        cfg.registry.tenant_stop = Some(self.state_dir.join("DISABLED").into());
         Ok((cfg, registry))
     }
     fn location(&self) -> vault::Location<'_> {
@@ -298,6 +298,7 @@ pub async fn start_standby() -> Result<(AppConfig, OzonMcp)> {
     let target = read_profile()?;
     target.validate()?;
     target.require_live()?;
+    target.billing.check_report_rates()?;
     let mut announced = false;
     loop {
         if let Some(vault) = Vault::try_open(target.location())? {
@@ -325,6 +326,7 @@ async fn start_worker(
 ) -> Result<(AppConfig, OzonMcp)> {
     let (cfg, registry) = profile.runtime()?;
     profile.require_live()?;
+    profile.billing.check_report_rates()?;
     ensure!(
         [
             "MCP_REPORTING_DATABASE_URL",
@@ -353,7 +355,7 @@ async fn start_worker(
     let grants = profile.grants(&registry, &vault)?;
     let access = profile.wb_access(&registry, &vault)?;
     let accounts = allowed_accounts(&registry);
-    // Both clients share a single refresh lock and token cache per store.
+    // Both clients share the same grant and refresh lock per store.
     let performance_grants = grants
         .iter()
         .filter(|(store, _)| {

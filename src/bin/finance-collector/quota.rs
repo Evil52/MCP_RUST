@@ -41,12 +41,19 @@ pub(super) struct LegacySuccessReceipt {
     evidence_ref: String,
 }
 
+fn deadline(now: DateTime<Utc>, seconds: u64) -> Result<DateTime<Utc>> {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(Duration::try_seconds)
+        .and_then(|delay| now.checked_add_signed(delay))
+        .ok_or_else(|| anyhow::anyhow!("quota pause exceeds the supported bound"))
+}
+
 impl Quota {
     pub(super) fn validate(&self) -> Result<()> {
-        ensure!(
-            self.next_allowed_at.is_some(),
-            "financial quota journal is incomplete"
-        );
+        let next = self
+            .next_allowed_at
+            .ok_or_else(|| anyhow::anyhow!("financial quota journal is incomplete"))?;
         match self.version {
             0 => ensure!(
                 self.last_attempt_at.is_none()
@@ -66,24 +73,27 @@ impl Quota {
                         CONSERVATIVE
                     })
                     .ok_or_else(|| anyhow::anyhow!("quota time is outside supported range"))?;
-                ensure!(
-                    self.next_allowed_at.is_some_and(|next| next >= minimum)
-                        && self.retry_after_until.is_none_or(|until| self
-                            .next_allowed_at
-                            .is_some_and(|next| next >= until))
-                        && self
-                            .personal_key_fingerprint
-                            .as_deref()
-                            .is_none_or(valid_digest)
-                        && self
-                            .legacy_receipt_sha256
-                            .as_deref()
-                            .is_none_or(valid_digest),
-                    "financial quota journal is invalid"
-                );
+                ensure!(next >= minimum, "financial quota interval is invalid");
             }
+            // A local refusal before HTTP is a deadline without a departure.
+            3 => ensure!(
+                self.last_attempt_at.is_none(),
+                "deferred quota contains an attempt"
+            ),
             _ => anyhow::bail!("unsupported financial quota journal version"),
         }
+        ensure!(
+            self.retry_after_until.is_none_or(|until| next >= until)
+                && self
+                    .personal_key_fingerprint
+                    .as_deref()
+                    .is_none_or(valid_digest)
+                && self
+                    .legacy_receipt_sha256
+                    .as_deref()
+                    .is_none_or(valid_digest),
+            "financial quota journal is invalid"
+        );
         Ok(())
     }
 
@@ -105,12 +115,20 @@ impl Quota {
         Ok(true)
     }
 
-    pub(super) fn confirm(&mut self, key: &str, attempted_at: DateTime<Utc>) -> Result<()> {
+    pub(super) fn confirm(
+        &mut self,
+        key: &str,
+        attempted_at: DateTime<Utc>,
+        confirmed_at: DateTime<Utc>,
+    ) -> Result<()> {
         ensure!(
             valid_digest(key) && self.version == 2 && self.last_attempt_at == Some(attempted_at),
             "personal confirmation has no matching reserved request"
         );
-        let next = attempted_at
+        // Shared WB quota starts the minute at the successful response. Never
+        // move the local deadline backwards on a wall clock correction.
+        let next = confirmed_at
+            .max(attempted_at)
             .checked_add_signed(PERSONAL)
             .ok_or_else(|| anyhow::anyhow!("quota time is outside supported range"))?;
         self.personal_key_fingerprint = Some(key.to_owned());
@@ -118,15 +136,25 @@ impl Quota {
         Ok(())
     }
 
+    pub(super) fn defer_unsent(
+        &mut self,
+        attempted_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+        seconds: u64,
+    ) -> Result<()> {
+        ensure!(
+            self.version == 2 && self.last_attempt_at == Some(attempted_at),
+            "local deferral has no matching reserved request"
+        );
+        let until = deadline(now.max(attempted_at), seconds)?;
+        self.version = 3;
+        self.last_attempt_at = None;
+        self.next_allowed_at = Some(self.retry_after_until.map_or(until, |old| old.max(until)));
+        Ok(())
+    }
+
     pub(super) fn postpone(&mut self, now: DateTime<Utc>, seconds: u64) -> Result<()> {
-        let delay = Duration::try_seconds(
-            i64::try_from(seconds)
-                .map_err(|_| anyhow::anyhow!("upstream pause exceeds the supported bound"))?,
-        )
-        .ok_or_else(|| anyhow::anyhow!("upstream pause exceeds the supported bound"))?;
-        let until = now
-            .checked_add_signed(delay)
-            .ok_or_else(|| anyhow::anyhow!("upstream pause exceeds the supported bound"))?;
+        let until = deadline(now, seconds)?;
         let last = if self.version == 0 {
             Some(now)
         } else {
@@ -192,7 +220,7 @@ impl Quota {
         self.version = 2;
         self.last_attempt_at = Some(receipt.request_started_at);
         self.legacy_receipt_sha256 = Some(receipt_hash);
-        self.confirm(key, receipt.request_started_at)
+        self.confirm(key, receipt.request_started_at, receipt.request_started_at)
     }
 }
 

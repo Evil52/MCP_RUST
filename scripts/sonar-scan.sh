@@ -44,20 +44,6 @@ bearer_http_status() {
       "$url"
 }
 
-load_sonar_env
-
-SONAR_HOST_URL="${SONAR_HOST_URL:-http://127.0.0.1:9000}"
-local_stack=false
-
-if [[ "$SONAR_HOST_URL" == "http://127.0.0.1:9000" ]] \
-  || [[ "$SONAR_HOST_URL" == "http://localhost:9000" ]]; then
-  local_stack=true
-  "$project_root/scripts/sonar-up.sh"
-  if [[ "$sonar_token_source" == ".sonar.env" || -z "${SONAR_TOKEN:-}" ]]; then
-    load_sonar_env true
-  fi
-fi
-
 reports=(test-executions.xml lcov.info clippy.json python-coverage.xml
   shellcheck-issues.json zizmor.sarif semgrep.sarif)
 for report in "${reports[@]}"; do
@@ -75,6 +61,41 @@ if ! grep -q '^SF:src/' "$project_root/target/sonar/lcov.info" \
   || ! grep -q '<testCase ' "$project_root/target/sonar/test-executions.xml"; then
   echo "Sonar reports lack Rust source coverage or test results." >&2
   exit 1
+fi
+
+# Both SARIF producers can return success when they report findings. Validate
+# their artifacts here so diagnostics survive in CI even when this gate fails.
+for report in semgrep.sarif zizmor.sarif; do
+  if ! jq -se --arg tool "${report%.sarif}" '
+    length == 1 and (.[0] |
+      .version == "2.1.0" and (.runs | type == "array" and length > 0) and
+      all(.runs[];
+        (.tool.driver.name | ascii_downcase | split(" ")[0]) == $tool and
+        .results == [] and
+        (.invocations | type == "array" and length > 0) and
+        all(.invocations[];
+          .executionSuccessful == true and
+          all(.toolExecutionNotifications[]?; .level != "error")
+        )
+      )
+    )' "$project_root/target/sonar/$report" >/dev/null; then
+    echo "$report contains findings or invalid analysis data." >&2
+    exit 1
+  fi
+done
+
+load_sonar_env
+
+SONAR_HOST_URL="${SONAR_HOST_URL:-http://127.0.0.1:9000}"
+local_stack=false
+
+if [[ "$SONAR_HOST_URL" == "http://127.0.0.1:9000" ]] \
+  || [[ "$SONAR_HOST_URL" == "http://localhost:9000" ]]; then
+  local_stack=true
+  "$project_root/scripts/sonar-up.sh"
+  if [[ "$sonar_token_source" == ".sonar.env" || -z "${SONAR_TOKEN:-}" ]]; then
+    load_sonar_env true
+  fi
 fi
 
 if [[ -z "${SONAR_TOKEN:-}" ]]; then

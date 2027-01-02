@@ -42,6 +42,7 @@ jobs:
     permissions:
       checks: read
       contents: read
+      packages: read
       pull-requests: read
     steps:
       - name: Checkout the exact release revision
@@ -59,9 +60,9 @@ jobs:
           "$GITHUB_REF_NAME"
           target/release-validation/tested-pr.json
 
-      - name: Check GHCR publisher access before building
+      - name: Require a public GHCR package before building
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-release-package.sh
 
       - name: Publish tested PR evidence
@@ -164,15 +165,15 @@ jobs:
 
       - name: Require a public GHCR package
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-release-package.sh
 
       - name: Log in to GHCR publisher
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
-          username: Evil52
-          password: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -199,7 +200,7 @@ jobs:
 
       - name: Confirm package remained public
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-release-package.sh
 
       - name: Inspect the published native image
@@ -297,15 +298,15 @@ jobs:
 
       - name: Require a public GHCR package
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-release-package.sh
 
       - name: Log in to GHCR publisher
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
-          username: Evil52
-          password: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -355,7 +356,7 @@ jobs:
 
       - name: Confirm package remained public
         env:
-          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-release-package.sh
 
       - name: Install verified Trivy

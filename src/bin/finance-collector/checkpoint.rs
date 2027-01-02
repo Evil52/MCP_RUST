@@ -128,22 +128,37 @@ impl LocalJournal {
         persist_json(&self.seller_root, "quota.json", &*quota)
     }
 
-    /// Called only for an observed successful Finance response, after rechecking
-    /// the exact Personal/RO key identity. It cannot lower vendor Retry-After.
-    pub fn confirm_personal_read(&self) -> Result<()> {
-        let Some(key) = self.personal_key.as_deref() else {
-            return Ok(());
-        };
-        let attempted = self
-            .attempted_at
+    fn take_attempt(&self) -> Result<DateTime<Utc>> {
+        self.attempted_at
             .lock()
             .map_err(|_| anyhow::anyhow!("quota lock unavailable"))?
-            .ok_or_else(|| anyhow::anyhow!("no request was reserved in this invocation"))?;
+            .take()
+            .context("no request was reserved in this invocation")
+    }
+
+    /// Only a definite admission refusal can release this invocation's reservation.
+    pub fn defer_unsent(&self, seconds: u64) -> Result<()> {
+        let attempted = self.take_attempt()?;
         let mut quota = self
             .quota
             .lock()
             .map_err(|_| anyhow::anyhow!("quota lock unavailable"))?;
-        quota.confirm(key, attempted)?;
+        quota.defer_unsent(attempted, Utc::now(), seconds)?;
+        persist_json(&self.seller_root, "quota.json", &*quota)
+    }
+
+    /// Called only for an observed successful Finance response, after rechecking
+    /// the exact Personal/RO key identity. It cannot lower vendor Retry-After.
+    pub fn confirm_personal_read(&self, confirmed_at: DateTime<Utc>) -> Result<()> {
+        let Some(key) = self.personal_key.as_deref() else {
+            return Ok(());
+        };
+        let attempted = self.take_attempt()?;
+        let mut quota = self
+            .quota
+            .lock()
+            .map_err(|_| anyhow::anyhow!("quota lock unavailable"))?;
+        quota.confirm(key, attempted, confirmed_at)?;
         persist_json(&self.seller_root, "quota.json", &*quota)
     }
 

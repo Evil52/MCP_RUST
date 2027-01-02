@@ -424,3 +424,5 @@ async fn cooldown_arriving_during_oauth_refresh_prevents_dispatch() {
     ));
     assert_eq!(auth.try_iter().count(), 2);
 }
+
+mod storage;

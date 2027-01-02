@@ -753,7 +753,7 @@ impl LoadInstrumentation {
 
 #[derive(Debug, Clone)]
 pub struct RegistrySource {
-    pub(crate) tenant_stop: Option<PathBuf>,
+    pub(crate) tenant_stop: Option<Arc<Path>>,
     path: Arc<Path>,
     credential_bindings: Arc<BTreeSet<OzonCredentialBinding>>,
     wb_credential_bindings: Arc<BTreeSet<WbCredentialBinding>>,

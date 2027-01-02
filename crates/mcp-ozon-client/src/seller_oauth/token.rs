@@ -1,9 +1,10 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
 use mcp_transport::bounded_body::read_bounded;
 use serde::{Deserialize, Serialize};
+use tokio::sync::OwnedMutexGuard;
 use zeroize::Zeroizing;
 
 use super::{OAuthError, SellerGrant, valid_value};
@@ -120,12 +121,56 @@ impl SellerGrant {
         serde_json::from_str(&data).map_err(|_| OAuthError::InvalidToken)
     }
 
-    fn save(&self, record: &Record<'_>) -> Result<(), OAuthError> {
-        let data = Zeroizing::new(serde_json::to_string(record).map_err(|_| OAuthError::Storage)?);
-        self.0.storage.save(&self.0.key, Some(&data))
+    pub(super) async fn lock_rotation(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.0.rotation).lock_owned().await
     }
 
-    pub(super) async fn issue(&self, flow: Exchange<'_>) -> Result<SecretToken, OAuthError> {
+    // Only the owner queues blocking work. A cancelled caller must not let
+    // a revoke or a second refresh race a write that is still in progress.
+    async fn storage_io<T: Send + 'static>(
+        &self,
+        rotation: OwnedMutexGuard<()>,
+        operation: impl FnOnce(&Self) -> Result<T, OAuthError> + Send + 'static,
+    ) -> Result<(OwnedMutexGuard<()>, T), OAuthError> {
+        let grant = Self(Arc::clone(&self.0));
+        tokio::task::spawn_blocking(move || {
+            let value = operation(&grant)?;
+            Ok((rotation, value))
+        })
+        .await
+        .map_err(|_| OAuthError::Storage)?
+    }
+
+    pub(super) async fn persist(
+        &self,
+        rotation: OwnedMutexGuard<()>,
+        data: Option<Zeroizing<String>>,
+    ) -> Result<OwnedMutexGuard<()>, OAuthError> {
+        let (rotation, ()) = self
+            .storage_io(rotation, move |grant| {
+                grant
+                    .0
+                    .storage
+                    .save(&grant.0.key, data.as_ref().map(|value| value.as_str()))
+            })
+            .await?;
+        Ok(rotation)
+    }
+
+    async fn save(
+        &self,
+        rotation: OwnedMutexGuard<()>,
+        record: &Record<'_>,
+    ) -> Result<(), OAuthError> {
+        let data = Zeroizing::new(serde_json::to_string(record).map_err(|_| OAuthError::Storage)?);
+        self.persist(rotation, Some(data)).await.map(drop)
+    }
+
+    pub(super) async fn issue(
+        &self,
+        rotation: OwnedMutexGuard<()>,
+        flow: Exchange<'_>,
+    ) -> Result<SecretToken, OAuthError> {
         let app = &self.0.app;
         let mut form = vec![
             ("client_id", app.client_id.as_str()),
@@ -177,29 +222,32 @@ impl SellerGrant {
         if let Some(scopes) = reply.scope {
             self.check_scopes(scopes)?;
         }
-        self.save(&record)?;
+        self.save(rotation, &record).await?;
         Ok(record.access_token)
     }
 
     pub(crate) async fn access_token(&self) -> Result<SecretToken, OAuthError> {
-        let _rotation = self.0.rotation.lock().await;
-        let record = self.load()?;
+        let (rotation, record) = self
+            .storage_io(self.lock_rotation().await, Self::load)
+            .await?;
         if self.validate(&record)? > Utc::now().timestamp() + REFRESH_SKEW {
             return Ok(record.access_token);
         }
         // A rotating refresh token may be consumed even on a timeout or
         // cancellation. Retire it durably before sending, never replay it.
-        self.0.storage.save(&self.0.key, None)?;
-        self.issue(Exchange::Refresh(&record.refresh_token)).await
+        let rotation = self.persist(rotation, None).await?;
+        self.issue(rotation, Exchange::Refresh(&record.refresh_token))
+            .await
     }
 
     pub(crate) async fn invalidate(&self, used: &str) -> Result<(), OAuthError> {
-        let _rotation = self.0.rotation.lock().await;
-        let mut record = self.load()?;
+        let (rotation, mut record) = self
+            .storage_io(self.lock_rotation().await, Self::load)
+            .await?;
         self.validate(&record)?;
         if record.access_token.as_str() == used {
             record.expires_at = 0;
-            self.save(&record)?;
+            self.save(rotation, &record).await?;
         }
         Ok(())
     }

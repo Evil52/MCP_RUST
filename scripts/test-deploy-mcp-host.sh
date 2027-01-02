@@ -114,6 +114,15 @@ case " $* " in
     echo "up $run" >>"$TRACE"
     echo "$run" >"$MCP_DEPLOY_ROOT/live"
     if [[ "$SCENARIO" == compose && "$run" == 22 ]]; then exit 3; fi ;;
+  *" exec "*)
+    [[ " $* " == *" exec -T edge wget "* && "${*: -1}" == http://server:8787/readyz ]] || exit 95
+    [[ "$(cat "$MCP_DEPLOY_ROOT/live")" == "$run" ]] || exit 95
+    echo "readyz $run" >>"$TRACE"
+    if [[ "$SCENARIO" == unready_both || ( "$run" == 22 && "$SCENARIO" == unready ) ]]; then
+      echo "wget: server returned error: HTTP/1.1 503 Service Unavailable" >&2
+      exit 1
+    fi
+    echo ready ;;
   *" stop "*)
     echo "stop $run" >>"$TRACE"
     if [[ "$SCENARIO" == stop_failed ]]; then exit 6; fi
@@ -211,7 +220,7 @@ test_host() {
       if [[ "$scenario" == pull_edges ]]; then
         [[ "$(grep '^pull ' "$root/trace" | sort)" == $'pull 11\npull 22' ]] || return 1
       fi
-      [[ "$(tail -2 "$root/trace")" == $'up 22\npublic 22' ]] || return 1 ;;
+      [[ "$(tail -3 "$root/trace")" == $'up 22\npublic 22\nreadyz 22' ]] || return 1 ;;
     initial)
       [[ ! -e "$root/current" && "$(cat "$root/live")" == stopped ]] || return 1
       [[ "$(tail -1 "$root/trace")" == "stop 22" ]] || return 1
@@ -227,8 +236,16 @@ test_host() {
       [[ "$(cat "$root/current")" == "$OLD_SHA 11" ]] || return 1
       [[ "$(head -2 "$root/trace" | sort)" == $'verified 11\nverified 22' ]] || return 1
       [[ "$(sed -n '3p' "$root/trace")" == 'up 22' ]] || return 1
-      [[ "$(tail -2 "$root/trace")" == $'up 11\npublic 11' ]] || return 1
       if [[ "$scenario" == broken ]]; then
+        [[ "$(tail -2 "$root/trace")" == $'up 11\npublic 11' ]] || return 1
+      else
+        [[ "$(tail -3 "$root/trace")" == $'up 11\npublic 11\nreadyz 11' ]] || return 1
+      fi
+      if [[ "$scenario" == unready* ]]; then
+        [[ "$(sed -n '4,5p' "$root/trace")" == $'public 22\nreadyz 22' ]] || return 1
+        grep -q '503 Service Unavailable' "$root/log"
+      fi
+      if [[ "$scenario" == broken || "$scenario" == unready_both ]]; then
         grep -q 'rollback failed' "$root/log"
       else
         grep -q 'rollback verified' "$root/log"
@@ -238,6 +255,8 @@ test_host() {
 
 test_host unsigned_11 1
 test_host unsigned_22 1
+test_host unready 1
+test_host unready_both 2
 test_host success 0
 test_host wrong_server 1
 test_host pull_edges 0

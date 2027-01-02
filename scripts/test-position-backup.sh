@@ -59,12 +59,26 @@ INSERT INTO daily_reporting.delivery_batches VALUES ('fixture-report.html');
 -- Preserve the cost-import ACL in the dump: restoring it requires this role
 -- even while the production importer remains disabled.
 CREATE ROLE report_cost_importer NOLOGIN;
+CREATE ROLE position_collector NOLOGIN;
+CREATE ROLE position_reader NOLOGIN;
+CREATE ROLE report_worker NOLOGIN;
+CREATE ROLE report_collector NOLOGIN;
+CREATE ROLE report_refresh_requester NOLOGIN;
+CREATE ROLE control_writer NOLOGIN;
+CREATE ROLE ozon_control_planner NOLOGIN;
+CREATE ROLE ozon_control_executor NOLOGIN;
+CREATE ROLE wb_automation_writer NOLOGIN;
 CREATE TABLE daily_reporting.cost_import_batches (export_id text);
 GRANT USAGE ON SCHEMA daily_reporting TO report_cost_importer;
 GRANT INSERT ON daily_reporting.cost_import_batches TO report_cost_importer;
 CREATE TABLE control.ozon_static_guard_audit_events (event_id bigint PRIMARY KEY, account_id text);
 INSERT INTO control.ozon_static_guard_audit_events VALUES (7, 'test_ozon');
 SQL
+cat "$project_root/position-monitor/initdb/032_marketplace_shared_quotas.sql" \
+    "$project_root/position-monitor/initdb/060_marketplace_quota_holds.sql" \
+    "$project_root/position-monitor/initdb/061_marketplace_quota_probes.sql" \
+  | "$docker_bin" exec --interactive "$fixture_db" \
+    psql --username position_admin --dbname ozon_positions --quiet --set ON_ERROR_STOP=1
 cat >"$fixture_dir/state.json" <<'JSON'
 {"last_static_audit_event_id":7,"incident_campaign_ids":[101],"incidents":{"101":{"error_class":"fixture_unresolved","occurred_at":"2026-01-01T00:00:00Z"}},"last_bid_change_at":{"101":"2026-01-01T00:00:00Z"},"pending_bid_changes":{"101":{"from_microrubles":1000000,"to_microrubles":2000000,"started_at":"2026-01-01T00:00:00Z"}},"pending_campaign_mutations":{}}
 JSON
@@ -121,13 +135,48 @@ expect_failure 'lease is busy or unsafe' env "${backup_env[@]}" \
 [[ -z "$(find "$fixture_dir/busy" -mindepth 1 -maxdepth 1 -type d)" ]]
 "$docker_bin" rm -f "$fixture_holder" >/dev/null
 
+fixture_quota_sql() {
+  "$docker_bin" exec "$fixture_db" psql --username position_admin --dbname ozon_positions \
+    --set ON_ERROR_STOP=1 -c "$1" >/dev/null
+}
+
+reject_invalid_quota() {
+  local scenario="$1" backup_dir
+  env "${backup_env[@]}" "MCP_BACKUP_DIR=$fixture_dir/$scenario" \
+    bash "$project_root/scripts/backup-position-stack.sh" >"$fixture_dir/$scenario.log"
+  backup_dir="$(find "$fixture_dir/$scenario" -mindepth 1 -maxdepth 1 -type d)"
+  expect_failure 'shared quota contract' env "${backup_env[@]}" \
+    bash "$project_root/scripts/verify-position-backup.sh" "$backup_dir"
+  [[ ! -e "$backup_dir/restore-verified.json" ]]
+}
+
+fixture_quota_sql 'REVOKE EXECUTE ON FUNCTION marketplace_quota.try_hold(text) FROM report_collector'
+reject_invalid_quota broken-quota
+fixture_quota_sql 'GRANT EXECUTE ON FUNCTION marketplace_quota.try_hold(text) TO report_collector'
+
+# An unexpected callable routine fails Control's preflight even with the
+# six required grants intact.
+fixture_quota_sql "CREATE FUNCTION marketplace_quota.unexpected()
+  RETURNS boolean LANGUAGE sql AS 'SELECT true';
+  GRANT EXECUTE ON FUNCTION marketplace_quota.unexpected() TO control_writer"
+reject_invalid_quota extra-function
+fixture_quota_sql 'DROP FUNCTION marketplace_quota.unexpected()'
+
+# Correct signature, search path, security mode and ACL, broken behavior.
+fixture_quota_sql "CREATE OR REPLACE FUNCTION marketplace_quota.release_hold(quota_key text, ticket text)
+  RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS 'SELECT false'"
+reject_invalid_quota broken-release
+"$docker_bin" exec --interactive "$fixture_db" \
+  psql --username position_admin --dbname ozon_positions --quiet --set ON_ERROR_STOP=1 \
+  <"$project_root/position-monitor/initdb/060_marketplace_quota_holds.sql"
+
 env "${backup_env[@]}" "MCP_BACKUP_DIR=$fixture_dir/backups" \
   bash "$project_root/scripts/backup-position-stack.sh" >"$fixture_dir/backup.log"
 backup="$(find "$fixture_dir/backups" -mindepth 1 -maxdepth 1 -type d)"
 jq -e '.manifest_version == 3 and .guard_state_required == true' "$backup/manifest.json" >/dev/null
 env "${backup_env[@]}" bash "$project_root/scripts/verify-position-backup.sh" "$backup" \
   >"$fixture_dir/verify.log"
-jq -e '.guard_state_verified == true and (.archive_identity | split(":") | length) == 3' \
+jq -e '.guard_state_verified == true and .quota_contract_verified == true and (.archive_identity | split(":") | length) == 3' \
   "$backup/restore-verified.json" >/dev/null
 age --decrypt --identity "$fixture_dir/identity" "$backup/ozon-guard-state.tar.age" \
   >"$fixture_dir/guard.tar"

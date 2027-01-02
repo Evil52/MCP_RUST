@@ -54,14 +54,14 @@ HTTPS-маршрут к `api.openai.com`; при сетевом таймауте
 в restart-loop, а завершает проверку с диагностикой VPN/DNS. Между автоматическими
 перезапусками действует cooldown 5 минут.
 
-Интерактивный installer проверяет права `600`, не меняет исходные
-`.env` и `config/access.json`, атомарно копирует реестр в закрытый
-`~/.local/share/mcp-ozon-runtime`, проверяет GitHub provenance attestation,
-загружает только закреплённый digest из private GHCR и пересоздаёт контейнер с
-`--no-build`. CI evidence связывает tested source SHA с хешем полного image
-lock; `org.opencontainers.image.revision` проверяется после pull. Контракт и
-настройка pull-only доступа описаны в
-[docs/immutable-container-delivery.md](docs/immutable-container-delivery.md).
+Интерактивный установщик проверяет права `600` и атомарно копирует реестр
+в закрытый каталог `~/.local/share/mcp-ozon-runtime`. Исходные `.env` и
+`config/access.json` остаются без изменений. Файл `release.json` связывает
+SHA проверенного коммита с хешем `release-images.json`. Установщик проверяет
+аттестацию GitHub и подпись Cosign, загружает образ по закреплённому digest из
+публичного пакета GHCR и сверяет `org.opencontainers.image.revision`. Затем
+он пересоздаёт контейнер с `--no-build`.
+[Порядок проверки образов](docs/immutable-container-delivery.md).
 Фоновый watchdog больше не читает проект, `.env` или Compose из
 `Documents`: он только проверяет persistent mount и запускает уже
 созданный контейнер. После изменения Rust-кода, `.env` или
@@ -814,9 +814,11 @@ default setup не нужно. В приватном репозитории Code
 Security; для публичного репозитория они доступны без неё.
 
 В `Settings → Actions → General` оставьте `GITHUB_TOKEN` только read-only по
-умолчанию и запретите Actions создавать или одобрять pull request. Для защиты
-самих workflow добавьте `.github/CODEOWNERS`, когда будет известен GitHub-логин
-владельца или команды ИБ.
+умолчанию и запретите Actions создавать или одобрять pull request. В Release CD
+только задания публикации образов и подписей получают `packages: write`.
+Для существующего пакета GHCR [проверьте доступ GitHub Actions на запись](docs/immutable-container-delivery.md#one-time-github-setup).
+Для защиты самих workflow добавьте `.github/CODEOWNERS`, когда будет известен
+GitHub-логин владельца или команды ИБ.
 
 ## Обновление контекста проекта ChatGPT
 

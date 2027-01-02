@@ -1,5 +1,32 @@
 use super::*;
 
+#[tokio::test]
+async fn assembly_rejects_mixed_marketplace_runtimes_before_opening_stores() {
+    let fixtures = Fixtures::new();
+    fixtures.configure_ozon("plan_only");
+    let id = TempCredential::new("planner-mixed-id", "planner-client");
+    let secret = TempCredential::new("planner-mixed-secret", "test-only");
+    let mut values = ozon_runtime_values(&fixtures, &id, &secret);
+    values.insert(
+        "CONTROL_MCP_OZON_PLANNER_DATABASE_URL".to_owned(),
+        "postgresql://ozon_control_planner:test@127.0.0.1:1/test".to_owned(),
+    );
+    let mut config = from(&values).unwrap();
+    config.wb_campaign_runtime = Some(ControlWbCampaignRuntimeConfig {
+        account_id: "north_wb".into(),
+        actor_id: "admin".into(),
+        root: PathBuf::from("/must-not-open"),
+        writes_enabled: false,
+    });
+    let Err(error) = crate::control::ControlMcp::from_config(config).await else {
+        panic!("mixed Control configuration was accepted")
+    };
+    assert!(
+        error.to_string().contains("credentialless Ozon planner"),
+        "{error}"
+    );
+}
+
 #[test]
 fn executor_configuration_enforces_secret_separation_and_bounded_timeouts() {
     let fixtures = Fixtures::new();
@@ -158,4 +185,136 @@ fn executor_environment_loader_reads_only_control_variables_in_a_child_process()
     }
     let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn ozon_runtime_configuration_fails_closed_on_every_external_boundary() {
+    let fixtures = Fixtures::new();
+    fixtures.configure_ozon("plan_only");
+    let client_id = TempCredential::new("ozon-client-id-errors", "planner-client");
+    let client_secret = TempCredential::new("ozon-client-secret-errors", "write-secret");
+    let valid = ozon_runtime_values(&fixtures, &client_id, &client_secret);
+
+    {
+        let key = "CONTROL_MCP_OZON_PLANNER_DATABASE_URL";
+        let mut values = valid.clone();
+        values.remove(key);
+        assert!(from(&values).is_err(), "missing {key} must fail");
+
+        let mut values = valid.clone();
+        values.insert(key.to_owned(), " whitespace ".to_owned());
+        assert!(from(&values).is_err(), "invalid {key} must fail");
+    }
+
+    for forbidden in [
+        (
+            "CONTROL_MCP_OZON_PLANNER_PERFORMANCE_CLIENT_ID_FILE",
+            client_id.display(),
+        ),
+        (
+            "CONTROL_MCP_OZON_PLANNER_PERFORMANCE_CLIENT_SECRET_FILE",
+            client_secret.display(),
+        ),
+        (
+            "CONTROL_MCP_OZON_EXECUTOR_DATABASE_URL",
+            "postgresql://ozon_control_executor:secret@position-db:5432/ozon_positions".to_owned(),
+        ),
+        (
+            "CONTROL_MCP_OZON_EXECUTOR_PERFORMANCE_CLIENT_ID_FILE",
+            client_id.display(),
+        ),
+        (
+            "CONTROL_MCP_OZON_EXECUTOR_PERFORMANCE_CLIENT_SECRET_FILE",
+            client_secret.display(),
+        ),
+        (
+            "CONTROL_MCP_OZON_PROXY",
+            "http://ozon-control-egress:3128".to_owned(),
+        ),
+        ("CONTROL_MCP_OZON_TIMEOUT_SECONDS", "20".to_owned()),
+        (
+            "CONTROL_MCP_WB_PROMOTION_READ_TOKEN_FILE",
+            client_id.display(),
+        ),
+        (
+            "CONTROL_MCP_WB_PROMOTION_WRITE_TOKEN_FILE",
+            client_secret.display(),
+        ),
+        ("CONTROL_MCP_WB_PROXY", "http://wb-proxy:3128".to_owned()),
+        ("CONTROL_MCP_WB_ACCOUNT_ID", "north_wb".to_owned()),
+        ("CONTROL_MCP_WB_CAMPAIGN_ROOT", "/must-not-open".to_owned()),
+        ("CONTROL_MCP_WB_CAMPAIGN_ACCOUNT_ID", "north_wb".to_owned()),
+    ] {
+        let mut values = valid.clone();
+        values.insert(forbidden.0.to_owned(), forbidden.1);
+        let error = from(&values).unwrap_err().to_string();
+        assert!(error.contains("credentialless Ozon planner"), "{error}");
+    }
+
+    for database_url in [
+        "postgresql://control_writer:secret@position-db:5432/ozon_positions",
+        "postgresql://ozon_control_executor:secret@position-db:5432/ozon_positions",
+        "postgresql://ozon_control_planner@position-db:5432/ozon_positions",
+        "postgresql://ozon_control_planner:secret@first:5432,second:5432/ozon_positions",
+        "postgresql://ozon_control_planner:secret@/ozon_positions",
+    ] {
+        let mut values = valid.clone();
+        values.insert(
+            "CONTROL_MCP_OZON_PLANNER_DATABASE_URL".to_owned(),
+            database_url.to_owned(),
+        );
+        assert!(
+            from(&values).is_err(),
+            "unsafe planner database URL {database_url} must fail"
+        );
+    }
+
+    for timeout in ["0", "31", "not-a-number"] {
+        let mut values = valid.clone();
+        values.insert(
+            "CONTROL_MCP_OZON_TIMEOUT_SECONDS".to_owned(),
+            timeout.to_owned(),
+        );
+        assert!(from(&values).is_err(), "timeout {timeout} must fail");
+    }
+
+    let mut bad_proxy = valid.clone();
+    bad_proxy.insert(
+        "CONTROL_MCP_OZON_PROXY".to_owned(),
+        "https://user:secret@proxy.example".to_owned(),
+    );
+    assert!(from(&bad_proxy).is_err());
+
+    let mut bad_account = valid.clone();
+    bad_account.insert(
+        "CONTROL_MCP_OZON_ACCOUNT_ID".to_owned(),
+        "missing".to_owned(),
+    );
+    assert!(from(&bad_account).is_err());
+
+    let mut malformed_account = valid.clone();
+    malformed_account.insert(
+        "CONTROL_MCP_OZON_ACCOUNT_ID".to_owned(),
+        " ozon_one".to_owned(),
+    );
+    assert!(from(&malformed_account).is_err());
+
+    let mut invalid_gate = valid.clone();
+    invalid_gate.insert(
+        "CONTROL_MCP_MARKETPLACE_WRITES_ENABLED".to_owned(),
+        "TRUE".to_owned(),
+    );
+    assert!(from(&invalid_gate).is_err());
+
+    let mut dev_auth = fixtures.values();
+    dev_auth.extend(
+        valid
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    dev_auth.remove("CONTROL_MCP_AUTH_MODE");
+    assert!(from(&dev_auth).is_err());
+
+    fixtures.configure_ozon("disabled");
+    assert!(from(&valid).is_err());
 }

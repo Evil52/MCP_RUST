@@ -38,6 +38,9 @@ internal sealed class Profile
 
     private static void CheckWb(string token)
     {
+        // Match the server's local Personal policy before writing settings.
+        // Only WB can authenticate the token and its actual permissions.
+        const ulong readOnly = 1UL << 30;
         try
         {
             var parts = token.Split('.');
@@ -46,15 +49,21 @@ internal sealed class Profile
                 throw new FormatException();
             string payload = parts[1].Replace('-', '+').Replace('_', '/');
             using var claims = JsonDocument.Parse(Convert.FromBase64String(payload.PadRight((payload.Length + 3) / 4 * 4, '=')));
-            if (!claims.RootElement.TryGetProperty("acc", out var acc) || acc.GetInt32() != 3)
+            var data = claims.RootElement;
+            if (!data.TryGetProperty("acc", out var acc) || acc.GetInt32() != 3 ||
+                !data.TryGetProperty("for", out var audience) || !audience.ValueEquals("self") ||
+                !data.TryGetProperty("t", out var sandbox) || sandbox.ValueKind != JsonValueKind.False ||
+                !data.TryGetProperty("s", out var scope) || (scope.GetUInt64() & readOnly) == 0 ||
+                !data.TryGetProperty("sid", out var sid) || !Guid.TryParseExact(sid.GetString(), "D", out var seller) ||
+                seller == Guid.Empty || !sid.ValueEquals(seller.ToString("D")) ||
+                !data.TryGetProperty("exp", out var expiry))
                 throw new FormatException();
-            if (claims.RootElement.TryGetProperty("exp", out var expiry) &&
-                expiry.GetInt64() <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            if (expiry.GetInt64() <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
                 throw new SetupError("Срок действия токена WB истёк. Создайте новый персональный токен.");
         }
         catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException)
         {
-            throw new SetupError("Нужен персональный токен WB (Personal). Проверьте тип и скопируйте его целиком.");
+            throw new SetupError("Нужен действующий персональный токен WB (Personal) только для чтения. Проверьте тип, права и скопируйте токен целиком.");
         }
     }
 

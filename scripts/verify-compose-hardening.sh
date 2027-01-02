@@ -1339,7 +1339,8 @@ verify_control() {
        "CONTROL_MCP_POLICY": "/etc/mcp-ozon/control-policy.json",
        "CONTROL_MCP_SESSION_IDLE_TIMEOUT_SECONDS": "120",
        "CONTROL_MCP_TRANSPORT": "http",
-       "RUST_LOG": "mcp_ozon::control=info,rmcp=info"
+       "MCP_LOG_FORMAT": "json",
+       "RUST_LOG": "warn,mcp_ozon=info"
      }
      and ([.environment | keys[]
            | select(test("(?i)(api[_-]?(key|token)|client[_-]?secret|seller[_-]?token|wb[_-]?token|performance[_-]?client[_-]?id)"))]
@@ -2353,7 +2354,7 @@ while IFS= read -r legacy || [[ -n "$legacy" ]]; do
 done <"$forbidden_env"
 
 saas_rendered="$(
-  MCP_SERVER_IMAGE=mcp-ozon:ci MCP_TENANT_PORT=9944 \
+  MCP_SERVER_IMAGE=mcp-ozon:ci MCP_TENANT_PORT=9944 MCP_LOG_FORMAT='' RUST_LOG='' \
     MCP_TENANT_CONFIG_HOST="$scratch/profile" MCP_TENANT_STATE_HOST="$scratch/state" \
     docker compose --env-file "$interpolation_env" -f "$project_dir/compose.saas.yaml" \
       config --no-env-resolution --format json
@@ -2364,6 +2365,8 @@ check "SaaS uses an isolated server profile and separate state" "$saas_rendered"
     .image == "mcp-ozon:ci" and
     .environment == {
       MCP_DEPLOYMENT_MODE: "saas",
+      MCP_LOG_FORMAT: "json",
+      RUST_LOG: "warn,mcp_ozon=info",
       MCP_TENANT_CONFIG: "/run/mcp-tenant/profile.json",
       MCP_HEALTH_PORT: "9944"
     } and

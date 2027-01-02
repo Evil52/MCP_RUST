@@ -4,17 +4,19 @@
 use std::time::{Duration, Instant};
 
 use jsonwebtoken::dangerous::insecure_decode;
+use mcp_transport::marketplace_quota::MAX_PROBE_COOLDOWN;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 
 use super::{PacingGate, WbClient, WbError};
 
-const PERSONAL_INTERVAL: Duration = Duration::from_secs(60);
+pub(super) const PERSONAL_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 struct FinanceAccessState {
     personal_read_verified: bool,
-    server_cooldown_until: Instant,
+    // None mirrors an unrepresentably long shared provider pause.
+    server_cooldown_until: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -34,17 +36,23 @@ impl FinanceAccess {
         Self {
             state: Mutex::new(FinanceAccessState {
                 personal_read_verified: false,
-                server_cooldown_until: Instant::now(),
+                server_cooldown_until: Some(Instant::now()),
             }),
         }
     }
 
-    pub(super) async fn interval(&self, conservative: Duration) -> Duration {
-        if self.state.lock().await.personal_read_verified {
+    pub(super) async fn interval(&self, conservative: Duration) -> Result<Duration, WbError> {
+        let state = self.state.lock().await;
+        if state.server_cooldown_until.is_none() {
+            return Err(WbError::LocalRateLimited {
+                retry_after: Duration::from_hours(24),
+            });
+        }
+        Ok(if state.personal_read_verified {
             conservative.min(PERSONAL_INTERVAL)
         } else {
             conservative
-        }
+        })
     }
 
     /// Called only after an allowlisted Finance HTTP 200/204 response. JWT
@@ -67,20 +75,32 @@ impl FinanceAccess {
             return;
         }
         let mut state = self.state.lock().await;
+        let Some(provider_deadline) = state.server_cooldown_until else {
+            return;
+        };
         if state.personal_read_verified {
             return;
         }
-        state.personal_read_verified = true;
         // This only replaces the initial conservative departure reservation.
         // The server cooldown is separate and cannot be lost during promotion.
         let mut next_allowed = gate.next_allowed.lock().await;
         *next_allowed =
-            (Instant::now() + conservative.min(PERSONAL_INTERVAL)).max(state.server_cooldown_until);
+            (Instant::now() + conservative.min(PERSONAL_INTERVAL)).max(provider_deadline);
+        drop(next_allowed);
+        state.personal_read_verified = true;
     }
 
     pub(super) async fn extend_cooldown(&self, gate: &PacingGate, delay: Duration) {
         let mut state = self.state.lock().await;
-        state.server_cooldown_until = state.server_cooldown_until.max(Instant::now() + delay);
+        if delay > MAX_PROBE_COOLDOWN {
+            state.server_cooldown_until = None;
+            // Also stop a sibling which has already read the old interval.
+            gate.extend_cooldown(MAX_PROBE_COOLDOWN).await;
+            return;
+        }
+        state.server_cooldown_until = state
+            .server_cooldown_until
+            .map(|old| old.max(Instant::now() + delay));
         // Keep the state lock through the gate change; a concurrent successful
         // response must never overwrite a newly received Retry-After.
         gate.extend_cooldown(delay).await;
@@ -96,10 +116,10 @@ impl WbClient {
             .limiters
             .get(account)
             .ok_or_else(|| WbError::MissingCredentials(account.to_owned()))?;
-        Ok(limiter
+        limiter
             .finance_access
             .interval(self.policy.finance_interval)
-            .await)
+            .await
     }
 }
 

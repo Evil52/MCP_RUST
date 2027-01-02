@@ -79,6 +79,8 @@ pub enum OzonError {
     Server {
         status: StatusCode,
         request_id: Option<String>,
+        /// Original vendor delay, independent of the bounded quota cooldown.
+        retry_after: Option<Duration>,
         body: String,
     },
     #[error("Ozon API вернул неожиданный HTTP {status} (request-id: {request_id:?})")]

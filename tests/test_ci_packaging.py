@@ -30,18 +30,6 @@ class WorkflowReferences(unittest.TestCase):
         self.assertLess(job.index(audit), job.index("DEPLOY_SSH_KEY:"))
         self.assertNotIn("continue-on-error:", job)
 
-    def test_release_uses_only_the_named_ghcr_credential(self):
-        release = (ROOT / ".github/workflows/release.yml").read_text()
-        unnamed = r"""secrets\s*(?:\.\s*NEW\b|\[\s*['"]NEW['"]\s*\])"""
-        self.assertEqual(re.findall(unnamed, release, re.I), [])
-        for job_name in ("verify-tested-tree", "publish-platform-images", "verify-images"):
-            job = ci_jobs("release")[job_name]
-            with self.subTest(job=job_name):
-                settings = re.findall(r"^ +(?:GHCR_PUBLISH_TOKEN|password): (.+)$", job, re.M)
-                self.assertTrue(settings)
-                self.assertEqual(set(settings), {"${{ secrets.GHCR_PUBLISH_TOKEN }}"})
-        self.assertNotIn("or NEW", (ROOT / "scripts/check-release-package.sh").read_text())
-
     def test_release_attests_the_scanned_and_booted_digest(self):
         verification = ci_jobs("release")["verify-images"]
         scan = verification.index("trivy image")
@@ -64,6 +52,86 @@ class WorkflowReferences(unittest.TestCase):
                 self.assertTrue(references)
                 for reference in references:
                     self.assertRegex(reference.strip("'\""), r"^(?:\$/|[\w.-]+/[\w./-]+@[0-9a-f]{40}$)")
+
+
+class ReleasePackage(unittest.TestCase):
+    def test_readiness_exercises_the_release_preflight_without_publishing(self):
+        readiness = ci_jobs()["readiness"]
+        self.assertIn("packages: read", readiness)
+        self.assertNotRegex(readiness, r": write\b|\bsecrets\b|docker/login-action|continue-on-error:")
+        checkout, check = readiness.split("run: ./scripts/verify-codeql-check.sh")
+        self.assertIn("scripts/check-release-package.sh", checkout)
+        self.assertIn("GH_TOKEN: ${{ github.token }}\n", check)
+        self.assertIn("run: bash scripts/check-release-package.sh", check)
+
+    def test_only_publishers_can_write_packages(self):
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertNotIn("packages:", release.split("\njobs:", 1)[0])
+        self.assertNotRegex(release, r"""(?i)secrets\s*(?:\.\s*NEW\b|\[\s*['"]NEW['"]\s*\])""")
+        jobs = ci_jobs("release")
+        grants = {name: re.findall(r"^      packages: (\w+)$", job, re.M)
+                  for name, job in jobs.items() if "packages:" in job}
+        self.assertEqual(grants, {"verify-tested-tree": ["read"],
+                                  "publish-platform-images": ["write"], "verify-images": ["write"]})
+
+    def test_visibility_checks_and_logins_use_only_the_job_token(self):
+        jobs = ci_jobs("release")
+        for name in ("verify-tested-tree", "publish-platform-images", "verify-images"):
+            with self.subTest(job=name):
+                job = jobs[name]
+                self.assertNotRegex(job, r"(?i)\bsecrets\b|GHCR_PUBLISH_TOKEN|continue-on-error:")
+                steps = job.split("\n      - name: ")
+                checks = [step for step in steps if "scripts/check-release-package.sh" in step]
+                logins = [step for step in steps if "uses: docker/login-action@" in step]
+                publishing = name != "verify-tested-tree"
+                self.assertEqual(len(checks), 2 if publishing else 1)
+                self.assertEqual(len(logins), int(publishing))
+                for step in checks:
+                    self.assertIn("GH_TOKEN: ${{ github.token }}\n", step)
+                for step in logins:
+                    self.assertIn("registry: ghcr.io\n", step)
+                    self.assertIn("username: ${{ github.actor }}\n", step)
+                    self.assertIn("password: ${{ github.token }}\n", step)
+                    self.assertLess(steps.index(checks[0]), steps.index(step))
+                    self.assertLess(steps.index(step), steps.index(checks[1]))
+
+    def test_only_confirmed_public_metadata_allows_release(self):
+        script = ROOT / "scripts/check-release-package.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gh = root / "gh"
+            gh.write_text("""#!/bin/sh
+printf '%s\\n' "$@" > arguments
+printf '%s\\n' "$METADATA"
+exit "$STATUS"
+""")
+            gh.chmod(0o700)
+            public = '{"visibility":"public"}'
+            for case, token, body, status in (
+                ("public", "job-fixture", public, 0),
+                ("missing token", "", public, 0),
+                ("denied", "job-fixture", public, 1),
+                ("private", "job-fixture", '{"visibility":"private"}', 0),
+                ("empty", "job-fixture", "", 0),
+                ("ambiguous", "job-fixture", public + "\n" + public, 0),
+                ("unknown", "job-fixture", "{}", 0),
+                ("malformed", "job-fixture", "{", 0),
+            ):
+                with self.subTest(case=case):
+                    arguments = root / "arguments"
+                    arguments.unlink(missing_ok=True)
+                    result = subprocess.run(
+                        ["bash", script], cwd=root,
+                        env={"PATH": f"{root}:{os.environ['PATH']}", "GH_TOKEN": token,
+                             "METADATA": body, "STATUS": str(status)},
+                        capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode == 0, case == "public", result.stderr)
+                    self.assertNotIn("job-fixture", result.stdout + result.stderr)
+                    if token:
+                        self.assertEqual(arguments.read_text().splitlines(), [
+                            "api", "users/Evil52/packages/container/mcp-rust-runtime"])
+                    else:
+                        self.assertFalse(arguments.exists())
 
 
 class ClientRelease(unittest.TestCase):
@@ -99,6 +167,7 @@ class ClientRelease(unittest.TestCase):
         publishers = [path.name for path in workflows.glob("*.y*ml")
                       if re.search(r"gh release (create|upload|edit) ", path.read_text())]
         self.assertEqual(publishers, ["release.yml"])
+        self.assertFalse((workflows / "client-binaries.yml").exists())
         release = ci_jobs("release")
         self.assertIn("client-bundle", list(release))
         clients = release["client-binaries"]
@@ -117,6 +186,7 @@ class ClientRelease(unittest.TestCase):
         for platform in ("linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"):
             self.assertIn(f"- label: {platform}", clients)
         for job in (clients, draft):
+            self.assertIn("github.repository == 'Evil52/MCP_RUST'", job)
             self.assertIn("github.ref == 'refs/heads/master'", job)
             self.assertIn("github.event_name == 'workflow_dispatch'", job)
             self.assertIn("inputs.deploy_to == 'none'", job)

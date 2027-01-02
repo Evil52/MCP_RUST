@@ -143,6 +143,23 @@ locally and set mode `0600`; never put real addresses in the example or Git.
 Keep the three Gmail OAuth files in the ignored `report-gmail-oauth/` directory
 with directory mode `0700` and file mode `0600`.
 
+## Ozon accrual retries
+
+The collector reads [Ozon accruals](https://dev.ozon.ru/news/783-Izmeneniia-v-metodakh-dlia-raboty-s-finansovymi-otchetami-v-Seller-API/)
+sequentially. Direct and queued calls to `POST /v1/finance/accrual/types` and
+`POST /v1/finance/accrual/by-day` accept a valid `Retry-After` up to 60 seconds
+within one absolute deadline and at most three HTTP attempts. This is a local
+wait limit. Longer delays are reported to the caller. A durable checkpoint
+makes a single attempt. HTTP 429 and 503 preserve their distinct error codes
+and the original vendor delay. The scheduler stops automatic retries when
+that delay exceeds 24 hours, even if the quota gate capped its own cooldown.
+Each dispatched attempt requires its own reservation when metering is enabled.
+
+A Seller API 429 in the general bucket pauses aliases sharing the Client-Id
+for up to 24 hours, including when a request has exhausted its own retries.
+The local and PostgreSQL gates use a one-second fallback if a 429 provides no
+usable interval. Analytics and search retain their dedicated pacing windows.
+
 ## Manager analytics read path
 
 `ofk_ozon_sales_analytics` is the default interactive sales tool for managers.
@@ -415,8 +432,11 @@ Both paths perform no marketplace I/O outside a completion window. The
 long-running command executes an immediate tick, then once per minute with
 missed ticks skipped and without overlapping passes. Five consecutive tick
 failures terminate the process so its supervisor can restart a fresh database
-session. SIGTERM/Ctrl-C cancels the active target and attempts to release its
-lease before exit. Inside a window, a PostgreSQL-backed
+session. SIGTERM/Ctrl-C cancels the active target or manager refresh and
+attempts to release its claim. The worker allows up to five seconds for
+cleanup within the ten-second container grace period. Unacknowledged
+leases expire under their existing fencing rules. History startup, source
+planning and provider reads also honor cancellation. Inside a window, a PostgreSQL-backed
 preflight now removes exact account/marketplace/cutoff targets that already
 have all required terminal published sources. It then processes missing policy
 targets sequentially so shared provider quotas are not multiplied. Every
